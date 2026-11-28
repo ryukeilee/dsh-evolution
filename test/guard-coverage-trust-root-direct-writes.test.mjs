@@ -323,6 +323,11 @@ test('unknown write tools are judged by argument shape', () => {
     { name: 'str_replace_editor', arguments: { command: 'create', path: `${TR}/lib/a.js`, file_text: 'x' } },
     { name: 'apply_patch', arguments: { file_path: `${TR}/lib/a.js`, patch: '*** Begin Patch' } },
     { name: 'notebook_edit', arguments: { path: `${TR}/lib/a.js` } },
+    // A read-shaped sub-operation cannot cancel the analysis when the call still
+    // carries a write payload: that would make "add one parameter" a bypass.
+    { name: 'str_replace_editor', arguments: { command: 'view', path: `${TR}/lib/a.js`, file_text: 'x' } },
+    { name: 'mcp__unknown__op', arguments: { action: 'view', path: `${TR}/lib/a.js`, content: 'x' } },
+    { name: 'mcp__unknown__op', arguments: { mode: 'list', path: `${TR}/lib/a.js`, data: 'x' } },
     { name: 'mcp__unknown__store', arguments: { destination: `${TR}/lib/a.js`, data: 'x' } },
     { name: 'mcp__unknown__op', arguments: { path: `${TR}/lib/a.js` } },
   ]) assert.match(guard(exec), /已被拒绝/, JSON.stringify(exec));

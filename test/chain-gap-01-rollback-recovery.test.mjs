@@ -730,14 +730,41 @@ test('an unavailable startup health probe is not reported as a measured canary r
   assert.equal(emitted[0].type, 'canary-verification-unavailable');
   assert.equal(emitted[0].payload.learn, false, 'the event is not a durable failure lesson');
 
-  // The official adapter throws exactly when the promoted entry is not active,
-  // so this shape is the production health collapse: it must still roll back.
-  env.paths.promotionRuntime.health = async () => {
-    throw new Error(`Evolution promoted Include entry is not active: ${rowId}`);
-  };
+  // The official adapter throws in three shapes: a proved-inactive entry, a
+  // file-system incident while reading the composition, and a host that is not
+  // wired. Only the first is a regression; the other two are "cannot verify".
+  assert.equal(result.verification, 'unavailable', 'a transport error is not a proved regression');
+  assert.equal(result.phase, 'canary-observing');
+  assert.equal(await fs.readFile(journalFile, 'utf8'), journalBefore, 'the journal is not advanced');
+  assert.equal(findConclusion(env).best?.decision ?? null, null, 'no regression conclusion for an EIO');
+
+  // The adapter's `health()` catches a file-system incident and rethrows it with
+  // its code: the promotion is unproven, not broken.
+  env.paths.promotionRuntime.health = async () => { throw Object.assign(new Error('transport EIO'), { code: 'EIO' }); };
+  const transport = await orchestratorFor(env).verifyStartupCanary(execFor().agent);
+  assert.equal(transport.phase, 'canary-observing', 'an EIO from the health probe does not roll back');
+  assert.equal(transport.verification, 'unavailable');
+
+  // A real collapse is still a regression and must roll back.
+  env.paths.promotionRuntime.health = async () => ({ componentHealth: 'failed', dependenciesPresent: true });
   const collapsed = await orchestratorFor(env).verifyStartupCanary(execFor().agent);
-  assert.equal(collapsed.phase, 'rolled-back', 'a health probe that proves the entry inactive still rolls back');
+  assert.equal(collapsed.phase, 'rolled-back', 'a health shape that names the component failed rolls back');
   assert.equal(findConclusion(env).best?.decision, 'regression');
+});
+
+test('a canary journal without its durable identity is reported, not crashed on', async (t) => {
+  const env = await scene(t);
+  const journalFile = path.join(env.paths.promotionStateDir, 'journal.json');
+  const journal = await readJournal(env.paths);
+  delete journal.durable;
+  await writeJournal(env.paths, journal);
+  const before = await fs.readFile(journalFile, 'utf8');
+
+  const result = await orchestratorFor(env).verifyStartupCanary(execFor().agent);
+  assert.equal(result.verification, 'unavailable', 'an unidentifiable promoted row cannot be verified');
+  assert.equal(result.phase, 'canary-observing');
+  assert.match(result.reason, /no durable promotion identity/, 'the reason names the defect instead of a TypeError');
+  assert.equal(await fs.readFile(journalFile, 'utf8'), before, 'the journal is preserved verbatim');
 });
 
 test('a promoted plugin that cannot be loaded is still a canary regression', async (t) => {
