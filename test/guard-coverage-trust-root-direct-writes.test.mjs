@@ -346,6 +346,11 @@ test('unknown write tools are judged by argument shape', () => {
     { name: 'grep', arguments: { path: `${TR}/lib`, pattern: 'x' } },
     { name: 'str_replace_editor', arguments: { path: '/tmp/a.js' } },
     { name: 'mcp__x__read_file', arguments: { path: `${TR}/lib/a.js` } },
+    // 读名工具按方案 §A-6 第 3 条优先判为只读，即使参数里带了同名于写入载荷的键：
+    // 这些工具用 `text`/`content` 当查询词，而不是当要写入的内容。
+    { name: 'read', arguments: { path: `${TR}/lib/a.js`, text: 'x' } },
+    { name: 'grep', arguments: { path: `${TR}/lib`, content: 'x' } },
+    { name: 'search', arguments: { path: `${TR}/lib/a.js`, text: 'x' } },
     // An explicit read sub-operation is a query, not a write, even when the tool
     // name contains `replace`: `str_replace_editor` views with `command: 'view'`.
     { name: 'str_replace_editor', arguments: { command: 'view', path: `${TR}/lib/a.js` } },

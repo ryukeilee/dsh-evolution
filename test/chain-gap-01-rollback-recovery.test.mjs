@@ -801,6 +801,29 @@ test('an unreadable plugin manifest is unavailable, not a proved regression', as
   assert.equal(findConclusion(env).best?.decision ?? null, null, 'no regression conclusion');
 });
 
+test('a manifest that parses but is not an object is a proved defect', async (t) => {
+  const env = await scene(t);
+  const pluginName = derivedPluginName(EXPERIMENT);
+  const pluginPath = path.join(env.paths.pluginRoot, pluginName);
+  await fs.mkdir(path.join(pluginPath, 'lib'), { recursive: true });
+  await fs.writeFile(path.join(pluginPath, 'package.json'), 'null');
+  await fs.writeFile(path.join(pluginPath, 'lib/index.js'), 'module.exports = {};\n');
+  const rowId = `evolution-promoted-${pluginName.slice(-12)}`;
+  const composition = JSON.stringify([
+    { id: rowId, name: pathToFileURL(path.join(pluginPath, 'lib', 'index.js')).href },
+  ]);
+  await fs.writeFile(env.paths.compositionPath, composition);
+  const journal = await readJournal(env.paths);
+  journal.records[0].expectedAfter = createHash('sha256').update(composition).digest('hex');
+  await writeJournal(env.paths, journal);
+
+  // `null` parses as JSON, so it must not fall into "cannot verify": the promoted
+  // package is proved unusable and the canary has to roll back.
+  const result = await orchestratorFor(env).verifyStartupCanary(execFor().agent);
+  assert.equal(result.phase, 'rolled-back', 'a non-object manifest rolls the canary back');
+  assert.equal(findConclusion(env).best?.decision, 'regression');
+});
+
 test('a promoted plugin that cannot be loaded is still a canary regression', async (t) => {
   const env = await scene(t);
   const pluginName = derivedPluginName(EXPERIMENT);
