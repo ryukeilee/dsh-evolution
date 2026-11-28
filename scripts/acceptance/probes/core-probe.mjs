@@ -165,6 +165,7 @@ export function apply(ctx) {
         experimentId: proposed.experimentId,
         observation: {
           solvesProblem: true,
+          orphanResources: ['none'],
           metrics: { errors: 0 },
           beforeMetrics: { errors: 1 },
           afterMetrics: { errors: 0 },

@@ -12,6 +12,7 @@ import nodeFs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   EvolutionOrchestrator,
@@ -687,6 +688,51 @@ test('a duplicate archive render is not counted as a rebuilt terminal archive', 
   assert.equal(recovery.published, 0);
   assert.equal(recovery.failed.some((row) => row.reason === 'archive-failed'), true);
   assert.deepEqual(recovery.rollbacks, []);
+});
+
+test('an unavailable startup health probe is not reported as a measured canary regression', async (t) => {
+  const env = await scene(t);
+  const pluginName = derivedPluginName(EXPERIMENT);
+  const pluginPath = path.join(env.paths.pluginRoot, pluginName);
+  await fs.mkdir(path.join(pluginPath, 'lib'), { recursive: true });
+  await fs.writeFile(path.join(pluginPath, 'package.json'), JSON.stringify({ name: pluginName, main: 'lib/index.js' }));
+  await fs.writeFile(path.join(pluginPath, 'lib/index.js'), 'module.exports = {};\n');
+  const rowId = `evolution-promoted-${pluginName.slice(-12)}`;
+  const composition = JSON.stringify([
+    { id: rowId, name: pathToFileURL(path.join(pluginPath, 'lib', 'index.js')).href },
+  ]);
+  await fs.writeFile(env.paths.compositionPath, composition);
+  // Keep the journal's CAS baseline in step with the fixture, so a rollback
+  // (the pre-fix behaviour) can actually complete and publish its conclusion.
+  const journal = await readJournal(env.paths);
+  journal.records[0].expectedAfter = createHash('sha256').update(composition).digest('hex');
+  await writeJournal(env.paths, journal);
+  env.paths.promotionRuntime.health = async () => { throw new Error('health transport unavailable'); };
+  const journalFile = path.join(env.paths.promotionStateDir, 'journal.json');
+  const journalBefore = await fs.readFile(journalFile, 'utf8');
+  const emitted = [];
+  const core = new EvolutionOrchestrator(orchestratorContext(), {
+    ...env.paths, startupDrift: false, sharedExperience: env.store,
+    eventBridge: { emit: (type, record, payload) => { emitted.push({ type, payload }); return {}; } },
+  });
+
+  const result = await core.verifyStartupCanary(execFor().agent);
+  assert.equal(result.ok, true, 'an unavailable verification is not an operation failure');
+  assert.equal(result.phase, 'canary-observing', 'the canary stays in observing');
+  assert.equal(result.verification, 'unavailable', 'the reason for not advancing is explicit');
+  assert.match(result.reason, /health transport unavailable/, 'the bounded error summary is returned');
+  assert.equal(await fs.readFile(journalFile, 'utf8'), journalBefore, 'no observation or startupVerified was written');
+  assert.equal(await exists(path.join(env.paths.archiveDir, `${EXPERIMENT}.md`)), false, 'no regression archive was written');
+  assert.equal(findConclusion(env).best?.decision ?? null, null, 'no regression conclusion was published');
+  assert.equal(emitted.length, 1, 'exactly one event explains the unavailable verification');
+  assert.equal(emitted[0].type, 'canary-verification-unavailable');
+  assert.equal(emitted[0].payload.learn, false, 'the event is not a durable failure lesson');
+
+  // An actual health collapse is still a regression and must roll back.
+  env.paths.promotionRuntime.health = async () => ({ componentHealth: 'failed', dependenciesPresent: true });
+  const collapsed = await orchestratorFor(env).verifyStartupCanary(execFor().agent);
+  assert.equal(collapsed.phase, 'rolled-back', 'a proved health collapse still rolls back');
+  assert.equal(findConclusion(env).best?.decision, 'regression');
 });
 
 test('rollback-failed keeps its journal, writes no rollback receipt and reports no rollback', async (t) => {

@@ -70,7 +70,7 @@ async function run(ctx, requestPath) {
     samples.push({ input: text, result, renderedValue });
   }
   const measured = await call('evolution_measure', { experimentId, observation: {
-    solvesProblem: true, metrics: { errors: 0 }, beforeMetrics: { errors: absentBefore ? 1 : 0 }, afterMetrics: { errors: 0 },
+    solvesProblem: true, orphanResources: ['none'], metrics: { errors: 0 }, beforeMetrics: { errors: absentBefore ? 1 : 0 }, afterMetrics: { errors: 0 },
     sampleCount: samples.length, observationWindow: 'two actual deterministic trial tool calls',
     benefitEvidence: 'tool absent before trial, both registered-tool outputs matched expected values',
     repeatable: true, regressionPassed: true, reversible: true,

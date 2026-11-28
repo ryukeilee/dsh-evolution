@@ -55,6 +55,7 @@ import {
   EvolutionEventBridge,
   EvolutionMemory,
   EvolutionOrchestrator,
+  hydrateRecordFromSnapshot,
   persistEvidenceSnapshot,
   safeErrorDto,
   snapshotEvidenceFromRecord,
@@ -291,6 +292,26 @@ test('a credential-free side-effect list is stored and rendered unchanged', asyn
   for (const entry of [...sideEffects, ...orphanResources]) {
     assert.equal(archive.includes(JSON.stringify(entry)), true, `the archive keeps \`${entry}\` verbatim`);
   }
+});
+
+test('measure() keeps an undeclared orphanResources field undeclared across durable hydration', async (t) => {
+  const h = await harness(t, 'measure-orphans-undeclared');
+  const proposal = h.core.propose({ why: 'round5 undeclared orphans', target: 'plugin:round5-undeclared', impactScope: ['test'], successMetrics: ['errors'] }, h.exec);
+  await h.core.trial({ experimentId: proposal.experimentId, composition: COMPOSITION }, h.exec);
+  const measured = await h.core.measure({
+    experimentId: proposal.experimentId,
+    observation: { solvesProblem: true, metrics: { errors: 0 } },
+  }, h.exec);
+  assert.equal('orphanResources' in measured.observation, false, 'measure() must not fabricate an empty declaration');
+
+  const record = h.core.experiments.get(proposal.experimentId);
+  assert.equal('orphanResources' in record.latestObservation, false, 'the in-memory observation stays undeclared');
+  // The durable sidecar is the byte-level round-trip a restart reads.
+  const sidecarFile = await persistEvidenceSnapshot(h.paths.archiveDir, record.id, snapshotEvidenceFromRecord(record));
+  const sidecar = JSON.parse(await readText(sidecarFile));
+  assert.equal('orphanResources' in sidecar.latestObservation, false, 'the sidecar stays undeclared');
+  const hydrated = hydrateRecordFromSnapshot({ id: record.id }, sidecar);
+  assert.equal('orphanResources' in hydrated.latestObservation, false, 'a restart does not turn "undeclared" into "declared clean"');
 });
 
 // ---------------------------------------------------------------------------
