@@ -96,7 +96,7 @@ function parseArgs(argv) {
   return options;
 }
 
-const HELP = `dsh-evolution shared plugins
+const HELP = `dsh-evolution-shared
 
 Commands:
   list                                  report published records, revocations, consumer state

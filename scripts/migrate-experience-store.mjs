@@ -50,7 +50,7 @@ function parseArgs(argv) {
   return options;
 }
 
-const HELP = `dsh-evolution shared experience store
+const HELP = `dsh-evolution-experience-migrate
 
 Converts the shared SQLite store from schema 1 (TEXT event ids) to schema 2
 (32-byte BLOB ids, STRICT WITHOUT ROWID). Stop Desktop, ACP and Web first.
