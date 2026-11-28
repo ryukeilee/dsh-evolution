@@ -55,6 +55,9 @@ const OBSERVATION = {
   regressionPassed: true,
   reversible: true,
   cleanupEvidence: 'clean',
+  // The noOrphans gate now requires an explicit declaration; these fixtures
+  // describe a measurement whose caller proved there are none.
+  orphanResources: [],
 };
 
 // The complete key set of the degraded DTO, asserted field by field: a caller may
