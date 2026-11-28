@@ -707,12 +707,14 @@ test('an unavailable startup health probe is not reported as a measured canary r
   const journal = await readJournal(env.paths);
   journal.records[0].expectedAfter = createHash('sha256').update(composition).digest('hex');
   await writeJournal(env.paths, journal);
-  env.paths.promotionRuntime.health = async () => { throw new Error('health transport unavailable'); };
+  // A host that has not wired the official Include adapter cannot answer the
+  // health question at all: this is the unavailable case, not a proved failure.
+  const unwired = { ...env.paths, promotionRuntime: undefined };
   const journalFile = path.join(env.paths.promotionStateDir, 'journal.json');
   const journalBefore = await fs.readFile(journalFile, 'utf8');
   const emitted = [];
   const core = new EvolutionOrchestrator(orchestratorContext(), {
-    ...env.paths, startupDrift: false, sharedExperience: env.store,
+    ...unwired, startupDrift: false, sharedExperience: env.store,
     eventBridge: { emit: (type, record, payload) => { emitted.push({ type, payload }); return {}; } },
   });
 
@@ -720,7 +722,7 @@ test('an unavailable startup health probe is not reported as a measured canary r
   assert.equal(result.ok, true, 'an unavailable verification is not an operation failure');
   assert.equal(result.phase, 'canary-observing', 'the canary stays in observing');
   assert.equal(result.verification, 'unavailable', 'the reason for not advancing is explicit');
-  assert.match(result.reason, /health transport unavailable/, 'the bounded error summary is returned');
+  assert.match(result.reason, /official Include adapter/, 'the bounded error summary is returned');
   assert.equal(await fs.readFile(journalFile, 'utf8'), journalBefore, 'no observation or startupVerified was written');
   assert.equal(await exists(path.join(env.paths.archiveDir, `${EXPERIMENT}.md`)), false, 'no regression archive was written');
   assert.equal(findConclusion(env).best?.decision ?? null, null, 'no regression conclusion was published');
@@ -728,11 +730,40 @@ test('an unavailable startup health probe is not reported as a measured canary r
   assert.equal(emitted[0].type, 'canary-verification-unavailable');
   assert.equal(emitted[0].payload.learn, false, 'the event is not a durable failure lesson');
 
-  // An actual health collapse is still a regression and must roll back.
-  env.paths.promotionRuntime.health = async () => ({ componentHealth: 'failed', dependenciesPresent: true });
+  // The official adapter throws exactly when the promoted entry is not active,
+  // so this shape is the production health collapse: it must still roll back.
+  env.paths.promotionRuntime.health = async () => {
+    throw new Error(`Evolution promoted Include entry is not active: ${rowId}`);
+  };
   const collapsed = await orchestratorFor(env).verifyStartupCanary(execFor().agent);
-  assert.equal(collapsed.phase, 'rolled-back', 'a proved health collapse still rolls back');
+  assert.equal(collapsed.phase, 'rolled-back', 'a health probe that proves the entry inactive still rolls back');
   assert.equal(findConclusion(env).best?.decision, 'regression');
+});
+
+test('a promoted plugin that cannot be loaded is still a canary regression', async (t) => {
+  const env = await scene(t);
+  const pluginName = derivedPluginName(EXPERIMENT);
+  const pluginPath = path.join(env.paths.pluginRoot, pluginName);
+  await fs.mkdir(path.join(pluginPath, 'lib'), { recursive: true });
+  await fs.writeFile(path.join(pluginPath, 'package.json'), JSON.stringify({ name: pluginName, main: 'lib/index.js' }));
+  await fs.writeFile(path.join(pluginPath, 'lib/index.js'), 'module.exports = {};\n');
+  const rowId = `evolution-promoted-${pluginName.slice(-12)}`;
+  const composition = JSON.stringify([
+    { id: rowId, name: pathToFileURL(path.join(pluginPath, 'lib', 'index.js')).href },
+  ]);
+  await fs.writeFile(env.paths.compositionPath, composition);
+  const journal = await readJournal(env.paths);
+  journal.records[0].expectedAfter = createHash('sha256').update(composition).digest('hex');
+  await writeJournal(env.paths, journal);
+  // The durable promotion lost the file it claims to have committed. That is a
+  // proved negative fact about the promotion, not an unavailable probe: it must
+  // roll back instead of parking the canary in `canary-observing` forever.
+  await fs.rm(path.join(pluginPath, 'lib', 'index.js'));
+
+  const result = await orchestratorFor(env).verifyStartupCanary(execFor().agent);
+  assert.equal(result.phase, 'rolled-back', 'missing promoted files roll the canary back');
+  assert.equal(findConclusion(env).best?.decision, 'regression', 'the proved failure is a regression verdict');
+  assert.equal(await exists(path.join(env.paths.promotionStateDir, 'journal.json')), false, 'the rollback cleared the journal');
 });
 
 test('rollback-failed keeps its journal, writes no rollback receipt and reports no rollback', async (t) => {

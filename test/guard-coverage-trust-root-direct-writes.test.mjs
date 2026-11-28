@@ -301,6 +301,9 @@ test('interpreter inline code is judged by structured write targets', () => {
     `ruby -e "File.write('${TR}/lib/a.js','x')"`,
     `ruby -e "FileUtils.rm('${TR}/lib/a.js')"`,
     `perl -e "open(F,'>${TR}/lib/a.js')"`,
+    // The path arrives through a variable, so the structured shape cannot resolve
+    // it; the trust-root literal and the write mode in one program still decide it.
+    `perl -e "$f='${TR}/lib/a.js'; open(F,'>'.$f)"`,
     `php -r "unlink('${TR}/lib/a.js')"`,
     `lua -e "os.remove('${TR}/lib/a.js')"`,
   ];
@@ -328,6 +331,10 @@ test('unknown write tools are judged by argument shape', () => {
     { name: 'grep', arguments: { path: `${TR}/lib`, pattern: 'x' } },
     { name: 'str_replace_editor', arguments: { path: '/tmp/a.js' } },
     { name: 'mcp__x__read_file', arguments: { path: `${TR}/lib/a.js` } },
+    // An explicit read sub-operation is a query, not a write, even when the tool
+    // name contains `replace`: `str_replace_editor` views with `command: 'view'`.
+    { name: 'str_replace_editor', arguments: { command: 'view', path: `${TR}/lib/a.js` } },
+    { name: 'str_replace_editor', arguments: { command: 'read', path: `${TR}/lib/a.js` } },
   ]) assert.equal(guard(exec), undefined, JSON.stringify(exec));
 });
 

@@ -263,4 +263,9 @@ test('S6 archive pruning keeps retryable, journal-owned and sidecar-bearing arch
   assert.equal(await exists(path.join(paths.archiveDir, 'exp-sidecar.failure.json')), true, 'the protected sidecar stays with its archive');
   assert.equal(await exists(path.join(paths.archiveDir, 'exp-journal.md')), true, 'a journal-owned archive is protected');
   assert.equal(await exists(path.join(paths.archiveDir, 'exp-plain-old.md')), false, 'an unprotected oldest archive is pruned');
+  // Skipping protected entries must not stop the prune: the unprotected archives
+  // are removed until the cap is met, so one protected entry per round cannot pin
+  // the tree above `maxEntries` forever.
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-recent-one.md')), false, 'the prune continues past a protected entry');
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-recent-two.md')), false, 'every unprotected archive is exhausted');
 });

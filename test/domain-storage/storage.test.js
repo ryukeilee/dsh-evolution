@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openDomainStorage, projectObservation, evolutionDomainSpec } from '../../lib/domain-storage.js';
+import { openDomainStorage, projectObservation, evolutionDomainSpec, inspectArchiveLock } from '../../lib/domain-storage.js';
 import { EvolutionEventBridge, signEventBridgeEnvelope } from '../../lib/orchestrator.js';
 import { EvolutionMemory } from '../../lib/dockyard-domain/memory.js';
 // Official storage packages are dev dependencies of this repo, so the domain
@@ -153,6 +153,17 @@ test('an interrupted or dead-owner archive lock is reclaimed instead of bricking
   fs.writeFileSync(lockPath, '999999999');
   let port = await openDomainStorage(f.ctx, f.config);
   assert.equal(lockOwnerLine(lockPath), String(process.pid));
+  // The body this process writes must read back as its own live lock: the owner
+  // line is the pid, and the host/boot it records are the ones this process
+  // derives, so a renamed host or a shifting boot epoch cannot make the runtime
+  // reclaim a lock it just wrote.
+  const written = inspectArchiveLock(lockPath);
+  assert.equal(written.kind, 'file');
+  assert.equal(written.pid, process.pid);
+  assert.equal(written.ownerAlive, true, 'the runtime reads back its own lock as live');
+  assert.equal(written.foreignOwner, false, 'the recorded host is this host');
+  assert.equal(written.staleBoot, false, 'the recorded boot is this boot');
+  assert.equal(written.reclaimable, false, 'the runtime never reclaims the lock it wrote');
   await port.close();
   // Interrupted create: the lock exists but its pid was never written.
   fs.writeFileSync(lockPath, '');
