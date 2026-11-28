@@ -4,6 +4,12 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const HELP = `Usage: node scripts/import-evolution-data.mjs <preset-snapshot> <destination> [dockyard-snapshot]
+
+  <preset-snapshot>     read-only legacy preset snapshot directory
+  <destination>         Evolution data root to write; must be outside the snapshot
+  [dockyard-snapshot]   optional legacy Dockyard snapshot directory
+`;
 /**
  * Release the migration lock only while the path still holds the file this
  * import created.
@@ -181,7 +187,11 @@ const invokedDirectly = (() => {
   }
 })();
 if (invokedDirectly) {
-  const [presetSnapshot, destination, dockyardSnapshot] = process.argv.slice(2);
-  if (!presetSnapshot || !destination) throw new Error('Usage: node import-evolution-data.mjs <preset-snapshot> <destination> [dockyard-snapshot]');
-  console.log(JSON.stringify(await importEvolutionData({ presetSnapshot, destination, dockyardSnapshot })));
+  const args = process.argv.slice(2);
+  if (args.includes('--help') || args.includes('-h')) process.stdout.write(HELP);
+  else {
+    const [presetSnapshot, destination, dockyardSnapshot] = args;
+    if (!presetSnapshot || !destination) throw new Error('Usage: node import-evolution-data.mjs <preset-snapshot> <destination> [dockyard-snapshot]');
+    console.log(JSON.stringify(await importEvolutionData({ presetSnapshot, destination, dockyardSnapshot })));
+  }
 }

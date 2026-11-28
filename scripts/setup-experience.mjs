@@ -8,6 +8,17 @@ import { randomUUID, createHash } from 'node:crypto';
 
 const BEGIN = '# BEGIN dsh-evolution shared experience';
 const END = '# END dsh-evolution shared experience';
+const HELP = `dsh-evolution-setup
+
+Usage:
+  dsh-evolution-setup --tarball <package.tgz> [--home <DSH_HOME>] [--cli <official dsh>] [--apply]
+
+  --tarball <path>  locally built package to install (required)
+  --home <dir>      DSH_HOME to configure (default: $DSH_HOME or ~/.dsh)
+  --cli <path>      official dsh CLI (default: Desktop runtime CLI when present)
+  --apply           install and rewrite the managed profile patches
+  --help, -h        print this help
+`;
 export function managedPatch(previous, profile) {
   // Official fresh profiles use a flow-style empty list. Appending block
   // entries after `[]` would make invalid YAML. Preserve comments and remove
@@ -89,13 +100,15 @@ export function installedVersionSummary(home, profiles, statuses = {}) {
 }
 
 function main(argv) {
-  const options = { home: process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), apply: false };
+  const options = { home: process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), apply: false, help: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--apply') options.apply = true;
+    if (arg === '--help' || arg === '-h') options.help = true;
+    else if (arg === '--apply') options.apply = true;
     else if (['--home', '--tarball', '--cli'].includes(arg) && argv[i + 1]) options[arg.slice(2)] = argv[++i];
     else throw new Error('Usage: dsh-evolution-setup --tarball <package.tgz> [--home <DSH_HOME>] [--cli <official dsh>] [--apply]');
   }
+  if (options.help) { process.stdout.write(HELP); return; }
   if (!options.tarball) throw new Error('--tarball is required; this command never publishes a release');
   const desktopCli = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh';
   options.cli ||= fs.existsSync(desktopCli) ? desktopCli : 'dsh';
