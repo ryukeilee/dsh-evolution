@@ -328,6 +328,16 @@ test('unknown write tools are judged by argument shape', () => {
     { name: 'str_replace_editor', arguments: { command: 'view', path: `${TR}/lib/a.js`, file_text: 'x' } },
     { name: 'mcp__unknown__op', arguments: { action: 'view', path: `${TR}/lib/a.js`, content: 'x' } },
     { name: 'mcp__unknown__op', arguments: { mode: 'list', path: `${TR}/lib/a.js`, data: 'x' } },
+    // The payload key set has to cover the shapes real editors use, or the same
+    // "add one argument" bypass comes back through `new_content` / `body` / nested
+    // `edits`.
+    { name: 'str_replace_editor', arguments: { command: 'view', path: `${TR}/lib/a.js`, new_content: 'x' } },
+    { name: 'str_replace_editor', arguments: { command: 'view', path: `${TR}/lib/a.js`, body: 'x' } },
+    { name: 'str_replace_editor', arguments: { command: 'view', path: `${TR}/lib/a.js`, edits: [{ content: 'x' }] } },
+    // A write-intent name cannot be rescued by a read-shaped substring.
+    { name: 'search_and_replace', arguments: { path: `${TR}/lib/a.js`, content: 'x' } },
+    { name: 'write_check', arguments: { path: `${TR}/lib/a.js`, content: 'x' } },
+    { name: 'list_writer', arguments: { path: `${TR}/lib/a.js`, content: 'x' } },
     { name: 'mcp__unknown__store', arguments: { destination: `${TR}/lib/a.js`, data: 'x' } },
     { name: 'mcp__unknown__op', arguments: { path: `${TR}/lib/a.js` } },
   ]) assert.match(guard(exec), /已被拒绝/, JSON.stringify(exec));

@@ -730,25 +730,30 @@ test('an unavailable startup health probe is not reported as a measured canary r
   assert.equal(emitted[0].type, 'canary-verification-unavailable');
   assert.equal(emitted[0].payload.learn, false, 'the event is not a durable failure lesson');
 
-  // The official adapter throws in three shapes: a proved-inactive entry, a
-  // file-system incident while reading the composition, and a host that is not
-  // wired. Only the first is a regression; the other two are "cannot verify".
-  assert.equal(result.verification, 'unavailable', 'a transport error is not a proved regression');
-  assert.equal(result.phase, 'canary-observing');
-  assert.equal(await fs.readFile(journalFile, 'utf8'), journalBefore, 'the journal is not advanced');
-  assert.equal(findConclusion(env).best?.decision ?? null, null, 'no regression conclusion for an EIO');
-
   // The adapter's `health()` catches a file-system incident and rethrows it with
-  // its code: the promotion is unproven, not broken.
+  // its code: the promotion is unproven, not broken. This has to run before any
+  // rolling-back shape, because a rollback clears the journal this test reuses.
   env.paths.promotionRuntime.health = async () => { throw Object.assign(new Error('transport EIO'), { code: 'EIO' }); };
   const transport = await orchestratorFor(env).verifyStartupCanary(execFor().agent);
   assert.equal(transport.phase, 'canary-observing', 'an EIO from the health probe does not roll back');
   assert.equal(transport.verification, 'unavailable');
+  assert.equal(await fs.readFile(journalFile, 'utf8'), journalBefore, 'the journal is untouched by an EIO');
 
-  // A real collapse is still a regression and must roll back.
+  // A proved-inactive entry looks identical to the caller (a rejection) but is a
+  // regression: the adapter throws exactly when the entry is not active.
+  env.paths.promotionRuntime.health = async () => {
+    throw new Error('Evolution promoted Include entry is not active: ' + rowId);
+  };
+  const inactive = await orchestratorFor(env).verifyStartupCanary(execFor().agent);
+  assert.equal(inactive.phase, 'rolled-back', 'a proved-inactive entry is still a regression');
+  assert.equal(findConclusion(env).best?.decision, 'regression');
+});
+
+test('a health shape that names the component failed rolls back', async (t) => {
+  const env = await scene(t);
   env.paths.promotionRuntime.health = async () => ({ componentHealth: 'failed', dependenciesPresent: true });
-  const collapsed = await orchestratorFor(env).verifyStartupCanary(execFor().agent);
-  assert.equal(collapsed.phase, 'rolled-back', 'a health shape that names the component failed rolls back');
+  const result = await orchestratorFor(env).verifyStartupCanary(execFor().agent);
+  assert.equal(result.phase, 'rolled-back', 'a reported component failure is a regression');
   assert.equal(findConclusion(env).best?.decision, 'regression');
 });
 
@@ -765,6 +770,35 @@ test('a canary journal without its durable identity is reported, not crashed on'
   assert.equal(result.phase, 'canary-observing');
   assert.match(result.reason, /no durable promotion identity/, 'the reason names the defect instead of a TypeError');
   assert.equal(await fs.readFile(journalFile, 'utf8'), before, 'the journal is preserved verbatim');
+});
+
+test('an unreadable plugin manifest is unavailable, not a proved regression', async (t) => {
+  const env = await scene(t);
+  const pluginName = derivedPluginName(EXPERIMENT);
+  const pluginPath = path.join(env.paths.pluginRoot, pluginName);
+  await fs.mkdir(path.join(pluginPath, 'lib'), { recursive: true });
+  const manifestFile = path.join(pluginPath, 'package.json');
+  await fs.writeFile(manifestFile, JSON.stringify({ name: pluginName, main: 'lib/index.js' }));
+  await fs.writeFile(path.join(pluginPath, 'lib/index.js'), 'module.exports = {};\n');
+  const rowId = `evolution-promoted-${pluginName.slice(-12)}`;
+  const composition = JSON.stringify([
+    { id: rowId, name: pathToFileURL(path.join(pluginPath, 'lib', 'index.js')).href },
+  ]);
+  await fs.writeFile(env.paths.compositionPath, composition);
+  const journal = await readJournal(env.paths);
+  journal.records[0].expectedAfter = createHash('sha256').update(composition).digest('hex');
+  await writeJournal(env.paths, journal);
+  const journalFile = path.join(env.paths.promotionStateDir, 'journal.json');
+  const before = await fs.readFile(journalFile, 'utf8');
+  // A manifest that exists but cannot be read proves nothing about the promotion.
+  await fs.chmod(manifestFile, 0o000);
+  t.after(() => fs.chmod(manifestFile, 0o644).catch(() => {}));
+
+  const result = await orchestratorFor(env).verifyStartupCanary(execFor().agent);
+  assert.equal(result.verification, 'unavailable', 'an unreadable manifest is not a proved regression');
+  assert.equal(result.phase, 'canary-observing');
+  assert.equal(await fs.readFile(journalFile, 'utf8'), before, 'the journal is not advanced or removed');
+  assert.equal(findConclusion(env).best?.decision ?? null, null, 'no regression conclusion');
 });
 
 test('a promoted plugin that cannot be loaded is still a canary regression', async (t) => {
