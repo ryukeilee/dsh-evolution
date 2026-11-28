@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { evolutionDomainSpec, openDomainStorage } from '../lib/domain-storage.js';
-import { eventLogCheckpointPath, planEventLogReplay, planLogPrune, readEventLogCheckpoint } from '../lib/event-log-checkpoint.js';
+import { completeEventLogTruncation, digestLogBytes, eventLogCheckpointPath, planEventLogReplay, planLogPrune, readEventLogCheckpoint } from '../lib/event-log-checkpoint.js';
 import { EvolutionEventBridge, externalizeEventBridgeEvidence, readEventBridgeEvidence,
   readEvidenceSnapshot, signEventBridgeEnvelope, withEventBridgeAppendLock } from '../lib/orchestrator.js';
 const { DomainFacility } = await import('@deepseek-ai/dsh-storage-domain');
@@ -348,6 +348,67 @@ test('evidence whose identity is not a safe file name is refused, not written', 
   assert.equal(fs.existsSync(path.join(f.root, 'escape.evidence.json')), false);
   assert.equal(fs.existsSync(f.config.archiveDir) && fs.readdirSync(f.config.archiveDir).length > 0, false,
     'no partial evidence was written for the refused prefix');
+});
+
+test('a committed truncation that keeps 40 MiB completes and reports an oversized fact', async (t) => {
+  const f = await fixture(t);
+  const prior = Buffer.from('a\nkept\n');
+  const appended = Buffer.alloc(40 * 1024 * 1024, 0x20);
+  fs.writeFileSync(f.config.eventBridgePath, Buffer.concat([prior, appended]));
+  const floor = { schema: 1, markers: { pruned: 1, chain: 'a'.repeat(64) }, log: {
+    bytes: 2, records: 1,
+    prior: { bytes: prior.length, digest: digestLogBytes(KEY, prior) },
+    tail: { bytes: 5, digest: digestLogBytes(KEY, Buffer.from('kept\n')) },
+  } };
+
+  const completion = completeEventLogTruncation({ file: f.config.eventBridgePath, key: KEY, floor,
+    withAppendLock: withEventBridgeAppendLock });
+  assert.equal(completion.status, 'truncated');
+  assert.ok(completion.bytes > 40 * 1024 * 1024);
+  assert.equal(completion.fact?.type, 'retention-oversized-completion');
+  assert.equal(completion.fact.keptBytes, completion.bytes);
+  assert.equal(completion.fact.overCeiling, true);
+  const kept = logBytes(f.config.eventBridgePath);
+  assert.equal(kept.length, completion.bytes);
+  assert.deepEqual(kept.subarray(0, 5), Buffer.from('kept\n'), 'the committed tail is still the file head');
+  assert.deepEqual(kept.subarray(5), appended, 'the bytes appended in the crash window survive verbatim');
+});
+
+test('replay opens after an oversized completion and leaves a bounded durable fact', async (t) => {
+  const f = await fixture(t);
+  let port = await openPort(f);
+  try {
+    writeMeasurements(f.config, 3);
+    assert.deepEqual(await port.flush(), { applied: 3, duplicates: 0 });
+    const priorBytes = logBytes(f.config.eventBridgePath);
+    await port.reclaim({ confirmation: true, archives: false, retainRecords: 1 });
+    const tailBytes = logBytes(f.config.eventBridgePath);
+    assert.ok(tailBytes.length < priorBytes.length);
+
+    // A byte-identical duplicate of the retained record, padded with JSON
+    // whitespace after its closing brace, stands in for 40 MiB appended between
+    // the floor commit and its replay. The MAC covers the event, not the padding.
+    const retainedLine = tailBytes.subarray(0, tailBytes.length - 1);
+    const padded = Buffer.concat([retainedLine, Buffer.alloc(40 * 1024 * 1024, 0x20), Buffer.from('\n')]);
+    fs.writeFileSync(f.config.eventBridgePath, Buffer.concat([priorBytes, padded]));
+    const facts = [];
+    f.ctx.on('evolution/retention-oversized-completion', fact => facts.push(fact));
+    await port.close();
+    port = null;
+
+    // The committed truncation must not turn `open` into a permanent refusal.
+    const reopened = await openPort(f);
+    port = reopened;
+    const after = logBytes(f.config.eventBridgePath);
+    assert.deepEqual(after, Buffer.concat([tailBytes, padded]));
+    assert.deepEqual(await reopened.flush(), { applied: 0, duplicates: 2 });
+    assert.equal(facts.length, 1, 'the oversized completion is visible as an event');
+    assert.equal(facts[0].type, 'retention-oversized-completion');
+    assert.ok(facts[0].keptBytes > 40 * 1024 * 1024);
+    const sidecar = JSON.parse(fs.readFileSync(path.join(f.root, 'retention-oversized-completion.json'), 'utf8'));
+    assert.equal(sidecar.type, 'retention-oversized-completion');
+    assert.equal(sidecar.keptBytes, facts[0].keptBytes);
+  } finally { if (port) await port.close().catch(() => {}); }
 });
 
 test('a pruned identity is no longer a replay conflict: the record is applied again', async (t) => {

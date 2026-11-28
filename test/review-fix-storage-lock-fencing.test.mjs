@@ -39,6 +39,10 @@ const { DomainFacility } = await import('@deepseek-ai/dsh-storage-domain');
 const { JsonStorageBackend } = await import('@deepseek-ai/dsh-storage-json');
 
 const LOCK_NAME = 'domain-archive.lock';
+// The lock body is `pid\nhostname\nbootId` (a legacy bare pid is still read).
+// "Who holds this path" is the owner line; the trailing identity only says
+// which boot that pid belongs to.
+const lockOwnerLine = (file) => fs.readFileSync(file, 'utf8').split('\n')[0];
 const OFFICIAL = path.join('official', 'evolution_domain.json');
 const ARCHIVE = path.join('dockyard', 'state.json.observation-archive.jsonl');
 
@@ -120,7 +124,7 @@ test('R6: a port whose lock was taken refuses the commit instead of overwriting 
   const [b, c] = await Promise.all([portB, portC]);
   assert.ok(b && c, 'the interleaving must leave two ports that both returned from open()');
   assert.equal(fs.statSync(f.lock).ino, lockInode, 'C holds the lock path');
-  assert.equal(fs.readFileSync(f.lock, 'utf8'), String(process.pid),
+  assert.equal(lockOwnerLine(f.lock), String(process.pid),
     'both ports of this process carry the same pid bytes, so only the inode tells them apart');
 
   try {
@@ -144,7 +148,7 @@ test('R6: a port whose lock was taken refuses the commit instead of overwriting 
     // new owner's lock exactly where it is.
     await assert.rejects(b.close(), /E_DOMAIN_ARCHIVE_LOCK/);
     assert.equal(fs.statSync(f.lock).ino, lockInode, 'a failed port must not remove the new owner lock');
-    assert.equal(fs.readFileSync(f.lock, 'utf8'), String(process.pid));
+    assert.equal(lockOwnerLine(f.lock), String(process.pid));
     await c.close();
     assert.equal(fs.existsSync(f.lock), false, 'the lock owner releases its own lock');
 
@@ -226,8 +230,8 @@ test('R6: the fence does not fire on the normal path', async (t) => {
   const f = await fixture();
   try {
     const port = await openDomainStorage(f.context(), f.config);
-    assert.equal(fs.readFileSync(f.lock, 'utf8'), String(process.pid),
-      'the lock stays a bare pid file written by the process that holds it');
+    assert.equal(lockOwnerLine(f.lock), String(process.pid),
+      'the lock names this process as its owner, with its host and boot alongside the pid');
     for (let index = 0; index < 5; index++) await port.observe({ code: `WRITER_${index}`, target: `tool:x${index}` });
     assert.equal(port.query('observations').count, 5, 'repeated commits all succeed');
     assert.equal(document(f).pending, null);
@@ -238,7 +242,7 @@ test('R6: the fence does not fire on the normal path', async (t) => {
     // owner is refused, and a failed open leaves no lock behind.
     fs.writeFileSync(f.lock, String(deadPid()));
     const reclaimed = await openDomainStorage(f.context(), f.config);
-    assert.equal(fs.readFileSync(f.lock, 'utf8'), String(process.pid), 'a dead owner is still reclaimed');
+    assert.equal(lockOwnerLine(f.lock), String(process.pid), 'a dead owner is still reclaimed');
     await reclaimed.close();
 
     fs.writeFileSync(f.lock, String(liveHolder(t)));
