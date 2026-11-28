@@ -10,6 +10,10 @@ import { EvolutionMemory } from '../../lib/dockyard-domain/memory.js';
 // integration is exercised against the real official implementation.
 const { DomainFacility } = await import('@deepseek-ai/dsh-storage-domain');
 const { JsonStorageBackend } = await import('@deepseek-ai/dsh-storage-json');
+// The lock body is `pid\nhostname\nbootId` (a legacy bare pid is still read).
+// "Who holds this path" is the owner line; the trailing identity only says
+// which boot that pid belongs to.
+const lockOwnerLine = (file) => fs.readFileSync(file, 'utf8').split('\n')[0];
 async function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evolution-domain-'));
   const backend = new JsonStorageBackend(path.join(root, 'official'));
@@ -148,14 +152,14 @@ test('an interrupted or dead-owner archive lock is reclaimed instead of bricking
   // Owner pid that cannot be alive: startup must reclaim it.
   fs.writeFileSync(lockPath, '999999999');
   let port = await openDomainStorage(f.ctx, f.config);
-  assert.equal(fs.readFileSync(lockPath, 'utf8'), String(process.pid));
+  assert.equal(lockOwnerLine(lockPath), String(process.pid));
   await port.close();
   // Interrupted create: the lock exists but its pid was never written.
   fs.writeFileSync(lockPath, '');
   const past = new Date(Date.now() - 5000);
   fs.utimesSync(lockPath, past, past);
   port = await openDomainStorage(f.ctx, f.config);
-  assert.equal(fs.readFileSync(lockPath, 'utf8'), String(process.pid));
+  assert.equal(lockOwnerLine(lockPath), String(process.pid));
   await port.close();
   // A live owner still wins: the lock is never stolen from a running process.
   fs.writeFileSync(lockPath, String(process.pid));

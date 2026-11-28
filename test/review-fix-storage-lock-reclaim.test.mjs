@@ -36,6 +36,10 @@ const { DomainFacility } = await import('@deepseek-ai/dsh-storage-domain');
 const { JsonStorageBackend } = await import('@deepseek-ai/dsh-storage-json');
 
 const LOCK_NAME = 'domain-archive.lock';
+// The lock body is `pid\nhostname\nbootId` (a legacy bare pid is still read).
+// "Who holds this path" is the owner line; the trailing identity only says
+// which boot that pid belongs to.
+const lockOwnerLine = (file) => fs.readFileSync(file, 'utf8').split('\n')[0];
 
 async function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'review-fix-lock-reclaim-'));
@@ -115,7 +119,7 @@ test('R5: a dead owner is still reclaimed, a live owner is still refused, and cl
   try {
     fs.writeFileSync(f.lock, String(deadPid()), { mode: 0o600 });
     const port = await openDomainStorage(f.ctx, f.config);
-    assert.equal(fs.readFileSync(f.lock, 'utf8'), String(process.pid), 'a dead owner is reclaimed');
+    assert.equal(lockOwnerLine(f.lock), String(process.pid), 'a dead owner is reclaimed');
     assert.deepEqual(fs.readdirSync(f.root).filter((name) => name.startsWith(LOCK_NAME)), [LOCK_NAME],
       'a reclaim that succeeded leaves no private copy behind');
     await port.close();
