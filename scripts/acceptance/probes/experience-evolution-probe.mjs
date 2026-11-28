@@ -428,6 +428,7 @@ export function apply(ctx) {
       experimentId: proposed.experimentId,
       observation: {
         solvesProblem: true,
+        orphanResources: ['none'],
         regressionPassed: true,
         reversible: true,
         cleanupEvidence: 'the follow-up promotion runs the official disposers against the captured baseline',
@@ -573,7 +574,7 @@ export function apply(ctx) {
       throw new Error(`the ineffective candidate unexpectedly improved the target: ${JSON.stringify(candidate.summary)}`);
     }
 
-    const measured = await call('evolution_measure', { experimentId: proposed.experimentId, observation: { solvesProblem: true, regressionPassed: true, reversible: true, cleanupEvidence: "a real revert follows and the official disposers are compared with the captured baseline" } });
+    const measured = await call('evolution_measure', { experimentId: proposed.experimentId, observation: { solvesProblem: true, orphanResources: ['none'], regressionPassed: true, reversible: true, cleanupEvidence: "a real revert follows and the official disposers are compared with the captured baseline" } });
     const measuredObservation = measured?.observation ?? {};
     if (measured?.gates?.measuredEvidence !== false || measured?.gates?.realBenefit !== false) {
       throw new Error(`the promotion gates accepted an ineffective candidate: ${JSON.stringify(measured?.gates)}`);
@@ -784,7 +785,7 @@ export function apply(ctx) {
       throw new Error(`the regression candidate did not break the control capability: ${JSON.stringify(candidate.summary)}`);
     }
 
-    const measured = await call('evolution_measure', { experimentId: proposed.experimentId, observation: { solvesProblem: true, regressionPassed: true, reversible: true, cleanupEvidence: "a real revert follows and the official disposers are compared with the captured baseline" } });
+    const measured = await call('evolution_measure', { experimentId: proposed.experimentId, observation: { solvesProblem: true, orphanResources: ['none'], regressionPassed: true, reversible: true, cleanupEvidence: "a real revert follows and the official disposers are compared with the captured baseline" } });
     const measuredObservation = measured?.observation ?? {};
     const regressionDetected = measured?.gates?.regressionTest === false
       || measured?.gates?.eligible === false

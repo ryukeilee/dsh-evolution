@@ -292,6 +292,7 @@ export async function runCrossEntryPublish(ctx, onStep = () => {}) {
       experimentId,
       observation: {
         solvesProblem: true,
+        orphanResources: ['none'],
         metrics: { errors: 0 },
         beforeMetrics: { errors: 1 },
         afterMetrics: { errors: 0 },
