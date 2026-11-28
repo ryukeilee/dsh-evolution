@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
+import { onTeardown, tempDir } from './fixtures/temp-dir.mjs';
 import { createDesktopTaskHost, losslessCanonicalText } from '../lib/desktop-task-host.js';
 import { normalizeCanaryVerification } from '../lib/canary-verification.js';
 import { isVerificationCall } from '../lib/verification-call.js';
@@ -32,9 +33,12 @@ const GATES = Object.freeze({
 });
 
 function temporary(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-task-host-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  return root;
+  // The helper keeps root removal after every registered disposer.
+  return tempDir(t, 'desktop-task-host-');
+}
+
+function stopHost(t, host) {
+  onTeardown(t, () => host.dispose());
 }
 
 function planFor(taskId) {
@@ -167,9 +171,23 @@ function harness(t, options = {}) {
     settleSamples: 4,
     settleMaxPolls: 20,
   });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   return { home, plan, kernel, ctx, host, channel: taskChannelPaths(home) };
 }
+
+test('teardown removes temp roots after later disposers rebuild them', async (t) => {
+  const root = tempDir(t, 'temp-dir-order-');
+  onTeardown(t, () => {
+    fs.mkdirSync(path.join(root, 'rebuilt-by-disposer'), { recursive: true });
+  });
+  // The old rm-first/disposer-second order necessarily fails; LIFO teardown
+  // necessarily removes the root after the disposer recreates it.
+  t.after(async () => {
+    assert.equal(fs.existsSync(root), false, 'temp root must be removed after disposers run');
+    await new Promise((resolve) => { setTimeout(resolve, 150); });
+    assert.equal(fs.existsSync(root), false, 'temp root must stay absent after teardown settles');
+  });
+});
 
 async function submit(home, plan, taskId = mintTaskId()) {
   const request = requestFor(taskId, plan.plan);
@@ -236,7 +254,7 @@ test('an approval whose targetProfiles differ from the plan never promotes', asy
   const kernel = fakeKernel({ facts: factsWriter(home) });
   const ctx = fakeCtx(kernel, plan);
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   await approveWhenWaiting(home, taskId, { targetProfiles: ['acp'] }); // client default
@@ -254,7 +272,7 @@ test('a task runs the real kernel sequence and reaches stable after a bound appr
   const kernel = fakeKernel({ facts: factsWriter(home) });
   const ctx = fakeCtx(kernel, plan);
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   await approveWhenWaiting(home, taskId);
@@ -310,7 +328,7 @@ test('canary evidence records bounded sample digests instead of raw tool bodies'
     return { execute: async (args) => ({ ...(await execute(args)), body: bodies[args.text === 'abc' ? 0 : 1] }) };
   };
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   await approveWhenWaiting(home, taskId);
@@ -449,7 +467,7 @@ test('the host recovery marks a leftover non-terminal task interrupted and never
   const plan = planFor(taskId);
   const kernel = fakeKernel();
   const host = createDesktopTaskHost(fakeCtx(kernel, plan), { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   await host.start();
   const state = await waitForState(home, taskId, (value) => value.phase === 'interrupted');
   assert.equal(state.error.code, 'E_DESKTOP_HOST_LOST');
@@ -492,7 +510,7 @@ test('the host recovery adopts a durable stable commit instead of reporting inte
   }));
   const kernel = fakeKernel();
   const host = createDesktopTaskHost(fakeCtx(kernel, planFor(taskId)), { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   await host.start();
   const recovered = await waitForState(home, taskId, (value) => value.phase === 'stable');
   assert.equal(recovered.kernelSourceSha256, 'kernel-source-sha');
@@ -541,7 +559,7 @@ test('a canary sample regression uses the kernel rollback and does not call reve
     },
   };
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   await approveWhenWaiting(home, taskId);
@@ -562,7 +580,7 @@ test('a plan with one requested observation still waits for the kernel canary wi
   // The fake kernel reports stable only on the second observation.
   const ctx = fakeCtx(kernel, plan);
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   await approveWhenWaiting(home, taskId);
@@ -602,7 +620,7 @@ test('the host executes tools through the official tools pipeline when the host 
     return { results, additionalContexts: [], concluded: false };
   };
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   await approveWhenWaiting(home, taskId);
@@ -653,7 +671,7 @@ test('a PTC preset routes kernel calls through the official run_code transport',
     return { results, additionalContexts: [], concluded: false };
   };
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   await approveWhenWaiting(home, taskId);
@@ -681,7 +699,7 @@ test('a run_code transport failure is surfaced with the kernel error code', asyn
     } } }] };
   };
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
@@ -704,7 +722,7 @@ test('a run_code result without the sentinel fails instead of being read as the 
     } } }] };
   };
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
@@ -723,7 +741,7 @@ test('a non-PTC pipeline error keeps the original code and never retries through
     return { results: [{ callId: call.id, result: { isError: true, error: { code: 'E_DESKTOP_TOOL_FAILED', message: 'ordinary tool failure' } } }] };
   };
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
@@ -748,7 +766,7 @@ test('an ordinary tool error that quotes the refusal phrase keeps its own path',
     } } }] };
   };
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
@@ -762,7 +780,7 @@ test('a proven-recovered promotion failure fails the task without wedging the qu
   const kernel = fakeKernel({ behavior: 'promotion-failed' });
   const ctx = fakeCtx(kernel, plan);
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   await approveWhenWaiting(home, taskId);
@@ -801,7 +819,7 @@ test('a refused pre-canary cleanup reverts instead of replaying the canary', asy
   });
   const ctx = fakeCtx(kernel, plan, { read: readTool });
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await writeTaskEvidence(home, taskId, plan.plan);
   await host.start();
@@ -825,7 +843,7 @@ test('a transient revert failure keeps the owner and retries cleanup until it is
   } });
   const ctx = fakeCtx(kernel, plan);
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   // A mismatched approval fails the task after the trial; the revert then fails once.
@@ -874,7 +892,7 @@ test('a canary sample that throws is routed through the kernel regression rollba
     },
   };
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   await approveWhenWaiting(home, taskId);
@@ -916,7 +934,7 @@ test('a failed trial whose kernel record was already discarded does not block la
     },
   };
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const firstId = await submit(home, first);
   await host.start();
   const firstState = await waitForState(home, firstId, (value) => value.phase === 'failed');
@@ -942,7 +960,7 @@ test('an error after the durable stable commit adopts the stable outcome instead
   kernel.tools.set('evolution_revert', { execute: async () => { throw new Error('revert must not run for a durable stable commit'); } });
   const ctx = fakeCtx(kernel, plan);
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   await approveWhenWaiting(home, taskId);
@@ -958,7 +976,7 @@ test('a durable stable commit is adopted even when a stop signal is already set'
   const kernel = fakeKernel();
   const ctx = fakeCtx(kernel, plan);
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = mintTaskId();
   const state = {
     schemaVersion: SCHEMA_VERSION,
@@ -1001,7 +1019,7 @@ test('a restarted host replays the functional check instead of stranding a canar
     read: { execute: async () => ({ value: { transformed: true } }) },
   });
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const kernelObligation = normalizeCanaryVerification({ ...check, observations: 1 });
   const channel = taskChannelPaths(home);
   await fsp.mkdir(channel.inbox, { recursive: true });
@@ -1050,7 +1068,7 @@ test('a crash after the kernel write but before the canary state write is replay
   } });
   const ctx = fakeCtx(kernel, plan, { read: { execute: async () => ({ value: { ok: true } }) } });
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const channel = taskChannelPaths(home);
   await fsp.mkdir(channel.inbox, { recursive: true });
   await fsp.mkdir(channel.state, { recursive: true });
@@ -1090,7 +1108,7 @@ test('a failed canary replay is submitted as a kernel regression before the task
   } });
   const ctx = fakeCtx(kernel, plan, { read: { execute: async () => ({ value: { ok: false } }) } });
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const channel = taskChannelPaths(home);
   await fsp.mkdir(channel.inbox, { recursive: true });
   await fsp.mkdir(channel.state, { recursive: true });
@@ -1127,7 +1145,7 @@ test('an unproven canary rollback keeps the task replayable for the next start',
   kernel.tools.set('evolution_canary_observe', { execute: async () => { throw new Error('submission timed out'); } });
   const ctx = fakeCtx(kernel, plan, { read: { execute: async () => ({ value: { ok: false } }) } });
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const channel = taskChannelPaths(home);
   await fsp.mkdir(channel.inbox, { recursive: true });
   await fsp.mkdir(channel.state, { recursive: true });
@@ -1162,7 +1180,7 @@ test('a definitively missing canary journal does not loop on every restart', asy
   });
   const ctx = fakeCtx(kernel, plan, { read: { execute: async () => ({ value: { ok: true } }) } });
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const channel = taskChannelPaths(home);
   await fsp.mkdir(channel.inbox, { recursive: true });
   await fsp.mkdir(channel.state, { recursive: true });
@@ -1197,7 +1215,7 @@ test('a failed functional replay with a missing journal does not loop', async (t
   });
   const ctx = fakeCtx(kernel, plan, { read: { execute: async () => ({ value: { ok: false } }) } });
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const channel = taskChannelPaths(home);
   await fsp.mkdir(channel.inbox, { recursive: true });
   await fsp.mkdir(channel.state, { recursive: true });
@@ -1230,7 +1248,7 @@ test('a matching replay whose observation submission times out stays replayable'
   kernel.tools.set('evolution_canary_observe', { execute: async () => { throw new Error('submission timed out'); } });
   const ctx = fakeCtx(kernel, plan, { read: { execute: async () => ({ value: { ok: true } }) } });
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const channel = taskChannelPaths(home);
   await fsp.mkdir(channel.inbox, { recursive: true });
   await fsp.mkdir(channel.state, { recursive: true });
@@ -1286,7 +1304,7 @@ test('a runtime-busy trial refusal finalizes the task and releases the queue', a
     },
   };
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const firstId = await submit(home, first);
   await host.start();
   const failed = await waitForState(home, firstId, (value) => value.phase === 'failed');
@@ -1321,7 +1339,7 @@ test('a canary-observing revert refusal stays unproven and keeps retrying', asyn
   } });
   const ctx = fakeCtx(kernel, plan);
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   await approveWhenWaiting(home, taskId);
@@ -1351,7 +1369,7 @@ test('a kernel rollback whose archive write failed is treated as proven cleanup'
   } });
   const ctx = fakeCtx(kernel, plan);
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   await approveWhenWaiting(home, taskId);
@@ -1390,7 +1408,7 @@ test('two requests are executed one at a time in created order', async (t) => {
     },
   };
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  stopHost(t, host);
   const first = await submit(home, planA);
   await new Promise((resolve) => { setTimeout(resolve, 10); });
   const second = await submit(home, planB);
@@ -1499,7 +1517,7 @@ test('Desktop workload mounts the official preset, executes baseline before Tria
     return { agent: { id: options.sessionId }, dispose: async () => {} };
   };
   const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(() => host.dispose());
+  stopHost(t, host);
   const taskId = await submit(home, plan);
   await host.start();
   await approveWhenWaiting(home, taskId);
