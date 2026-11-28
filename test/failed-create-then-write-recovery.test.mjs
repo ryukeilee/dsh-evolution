@@ -65,6 +65,10 @@ import {
 // is exercised against the real official implementation.
 const { DomainFacility } = await import('@deepseek-ai/dsh-storage-domain');
 const { JsonStorageBackend } = await import('@deepseek-ai/dsh-storage-json');
+// The lock body is `pid\nhostname\nbootId` (a legacy bare pid is still read).
+// "Who holds this path" is the owner line; the trailing identity only says
+// which boot that pid belongs to.
+const lockOwnerLine = (file) => fs.readFileSync(file, 'utf8').split('\n')[0];
 
 const KEY_PATH_RE = /^[a-f0-9]{64}$/;
 
@@ -410,18 +414,18 @@ test('a port that stalled across a reclaim cannot prove ownership of the lock it
     assert.equal(fired, 1, 'the stalled open was injected');
     // The pid bytes are identical, so only the inode distinguishes the two
     // owners. The token must not name the one the path holds now.
-    assert.equal(fs.readFileSync(lockPath, 'utf8'), pid, 'the reclaiming port holds the lock path');
+    assert.equal(lockOwnerLine(lockPath), pid, 'the reclaiming port holds the lock path');
 
     // Its first durable write must refuse: it cannot prove it still owns the lock.
     await assert.rejects(port.observe({ code: 'SAFE_ERROR', target: 'tool:stall', message: 'lost lock' }),
       /E_DOMAIN_ARCHIVE_LOCK/);
     assert.equal(port.query('observations').count, 0, 'the refused transaction committed nothing');
-    assert.equal(fs.readFileSync(lockPath, 'utf8'), pid, 'the reclaiming port still holds the lock path');
+    assert.equal(lockOwnerLine(lockPath), pid, 'the reclaiming port still holds the lock path');
   } finally {
     // The port records the refused write as its failure, so closing reports it;
     // what matters here is that the other port's lock survives the release.
     if (port) await port.close().catch(() => {});
-    assert.equal(fs.readFileSync(lockPath, 'utf8'), pid, 'the release left the other port\'s lock byte-identical');
+    assert.equal(lockOwnerLine(lockPath), pid, 'the release left the other port\'s lock byte-identical');
     await backend.close();
   }
 });
@@ -470,7 +474,7 @@ test('a failed lock acquisition removes its own lock even when the write complet
 
   await assert.rejects(openDomainStorage(ctx, config), /EIO/);
   assert.equal(fired, 1, 'the close failure was injected after a complete write');
-  assert.equal(contentAtClose, String(process.pid), 'the pid did reach the entry before the close failed');
+  assert.equal(contentAtClose.split('\n')[0], String(process.pid), 'the pid did reach the entry before the close failed');
   assert.equal(fs.existsSync(lockPath), false, 'the lock of a failed acquisition was removed');
 
   // The retry acquires the archive instead of meeting its own pid as a live owner.

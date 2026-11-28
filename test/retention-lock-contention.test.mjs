@@ -216,7 +216,7 @@ test('a rewrite that refuses its own bound keeps a named error, not a retry hint
   // `A`, not the claimed tail `B`, so the deferred branch runs, and the region it
   // would keep is above the ceiling this call is given.
   fs.writeFileSync(file, Buffer.concat([prior, Buffer.from(' CDEF')]));
-  const completion = () => completeEventLogTruncation({ file, key: KEY, floor, withAppendLock: withEventBridgeAppendLock, retainCeiling: 4 });
+  const completion = () => completeEventLogTruncation({ file, key: KEY, floor, withAppendLock: withEventBridgeAppendLock, retainCeiling: 4, pathologicalCeiling: 4 });
   assert.throws(completion, (error) => {
     assert.equal(error.code, 'E_DOMAIN_EVENT_LOG_RETAIN_UNBOUNDED');
     return true;

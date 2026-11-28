@@ -256,7 +256,10 @@ evolution_doctor ──────────── 无模型诊断
 `evolution_measure` 在 baseline/candidate 成对存在时，用 probe 的真实执行样本自行派生
 `beforeMetrics` / `afterMetrics` / `sampleCount` / `observationWindow` / `solvesProblem` /
 `repeatable` / `regressionPassed`，并覆盖调用方填写的同名字段；8 项晋升门禁、owner 确认、
-canary 与回滚语义不变。实验结束（revert 证明恢复、门禁拒绝、canary 回滚或 stable）时，
+canary 与回滚语义不变。**`orphanResources` 不会被派生，也不会被默认填成空数组：** 它是
+“这次候选留下了什么孤儿资源”的声明，必须由调用方显式给出——无孤儿时传 `["none"]`（旧的
+`[]` 仍然算干净），省略或传 `null` 视为未证明，`noOrphans` 门禁失败。这条声明不占固定模型
+上下文的余量（schema 里只留 `Required; ["none"] = none.`），门禁拒绝时会给出完整提示。实验结束（revert 证明恢复、门禁拒绝、canary 回滚或 stable）时，
 结构化结论（问题、策略、根因、决策、实测 delta、DSH/Cordis/Evolution 适用版本）写回统一共享
 经验；同 target + 同 strategy + 同适用条件已被证明无效时，`evolution_propose` 返回
 `strategy-already-proven-ineffective`，换假设或换适用版本即可继续。详见
@@ -451,7 +454,7 @@ evolution_plan（旧 stable 插件审计 + 经验候选；无动作则结束）�
 | `cleanupRecoveryCooldownMs` | `30000` | 同一份未证实的自主清理两次重试之间的最小间隔；`0` 表示不间隔，仅供测试 |
 | `transientRetryCooldownMs` | `30000` | 环境类失败推迟同一假设两次尝试之间的最小间隔；`0` 表示不间隔，仅供测试 |
 | `promotionLockTtlMs` | 15 分钟 | 晋升跨进程锁 TTL，下限 1000ms |
-| `autonomousStrategies` | 未配置 | 显式策略表；提供失败模式对应的 `target` / `composition` / `measure` / `risk` |
+| `autonomousStrategies` | 未配置 | 显式策略表；提供失败模式对应的 `target` / `composition` / `measure` / `risk`；`measure` 返回的 observation 必须显式声明 `orphanResources`（无孤儿时传 `["none"]`），否则 `noOrphans` 门禁无法判定，该次尝试按声明缺失推迟，而不是被记成策略失败 |
 | `memoryMaxEntries` / `memoryMaxText` / `memoryMaxItems` | `200` / `1200` / `8` | 有界失败记忆容量 |
 
 ## 使用

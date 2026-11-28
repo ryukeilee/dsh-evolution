@@ -54,6 +54,9 @@ const OBSERVATION = {
   regressionPassed: true,
   reversible: true,
   cleanupEvidence: 'clean',
+  // The noOrphans gate now requires an explicit declaration; these fixtures
+  // describe a measurement whose caller proved there are none.
+  orphanResources: [],
 };
 
 /**

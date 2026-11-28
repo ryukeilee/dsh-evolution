@@ -295,6 +295,53 @@ test('a changed declaration is attempted in the same session, the unchanged one 
 });
 
 // ---------------------------------------------------------------------------
+// A missing orphan declaration is a contract gap, not a strategy verdict
+// ---------------------------------------------------------------------------
+
+test('a measurement without an orphan declaration is reported once and never learned', async (t) => {
+  const root = await scratch(t);
+  let defines = 0;
+  const countingRunner = {
+    ...runner(),
+    define: () => { defines += 1; return { pluginId: 'session-plugin', packageId: 'session-package' }; },
+  };
+  const undeclared = () => { const { orphanResources, ...rest } = improved; return rest; };
+  const { core, observe } = session(root, {
+    strategies: { AGENT_ERROR: declaration('a', { measure: async () => undeclared() }) },
+    runner: countingRunner,
+  });
+
+  assert.equal((await observe()).phase, 'pattern-observing');
+  const first = await observe();
+  assert.equal(first.phase, 'declaration-missing', 'the missing declaration is reported as its own outcome');
+  assert.equal(first.learn, false, 'the gate cannot decide, so there is nothing to learn');
+  assert.equal(first.reason, 'orphan-declaration-missing');
+  assert.match(first.error, /did not declare orphanResources/);
+  assert.equal(durableFailures(core).length, 0, 'no durable "this strategy does not work" record');
+
+  // The Trial must not be re-run on every later observation: the declaration has
+  // to change before the hypothesis is attempted again.
+  const definesAfterFirst = defines;
+  const again = await observe();
+  assert.equal(again.phase, 'suppressed', 'the identity is not attempted again in this session');
+  assert.equal(defines, definesAfterFirst, 'no second Trial was mounted');
+  assert.equal(durableFailures(core).length, 0, 'still no durable failure record');
+});
+
+test('a candidate that also lacks benefit is still learned as no improvement', async (t) => {
+  const root = await scratch(t);
+  const { orphanResources, ...rest } = unimproved;
+  const { core, observe } = session(root, {
+    strategies: { AGENT_ERROR: declaration('a', { measure: async () => ({ ...rest }) }) },
+  });
+
+  assert.equal((await observe()).phase, 'pattern-observing');
+  assert.equal((await observe()).phase, 'rolled-back-no-improvement',
+    'a real no-improvement keeps its own verdict even when the declaration is absent');
+  assert.equal(durableFailures(core).length, 1, 'the real verdict is still learned');
+});
+
+// ---------------------------------------------------------------------------
 // Environment failures never become strategy verdicts
 // ---------------------------------------------------------------------------
 

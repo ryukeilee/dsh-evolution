@@ -124,6 +124,7 @@ export async function runPromotionProbe(ctx, onStep = () => {}) {
         experimentId: proposed.experimentId,
         observation: {
           solvesProblem: true,
+          orphanResources: ['none'],
           metrics: { errors: 0 },
           beforeMetrics: { errors: 1 },
           afterMetrics: { errors: 0 },

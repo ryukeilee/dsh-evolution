@@ -45,6 +45,50 @@ for (const pending of [false, true]) for (const [name, bytes, status, level] of 
   else assert.deepEqual(fs.readFileSync(paths.eventBridgePath), bytes);
 });
 
+for (const [name, appendedBytes, expectedLevel, overCeiling, overPathological] of [
+  ['40 MiB', 40 * 1024 * 1024, 'degraded', true, false],
+  ['300 MiB', 300 * 1024 * 1024, 'blocked', true, true],
+]) test(`doctor classifies a pending completion beyond the retain ceiling: ${name}`, async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'doctor-floor-oversized-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const paths = resolveEvolutionPaths({ dshHome: home });
+  fs.mkdirSync(paths.dataRoot, { recursive: true });
+  fs.writeFileSync(paths.keyPath, key, { mode: 0o600 });
+  // The first 56 bytes are the discarded prefix; the last 8 are the tail.
+  // Everything after them was appended while the truncation was pending.
+  const prefix = Buffer.alloc(56, 0x41);
+  const tailBytes = Buffer.alloc(8, 0x42);
+  const priorBytes = Buffer.concat([prefix, tailBytes]);
+  const floor = { schema: 1, markers: { pruned: 1, chain: 'b'.repeat(64) }, log: {
+    bytes: prefix.length, records: 1,
+    prior: { bytes: priorBytes.length, digest: digestLogBytes(key, priorBytes) },
+    tail: { bytes: tailBytes.length, digest: digestLogBytes(key, tailBytes) },
+  } };
+  fs.writeFileSync(paths.domainGlobalPath, JSON.stringify({ unit: { name: 'evolution_domain', version: 1 }, global: {
+    schema: 1, aggregate: { evolution: { schema: 4, observations: [], proposals: [] } }, applied: {}, pending: null, retention: floor,
+  }, tables: {} }));
+  fs.writeFileSync(paths.eventBridgePath, priorBytes);
+  fs.truncateSync(paths.eventBridgePath, priorBytes.length + appendedBytes);
+  const size = fs.statSync(paths.eventBridgePath).size;
+
+  const report = await collectDiagnostics({ dshHome: home, composition: false, probe: false });
+  const check = report.checks.find((entry) => entry.id === 'state.retention-floor');
+  assert.equal(check.evidence.status, 'deferred');
+  assert.equal(check.level, expectedLevel);
+  assert.deepEqual(check.evidence.pendingCompletion, {
+    prefixBytes: 56, expectedKept: size - 56, overCeiling, overPathological,
+  });
+  assert.equal(check.recoverable, false);
+  assert.equal(check.repair, undefined);
+  if (overPathological) {
+    assert.match(check.summary, /Preserve the data root|restore the retained log bytes/);
+    assert.match(check.remediation, /data root/);
+  } else {
+    assert.doesNotMatch(check.remediation ?? '', /No doctor repair is needed/);
+  }
+  assert.equal(fs.statSync(paths.eventBridgePath).size, size, 'the doctor never truncates a pending completion');
+});
+
 test('shared classifier accepts a deferred prior with appended bytes', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'floor-classify-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

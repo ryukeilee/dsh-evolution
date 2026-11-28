@@ -22,6 +22,10 @@ const { DomainFacility } = await import('@deepseek-ai/dsh-storage-domain');
 const { JsonStorageBackend } = await import('@deepseek-ai/dsh-storage-json');
 
 const LOCK_NAME = 'domain-archive.lock';
+// The lock body is `pid\nhostname\nbootId` (a legacy bare pid is still read).
+// "Who holds this path" is the owner line; the trailing identity only says
+// which boot that pid belongs to.
+const lockOwnerLine = (file) => fs.readFileSync(file, 'utf8').split('\n')[0];
 
 async function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evolution-init-lock-'));
@@ -152,7 +156,7 @@ test('P2-4: a close that rejects during a failed initialization keeps the lock a
       error => error.code === 'EEXIST' || error.code === 'ENOTDIR',
       'the initialization error is what the caller sees, not the close failure');
     assert.equal(f.closes.length, 1, 'the medium this attempt opened is closed once');
-    assert.equal(fs.readFileSync(f.lock, 'utf8'), String(process.pid),
+    assert.equal(lockOwnerLine(f.lock), String(process.pid),
       'a medium that did not confirm its close keeps the lock this attempt wrote');
     const kept = f.warnings.filter(line => line.includes('kept the archive lock'));
     assert.equal(kept.length, 1, 'the retained lock is reported once');
@@ -171,10 +175,10 @@ test('P2-4: a close that rejects during teardown keeps the archive lock', async 
   const f = await fixture();
   try {
     const port = await openDomainStorage(f.ctx, f.config);
-    assert.equal(fs.readFileSync(f.lock, 'utf8'), String(process.pid));
+    assert.equal(lockOwnerLine(f.lock), String(process.pid));
     f.domains.at(-1).close = async () => { throw new Error('INJECTED_CLOSE_FAILURE'); };
     await assert.rejects(port.close(), /INJECTED_CLOSE_FAILURE/, 'the teardown reports the close failure it hit');
-    assert.equal(fs.readFileSync(f.lock, 'utf8'), String(process.pid),
+    assert.equal(lockOwnerLine(f.lock), String(process.pid),
       'a teardown close that fails keeps the lock: the medium is unproven');
     assert.deepEqual(fs.readdirSync(f.root).filter(name => name.startsWith(LOCK_NAME)), [LOCK_NAME],
       'a release that never ran leaves no temporary copy');
@@ -304,7 +308,7 @@ test('P2-7a: close does not remove a lock another owner now holds', async () => 
   const f = await fixture();
   try {
     const port = await openDomainStorage(f.ctx, f.config);
-    assert.equal(fs.readFileSync(f.lock, 'utf8'), String(process.pid));
+    assert.equal(lockOwnerLine(f.lock), String(process.pid));
     // Another owner takes the path while this port is still open.
     fs.rmSync(f.lock);
     fs.writeFileSync(f.lock, String(process.ppid));
@@ -323,7 +327,7 @@ test('P2-7a: a dead owner is still reclaimed and a live owner is still refused',
   try {
     fs.writeFileSync(f.lock, String(deadPid()));
     const port = await openDomainStorage(f.ctx, f.config);
-    assert.equal(fs.readFileSync(f.lock, 'utf8'), String(process.pid), 'a dead owner is reclaimed');
+    assert.equal(lockOwnerLine(f.lock), String(process.pid), 'a dead owner is reclaimed');
     await port.close();
     assert.equal(fs.existsSync(f.lock), false);
 

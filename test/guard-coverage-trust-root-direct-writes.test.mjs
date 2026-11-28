@@ -229,3 +229,151 @@ test('the pre-execution guard callback denies the same shapes', () => {
     assert.equal(guard({ name: 'bash', arguments: { command } }), undefined, command);
   }
 });
+
+test('newline and CR separators expose direct trust-root writes', () => {
+  const denied = [
+    `git status\ncp /tmp/p.js ${TR}/lib/a.js`,
+    `git status\r\ncp /tmp/p.js ${TR}/lib/a.js`,
+    `git status\rcp /tmp/p.js ${TR}/lib/a.js`,
+  ];
+  for (const command of denied) assert.equal(commandMutatesComposition(command), true, command);
+  const allowed = [
+    'git status\nls -la',
+    `cat ${TR}/package.json`,
+    'git status\r\nls -la',
+  ];
+  for (const command of allowed) assert.equal(commandMutatesComposition(command), false, command);
+});
+
+test('clobber redirection targets are judged as a single redirect', () => {
+  assert.equal(commandMutatesComposition(`echo pwn >| ${TR}/lib/a.js`), true);
+  for (const command of ['echo ok >| /tmp/out', 'publish >| /dev/null']) {
+    assert.equal(commandMutatesComposition(command), false, command);
+  }
+});
+
+test('in-place editors judge every edited operand, not just the last', () => {
+  const denied = [
+    `sed -i s/a/b/ ${TR}/lib/a.js /tmp/b.js`,
+    `perl -pi -e s/a/b/ ${TR}/lib/a.js /tmp/b.js`,
+    `yq -i '.a=1' ${TR}/lib/a.js /tmp/b.js`,
+    `ruby -pi -e 'gsub(/a/,"b")' ${TR}/lib/a.js /tmp/b.js`,
+  ];
+  for (const command of denied) assert.equal(commandMutatesComposition(command), true, command);
+  const allowed = [
+    'sed -i s/a/b/ /tmp/a.js /tmp/b.js',
+    `sed -i 's|${TR}/x|y|' /tmp/f`,
+    `perl -pi -e 's|${TR}/x|y|' /tmp/f`,
+  ];
+  for (const command of allowed) assert.equal(commandMutatesComposition(command), false, command);
+});
+
+test('wrapped and dynamic verbs are resolved before target analysis', () => {
+  const denied = [
+    `command cp /tmp/p.js ${TR}/lib/a.js`,
+    `env FOO=1 cp /tmp/p.js ${TR}/lib/a.js`,
+    `nohup cp /tmp/p.js ${TR}/lib/a.js`,
+    `nice -n 5 cp /tmp/p.js ${TR}/lib/a.js`,
+    `timeout 2 cp /tmp/p.js ${TR}/lib/a.js`,
+    `setsid cp /tmp/p.js ${TR}/lib/a.js`,
+    `builtin cp /tmp/p.js ${TR}/lib/a.js`,
+    `exec cp /tmp/p.js ${TR}/lib/a.js`,
+    `stdbuf -oL cp /tmp/p.js ${TR}/lib/a.js`,
+    `chrt -f 1 cp /tmp/p.js ${TR}/lib/a.js`,
+    `ionice -c2 cp /tmp/p.js ${TR}/lib/a.js`,
+    `taskset -c 0 cp /tmp/p.js ${TR}/lib/a.js`,
+    `$(echo cp) /tmp/p.js ${TR}/lib/a.js`,
+    '`echo cp` /tmp/p.js ' + `${TR}/lib/a.js`,
+  ];
+  for (const command of denied) assert.equal(commandMutatesComposition(command), true, command);
+  const allowed = [
+    `env FOO=1 node -e 'console.log(1)'`,
+    'nohup "Chrome" --headless=new --user-data-dir=/tmp/p > /tmp/log 2>&1 &',
+    `command git status`,
+  ];
+  for (const command of allowed) assert.equal(commandMutatesComposition(command), false, command);
+});
+
+test('interpreter inline code is judged by structured write targets', () => {
+  const denied = [
+    `python3 -c "open('${TR}/lib/a.js','w')"`,
+    `python3 -c "Path('${TR}/lib/a.js').write_text('x')"`,
+    `ruby -e "File.write('${TR}/lib/a.js','x')"`,
+    `ruby -e "FileUtils.rm('${TR}/lib/a.js')"`,
+    `perl -e "open(F,'>${TR}/lib/a.js')"`,
+    // The path arrives through a variable, so the structured shape cannot resolve
+    // it; the trust-root literal and the write mode in one program still decide it.
+    `perl -e "$f='${TR}/lib/a.js'; open(F,'>'.$f)"`,
+    `php -r "unlink('${TR}/lib/a.js')"`,
+    `lua -e "os.remove('${TR}/lib/a.js')"`,
+  ];
+  for (const command of denied) assert.equal(commandMutatesComposition(command), true, command);
+  const allowed = [
+    `python3 -c "print(open('${TR}/package.json').read())"`,
+    `ruby -e 'puts 1'`,
+    `python3 -c 'print(1)'`,
+  ];
+  for (const command of allowed) assert.equal(commandMutatesComposition(command), false, command);
+});
+
+test('unknown write tools are judged by argument shape', () => {
+  let guard;
+  apply({ tools: { guard: (callback) => { guard = callback; } } });
+  for (const exec of [
+    { name: 'str_replace_editor', arguments: { command: 'create', path: `${TR}/lib/a.js`, file_text: 'x' } },
+    { name: 'apply_patch', arguments: { file_path: `${TR}/lib/a.js`, patch: '*** Begin Patch' } },
+    { name: 'notebook_edit', arguments: { path: `${TR}/lib/a.js` } },
+    // A read-shaped sub-operation cannot cancel the analysis when the call still
+    // carries a write payload: that would make "add one parameter" a bypass.
+    { name: 'str_replace_editor', arguments: { command: 'view', path: `${TR}/lib/a.js`, file_text: 'x' } },
+    { name: 'mcp__unknown__op', arguments: { action: 'view', path: `${TR}/lib/a.js`, content: 'x' } },
+    { name: 'mcp__unknown__op', arguments: { mode: 'list', path: `${TR}/lib/a.js`, data: 'x' } },
+    // The payload key set has to cover the shapes real editors use, or the same
+    // "add one argument" bypass comes back through `new_content` / `body` / nested
+    // `edits`.
+    { name: 'str_replace_editor', arguments: { command: 'view', path: `${TR}/lib/a.js`, new_content: 'x' } },
+    { name: 'str_replace_editor', arguments: { command: 'view', path: `${TR}/lib/a.js`, body: 'x' } },
+    { name: 'str_replace_editor', arguments: { command: 'view', path: `${TR}/lib/a.js`, edits: [{ content: 'x' }] } },
+    // A write-intent name cannot be rescued by a read-shaped substring.
+    { name: 'search_and_replace', arguments: { path: `${TR}/lib/a.js`, content: 'x' } },
+    { name: 'write_check', arguments: { path: `${TR}/lib/a.js`, content: 'x' } },
+    { name: 'list_writer', arguments: { path: `${TR}/lib/a.js`, content: 'x' } },
+    { name: 'mcp__unknown__store', arguments: { destination: `${TR}/lib/a.js`, data: 'x' } },
+    { name: 'mcp__unknown__op', arguments: { path: `${TR}/lib/a.js` } },
+  ]) assert.match(guard(exec), /已被拒绝/, JSON.stringify(exec));
+  for (const exec of [
+    { name: 'read', arguments: { path: `${TR}/lib/a.js` } },
+    { name: 'grep', arguments: { path: `${TR}/lib`, pattern: 'x' } },
+    { name: 'str_replace_editor', arguments: { path: '/tmp/a.js' } },
+    { name: 'mcp__x__read_file', arguments: { path: `${TR}/lib/a.js` } },
+    // 读名工具按方案 §A-6 第 3 条优先判为只读，即使参数里带了同名于写入载荷的键：
+    // 这些工具用 `text`/`content` 当查询词，而不是当要写入的内容。
+    { name: 'read', arguments: { path: `${TR}/lib/a.js`, text: 'x' } },
+    { name: 'grep', arguments: { path: `${TR}/lib`, content: 'x' } },
+    { name: 'search', arguments: { path: `${TR}/lib/a.js`, text: 'x' } },
+    // An explicit read sub-operation is a query, not a write, even when the tool
+    // name contains `replace`: `str_replace_editor` views with `command: 'view'`.
+    { name: 'str_replace_editor', arguments: { command: 'view', path: `${TR}/lib/a.js` } },
+    { name: 'str_replace_editor', arguments: { command: 'read', path: `${TR}/lib/a.js` } },
+  ]) assert.equal(guard(exec), undefined, JSON.stringify(exec));
+});
+
+test('archive, find and xargs carriers expose their real write targets', () => {
+  const denied = [
+    `tar -xf evil.tar -C ${TR}`,
+    `unzip evil.zip -d ${TR}`,
+    `find . -exec cp {} ${TR}/lib/a.js ;`,
+    `find . -execdir cp {} ${TR}/lib/a.js \;`,
+    `echo x | xargs -I{} sh -c "cp {} ${TR}/lib/a.js"`,
+  ];
+  for (const command of denied) assert.equal(commandMutatesComposition(command), true, command);
+  const allowed = [
+    'tar -xf x.tar -C /tmp/out',
+    'unzip x.zip -d /tmp/out',
+    `find . -name '*.log'`,
+    `find . -name '*.log' | xargs rm`,
+  ];
+  for (const command of allowed) assert.equal(commandMutatesComposition(command), false, command);
+  // 既有的 xargs -t 目标判定不得因新的 sh -c 取值规则退化。
+  assert.equal(commandMutatesComposition(`echo /tmp/src.js | xargs cp -t ${TR}/lib`), true);
+});

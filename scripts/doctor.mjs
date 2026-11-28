@@ -12,7 +12,7 @@
  *   node scripts/doctor.mjs [--home <DSH_HOME>] [--profile <name>] [--data-root <dir>]
  *                           [--dsh-cli <path>] [--json] [--repair] [--no-composition]
  *
- * Exit codes: 0 healthy, 1 degraded, 2 blocked.
+ * Exit codes: 0 healthy, 1 degraded, 2 blocked, 3 usage error.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -60,7 +60,7 @@ export function detectProfile({ dshHome, requested }) {
   return { profile: null, source: 'no-profile-lists-dsh-evolution', candidates, withBundle };
 }
 
-const HELP = `dsh-evolution doctor
+const HELP = `dsh-evolution-doctor
 
   --home <dir>        DSH_HOME to diagnose (default: $DSH_HOME or ~/.dsh)
   --profile <name>    profile to inspect (default: the profile that lists dsh-evolution)
@@ -77,6 +77,11 @@ async function main() {
   if (options.help) { process.stdout.write(HELP); return 0; }
   const home = path.resolve(options.home || process.env.DSH_HOME || path.join(process.env.HOME || '.', '.dsh'));
   const detected = detectProfile({ dshHome: home, requested: options.profile });
+  if (options.profile && detected.candidates.length > 0 && !detected.candidates.includes(options.profile)) {
+    const known = detected.withBundle?.length ? detected.withBundle : detected.candidates;
+    process.stderr.write(`unknown --profile "${options.profile}"; known profiles: ${known.join(', ')}\n`);
+    return 3;
+  }
   const paths = resolveEvolutionPaths({ dshHome: home, dataRoot: options.dataRoot });
   const report = await (options.repair ? runDiagnostics : collectDiagnostics)({
     dshHome: home,

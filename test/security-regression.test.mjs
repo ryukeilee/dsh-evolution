@@ -14,6 +14,8 @@ test('shell mutation matching retains irreversible, redirect and trust-root deci
     ['publish find file -delete', true], ['publish node open(file)', true],
     ['publish python3 write(file)', true], ['publish git restore file', true],
     ['publish sed \n -i file', true], ['publish perl \n write(file)', false],
+    // 不需要 publish 兜底：换行后的 rm 本身必须按目标判定为拒绝。
+    ['echo status\nrm -f /srv/app/node_modules/@deepseek-ai/cordis/lib/a.js', true],
     ['publish sed -i; echo ok', true], ['publish sed file\n-i', false],
     ['publish node print(file)', false], ['publish sed file', false],
     ['publish -i sed file', false], ['publish write node', false],

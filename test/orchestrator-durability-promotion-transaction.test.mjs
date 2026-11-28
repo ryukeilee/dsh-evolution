@@ -221,3 +221,51 @@ test('P3-17 the normal commit still writes EVOLUTION.md when nothing was edited'
   assert.equal((await readJournal(paths)).phase, 'canary-observing');
   assert.equal((await recoverInterruptedPromotion(paths)).status, 'canary-pending');
 });
+
+test('S6 archive pruning keeps retryable, journal-owned and sidecar-bearing archives', async t => {
+  const root = await scratchRoot('archive-retention');
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const paths = promotionPaths(root);
+  await fsp.mkdir(paths.archiveDir, { recursive: true });
+  const core = new EvolutionOrchestrator(orchestratorContext(), {
+    ...paths, startupDrift: false, memoryMaxEntries: 3, eventBridge: { emit: () => ({}) },
+  });
+
+  const base = Date.now() - 200000;
+  const oldIds = ['exp-retryable', 'exp-sidecar', 'exp-journal', 'exp-plain-old', 'exp-recent-one', 'exp-recent-two'];
+  for (const [index, id] of oldIds.entries()) {
+    const file = path.join(paths.archiveDir, `${id}.md`);
+    await fsp.writeFile(file, `# Evolution experiment ${id}\n\n- state: trial-failed\n`);
+    const stamp = new Date(base + index * 10000);
+    await fsp.utimes(file, stamp, stamp);
+  }
+  await fsp.writeFile(path.join(paths.archiveDir, 'exp-sidecar.failure.json'), '{}\n');
+  // A live promotion journal also owns its archive.
+  await fsp.mkdir(paths.promotionStateDir, { recursive: true });
+  await fsp.writeFile(path.join(paths.promotionStateDir, 'journal.json'), JSON.stringify({ experimentId: 'exp-journal', phase: 'canary-observing' }));
+  // A retryable record must keep its archive: the state is explicitly re-entrant.
+  core.experiments.set('exp-retryable', {
+    id: 'exp-retryable', state: 'revert-failed', ownerId: 'durability-owner',
+    proposal: { owner: 'durability-owner', why: 'retryable', target: 'plugin:retryable', impactScope: ['test'], successMetrics: ['m'], createdAt: '2026-01-01T00:00:00.000Z' },
+    observations: [], latestObservation: {},
+  });
+
+  const fresh = {
+    id: 'exp-fresh', state: 'trial-failed', ownerId: 'durability-owner',
+    proposal: { owner: 'durability-owner', why: 'fresh', target: 'plugin:fresh', impactScope: ['test'], successMetrics: ['m'], createdAt: '2026-01-01T00:00:00.000Z' },
+    observations: [], latestObservation: {},
+  };
+  const written = await core.archive(fresh, 'trial-failed');
+  assert.equal(written, path.join(paths.archiveDir, 'exp-fresh.md'));
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-fresh.md')), true, 'the current archive is never pruned');
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-retryable.md')), true, 'a revert-failed archive stays retryable');
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-sidecar.md')), true, 'an archive with a failure sidecar is protected');
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-sidecar.failure.json')), true, 'the protected sidecar stays with its archive');
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-journal.md')), true, 'a journal-owned archive is protected');
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-plain-old.md')), false, 'an unprotected oldest archive is pruned');
+  // Skipping protected entries must not stop the prune: the unprotected archives
+  // are removed until the cap is met, so one protected entry per round cannot pin
+  // the tree above `maxEntries` forever.
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-recent-one.md')), false, 'the prune continues past a protected entry');
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-recent-two.md')), false, 'every unprotected archive is exhausted');
+});

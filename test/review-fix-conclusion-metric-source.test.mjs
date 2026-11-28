@@ -92,6 +92,9 @@ function recordOf({ probe, taskBenefit, useDurableProbeOnly = false, taskTurns, 
     regressionPassed: !(comparison?.regression === true) && !(task?.regression === true),
     reversible: true,
     cleanupEvidence: 'clean disposer receipt',
+    // The noOrphans gate requires an explicit declaration from the caller; these
+    // fixtures describe a measurement that proved there are none.
+    orphanResources: [],
     evidenceKind: comparison ? 'comparative-workload' : 'task-coupled',
     metrics: comparison
       ? { probeBenefit: 1, probeControlStable: 1 }

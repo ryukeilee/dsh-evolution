@@ -14,6 +14,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { publishSharedRecord, readSharedIndex, writeConsumerState, consumerStateDocument } from '../lib/promoted-sharing.js';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'shared-plugins.mjs');
+const REPO_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DOCTOR = path.join(REPO_ROOT, 'scripts', 'doctor.mjs');
+const IMPORT_DATA = path.join(REPO_ROOT, 'scripts', 'import-evolution-data.mjs');
 const HEX = (value) => crypto.createHash('sha256').update(value).digest('hex');
 const pluginName = 'dsh-evolution-promoted-abcdefabcdef';
 const pluginId = 'evolution-promoted-abcdefabcdef';
@@ -231,4 +234,63 @@ test('supersession is stored per profile and chained replacements are refused', 
   assert.equal(run(['supersede', '--data-root', env.root, '--old', replacement.id, '--new', third.id, '--profile', 'acp', '--approval', 'chain']).code, 0);
   const afterChain = await readSharedIndex({ dataRoot: env.root, pluginRoot: env.pluginRoot });
   assert.equal(afterChain.records[1].supersededBy.acp.recordId, third.id);
+});
+
+function runScript(script, args) {
+  return spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+}
+
+test('every package bin --help prints its own name on stdout and nothing on stderr', async () => {
+  const manifest = JSON.parse(await fs.readFile(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const bins = Object.entries(manifest.bin || {});
+  assert.ok(bins.length > 0, 'package.json declares at least one bin');
+  for (const [name, script] of bins) {
+    const result = runScript(path.join(REPO_ROOT, script), ['--help']);
+    assert.equal(result.status, 0, `${name}: ${result.stderr}`);
+    assert.ok(result.stdout.length > 0, `${name}: stdout is empty`);
+    assert.equal(result.stderr, '', `${name}: help must not write stderr`);
+    const firstLine = result.stdout.split(/\r?\n/, 1)[0];
+    assert.ok(firstLine.includes(name), `${name}: first help line is ${JSON.stringify(firstLine)}`);
+  }
+  const setupShort = runScript(path.join(REPO_ROOT, manifest.bin['dsh-evolution-setup']), ['-h']);
+  assert.equal(setupShort.status, 0, setupShort.stderr);
+  assert.equal(setupShort.stderr, '');
+  assert.match(setupShort.stdout, /dsh-evolution-setup/);
+});
+
+test('import-evolution-data --help documents the real positional arguments on stdout', () => {
+  for (const flag of ['--help', '-h']) {
+    const result = runScript(IMPORT_DATA, [flag]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    assert.match(result.stdout, /Usage:/);
+    assert.match(result.stdout, /node scripts\/import-evolution-data\.mjs <preset-snapshot> <destination> \[dockyard-snapshot\]/);
+  }
+});
+
+test('doctor rejects an unknown --profile as usage, but keeps the empty-profile case unchanged', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'evo-doctor-profile-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const args = ['--json', '--home', home, '--no-composition'];
+
+  // No profiles/ directory: a requested name is not a typo we can prove.
+  const empty = runScript(DOCTOR, [...args, '--profile', 'x']);
+  assert.notEqual(empty.status, 3, empty.stderr);
+  assert.ok(empty.stdout.length > 0, 'the existing diagnostic report is still produced');
+
+  for (const profile of ['acp', 'web']) {
+    const directory = path.join(home, 'profiles', profile);
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(path.join(directory, 'package.json'), `${JSON.stringify({ dsh: { profile: { bundles: ['dsh-evolution'] } } })}\n`);
+  }
+  const unknown = runScript(DOCTOR, [...args, '--profile', 'nosuch']);
+  assert.equal(unknown.status, 3, unknown.stderr);
+  assert.match(unknown.stderr, /unknown --profile "nosuch"/);
+  assert.match(unknown.stderr, /acp/);
+  assert.match(unknown.stderr, /web/);
+  assert.equal(unknown.stdout, '', 'no diagnostic report for a usage error');
+
+  const known = runScript(DOCTOR, [...args, '--profile', 'acp']);
+  assert.notEqual(known.status, 3, known.stderr);
+  assert.equal(JSON.parse(known.stdout).detection.profile, 'acp');
 });

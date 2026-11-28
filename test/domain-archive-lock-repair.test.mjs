@@ -113,6 +113,132 @@ test('inspectArchiveLock reports absence, liveness, the settle window and non-re
 });
 
 // ---------------------------------------------------------------------------
+// host/boot identity: a bare pid cannot distinguish a live writer from a
+// recycled pid on this host or from a lock written by another host.
+// ---------------------------------------------------------------------------
+
+const localBootId = () => Math.round((Date.now() - os.uptime() * 1000) / 1000);
+const identified = (pid, hostname, bootId) => `${pid}\n${hostname}\n${bootId}`;
+
+test('an identified lock names the same host and boot before trusting its pid', async () => {
+  const dir = scratch('identity');
+  const lock = path.join(dir, 'domain-archive.lock');
+  const body = identified(process.pid, os.hostname(), localBootId());
+  fs.writeFileSync(lock, body);
+
+  const live = inspectArchiveLock(lock);
+  assert.equal(live.ownerAlive, true, 'a same-host, same-boot pid is still a live owner');
+  assert.equal(live.malformed, false);
+  assert.equal(live.reclaimable, false);
+  assert.equal(live.foreignOwner, false);
+  assert.equal(live.staleBoot, false);
+  await assert.rejects(withArchiveLock(lock, () => {}), /E_DOMAIN_ARCHIVE_LOCK/,
+    'a live writer must not lose its lock to a second port');
+  assert.equal(fs.readFileSync(lock, 'utf8'), body);
+
+  fs.writeFileSync(lock, identified('12345', 'other-host', 0));
+  ageFile(lock, 60000);
+  const foreign = inspectArchiveLock(lock);
+  assert.equal(foreign.foreignOwner, true);
+  assert.equal(foreign.staleBoot, false);
+  assert.equal(foreign.reclaimable, true);
+  await withArchiveLock(lock, async () => {});
+
+  fs.writeFileSync(lock, identified(deadPid(), os.hostname(), localBootId() + 3600));
+  ageFile(lock, 60000);
+  const stale = inspectArchiveLock(lock);
+  assert.equal(stale.staleBoot, true);
+  assert.equal(stale.foreignOwner, false);
+  assert.equal(stale.reclaimable, true, 'a pid from an older boot that is not running here is reclaimed');
+  await withArchiveLock(lock, async () => {});
+});
+
+test('a live pid always vetoes the reclaim, whatever host or boot the entry names', async () => {
+  // The recorded host can differ because the machine was renamed, and the
+  // recorded boot can differ because a wall-clock step shifts the derived epoch.
+  // Neither is proof that the writer is gone: reclaiming here would put two
+  // writers on one data root, so the live pid wins and the doctor explains it.
+  for (const [name, body, field] of [
+    ['renamed-host', identified(process.pid, 'renamed-host.local', localBootId()), 'foreignOwner'],
+    ['drifted-boot', identified(process.pid, os.hostname(), localBootId() + 3600), 'staleBoot'],
+  ]) {
+    const dir = scratch(`live-${name}`);
+    const lock = path.join(dir, 'domain-archive.lock');
+    fs.writeFileSync(lock, body);
+    ageFile(lock, 60000);
+    const inspection = inspectArchiveLock(lock);
+    assert.equal(inspection.ownerAlive, true, name + ': the named pid is still running');
+    assert.equal(inspection[field], true, name + ': the identity mismatch is still reported');
+    assert.equal(inspection.reclaimable, false, name + ': a live pid is never reclaimed');
+    await assert.rejects(withArchiveLock(lock, () => {}), /E_DOMAIN_ARCHIVE_LOCK/,
+      name + ': the runtime refuses to steal a live writer\'s lock');
+    assert.equal(fs.readFileSync(lock, 'utf8'), body, name + ': the entry is left in place');
+  }
+});
+
+test('a foreign or stale-boot lock owner whose pid is gone is degraded and reclaimable', async () => {
+  for (const [name, body, field, text] of [
+    ['foreign', identified(deadPid(), 'other-host', 0), 'foreignOwner', /foreign host/],
+    ['stale-boot', identified(deadPid(), os.hostname(), localBootId() + 3600), 'staleBoot', /previous boot/],
+  ]) {
+    const { home, paths } = initializedHome(`lock-${name}`);
+    fs.writeFileSync(paths.domainArchiveLockPath, body);
+    ageFile(paths.domainArchiveLockPath, 60000);
+    const report = await collectDiagnostics(baseOptions(home));
+    const check = checkOf(report, 'state.domain');
+    assert.equal(check.level, 'degraded');
+    assert.equal(check.evidence.archiveLock[field], true);
+    assert.equal(check.evidence.archiveLock.ownerAlive, false, name + ': the named pid is gone');
+    assert.match(check.summary, text);
+    assert.match(check.remediation, /runtime reclaim|restart the plugin/i);
+    assert.equal(lockRepair(report)?.id, 'domain-stale-lock', 'the runtime reclaim remains the safe remedy');
+    assert.equal(fs.readFileSync(paths.domainArchiveLockPath, 'utf8'), body, 'the doctor never removes a lock');
+  }
+});
+
+test('a live pid with a mismatched host or boot is degraded and offers no repair', async () => {
+  for (const [name, body, field] of [
+    ['renamed-host', identified(process.pid, 'renamed-host.local', localBootId()), 'foreignOwner'],
+    ['drifted-boot', identified(process.pid, os.hostname(), localBootId() + 3600), 'staleBoot'],
+  ]) {
+    const { home, paths } = initializedHome(`live-mismatch-${name}`);
+    fs.writeFileSync(paths.domainArchiveLockPath, body);
+    const report = await collectDiagnostics(baseOptions(home));
+    const check = checkOf(report, 'state.domain');
+    assert.equal(check.level, 'degraded', name + ': the operator has to look at it');
+    assert.equal(check.evidence.archiveLock[field], true);
+    assert.equal(check.evidence.archiveLock.ownerAlive, true, name + ': the pid is running');
+    assert.match(check.remediation, /remove the entry by hand/i);
+    assert.equal(lockRepair(report), undefined, name + ': no repair may steal a live pid\'s lock');
+    assert.equal(fs.readFileSync(paths.domainArchiveLockPath, 'utf8'), body, name + ': the doctor never removes a lock');
+  }
+});
+
+test('a writer in the same boot is never stale, and a gone pid is reclaimed', async () => {
+  const dir = scratch('same-boot');
+  const lock = path.join(dir, 'domain-archive.lock');
+  // A whole-second `os.uptime()` makes the derived epoch of two writes in one
+  // boot differ by at most one, which the classifier tolerates.
+  fs.writeFileSync(lock, identified(deadPid(), os.hostname(), localBootId()));
+  const inspection = inspectArchiveLock(lock);
+  assert.equal(inspection.staleBoot, false, 'this boot is not a previous boot');
+  assert.equal(inspection.ownerAlive, false, 'the pid is gone');
+  assert.equal(inspection.reclaimable, true, 'a same-boot entry whose pid is gone is reclaimed');
+});
+
+test('an identified lock with a live same-host, same-boot owner stays OK in the doctor', async () => {
+  const { home, paths } = initializedHome('live-identity');
+  fs.writeFileSync(paths.domainArchiveLockPath, identified(process.pid, os.hostname(), localBootId()));
+  const report = await collectDiagnostics(baseOptions(home));
+  const check = checkOf(report, 'state.domain');
+  assert.equal(check.evidence.archiveLock.ownerAlive, true);
+  assert.equal(check.evidence.archiveLock.foreignOwner, false);
+  assert.equal(check.evidence.archiveLock.staleBoot, false);
+  assert.equal(check.level, 'ok', 'a live writer holding the archive lock is normal');
+  assert.equal(lockRepair(report), undefined);
+});
+
+// ---------------------------------------------------------------------------
 // the doctor reports the lock in both aggregate states
 // ---------------------------------------------------------------------------
 
@@ -222,8 +348,11 @@ test('the repair does not remove a lock a second port acquired after the diagnos
   let applied;
   await withArchiveLock(paths.domainArchiveLockPath, async () => {
     applied = await applyRepairs([{ id: 'domain-stale-lock', safe: true }], { paths });
-    // The live lock this test holds is still there and still names this process.
-    assert.equal(fs.readFileSync(paths.domainArchiveLockPath, 'utf8'), String(process.pid));
+    // The live lock this test holds is still there and still names this process
+    // with the runtime's pid + hostname + boot identity.
+    const [pid, hostname] = fs.readFileSync(paths.domainArchiveLockPath, 'utf8').split('\n');
+    assert.equal(pid, String(process.pid));
+    assert.equal(hostname, os.hostname());
   });
 
   assert.deepEqual(applied.map((entry) => entry.status), ['skipped']);
