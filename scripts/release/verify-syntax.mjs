@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Ship-time parse gate: every file `package.json#files` declares must parse,
- * and every relative module specifier it contains must resolve to a shipped
- * file.
+ * every static relative module request it contains must resolve to a file, and
+ * that file must itself be shipped.
  *
  * Why this exists: CI's only paths into `lib/` are the unit suite, a doctor run
  * and `pack:check`'s byte digests, and all three walk the import closure of a
@@ -11,215 +11,75 @@
  * when this gate was added - so a syntax error or a renamed relative import in
  * one of them reached the tarball with every check still green.
  *
- * What it does not do: bare specifiers (`zod`, `js-yaml`, host packages) are
- * not resolved, because whether a bare specifier resolves depends on the
- * installed tree, not on this repository. Paths assembled at runtime are
- * equally out of reach.
+ * How it reads module requests: Node's own parser. `node --check` decides
+ * whether a file parses, and one child process holds `vm.SourceTextModule` over
+ * every declared module to report its static requests. An earlier version of
+ * this gate scanned the source text itself and got both directions wrong on
+ * real code: a regular expression after `if (...)` hid the imports that
+ * followed it (`if (x) /'/.test(s)`), and a regular expression containing a
+ * quoted string invented one (`if (x) /[from './y.js']/.test(s)`). A parser
+ * cannot make either mistake, and it reports the decoded request
+ * (`"\u002e/x.js"` is `./x.js`), which is the value Node resolves.
+ *
+ * What it does not do:
+ *  - `import('literal')` and paths assembled at runtime are not static module
+ *    requests, so they are not checked;
+ *  - bare specifiers (`zod`, `js-yaml`, host packages) are not resolved, because
+ *    whether one resolves depends on the installed tree, not on this repository.
  *
  * The allow-list is read through `expectedEntries()`, the same function
  * `pack:check`, `release:pack` and the pin checks use, so "what ships" has one
- * definition.
+ * definition - including the rule that a shipped module may only import another
+ * shipped file.
  *
  * Exit codes: 0 every declared module parses and resolves, 1 a problem was
- * found, 2 the gate could not run (bad invocation).
+ * found, 2 the gate could not run (bad invocation, or Node could not parse the
+ * allow-list at all).
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { REPO_ROOT, expectedEntries } from './release-lib.mjs';
 
 const SCRIPT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
+/** Modules Node parses as ES modules; `.cjs` is CommonJS and has no ESM requests. */
+const ESM_EXTENSIONS = new Set(['.js', '.mjs']);
 
 /** A diagnostic line is bounded: it ends up in a terminal and in a CI log. */
 const DETAIL_BOUND = 400;
 
 /**
- * Tokens after which a `/` begins a regular expression rather than a division.
- * Anything else (an identifier, a number, `)`, `]`, a string) ends a value, so
- * `/` there is division.
+ * The parse child. It reads `{ files }` from stdin and answers one record per
+ * file: the static module requests Node's parser found, or the parser's refusal.
+ * Keeping it in this file keeps the gate to a single shipped-tooling script; it
+ * runs with `--experimental-vm-modules` because `vm.SourceTextModule` is the
+ * only parser Node exposes without a dependency.
  */
-const REGEX_KEYWORDS = new Set([
-  'return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void',
-  'case', 'do', 'else', 'yield', 'await', 'throw',
-]);
-const REGEX_PUNCTUATION = new Set([
-  '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '<', '>', '~', '^',
-]);
+const PARSE_CHILD = `
+import fs from 'node:fs';
+import vm from 'node:vm';
 
-const isIdentifierStart = (char) => /[A-Za-z_$\u0080-\uffff]/.test(char);
-const isIdentifierPart = (char) => /[A-Za-z0-9_$\u0080-\uffff]/.test(char);
-
-/**
- * Every module specifier written as a string literal in `source`, in source
- * order: `import x from 'spec'`, `export ... from 'spec'`, `import 'spec'` and
- * `import('spec')`.
- *
- * One forward scan over the source. It skips line and block comments, string
- * and template literals (including `${...}` substitutions, which it follows as
- * code) and regex literals, and it records a literal only when the immediately
- * preceding significant token is `from`, `import`, or `(` right after
- * `import`. A property that happens to be named `from` therefore cannot be
- * mistaken for one: the token before its literal is `:`.
- *
- * Regex detection uses the previous token, so a mis-read can only hide
- * specifiers, never invent a path. That asymmetry is deliberate: the gate
- * reports how many specifiers it resolved, so a scan that silently stopped
- * finding them is visible instead of looking like a pass.
- */
-export function moduleSpecifiers(source) {
-  const specifiers = [];
-  const length = source.length;
-  // Frames for the template literals we are inside: `template` is raw text,
-  // `code` is the inside of a `${...}` substitution. An empty stack is
-  // ordinary top-level code.
-  const frames = [];
-  let index = 0;
-  let previous = '';
-  let previous2 = '';
-
-  const advance = (token) => {
-    previous2 = previous;
-    previous = token;
-  };
-
-  const readQuoted = (quote) => {
-    let cursor = index + 1;
-    let value = '';
-    while (cursor < length) {
-      const char = source[cursor];
-      if (char === '\\') {
-        value += source.slice(cursor, cursor + 2);
-        cursor += 2;
-        continue;
-      }
-      if (char === quote) return { value, end: cursor + 1 };
-      value += char;
-      cursor += 1;
-    }
-    // An unterminated literal is a syntax error; `node --check` reports it, and
-    // there is nothing left to scan here.
-    return { value, end: length };
-  };
-
-  while (index < length) {
-    const frame = frames.length ? frames[frames.length - 1] : null;
-
-    if (frame && frame.kind === 'template') {
-      const char = source[index];
-      if (char === '\\') {
-        index += 2;
-        continue;
-      }
-      if (char === '`') {
-        frames.pop();
-        index += 1;
-        advance('`');
-        continue;
-      }
-      if (char === '$' && source[index + 1] === '{') {
-        frames.push({ kind: 'code', braces: 0 });
-        index += 2;
-        advance('${');
-        continue;
-      }
-      index += 1;
-      continue;
-    }
-
-    const char = source[index];
-
-    // Whitespace separates tokens and is never a token itself: `import x from
-    // './y.js'` must see `from` as the token before the literal.
-    if (char === ' ' || char === '\t' || char === '\n' || char === '\r' || char === '\f' || char === '\v') {
-      index += 1;
-      continue;
-    }
-
-    // comments
-    if (char === '/' && source[index + 1] === '/') {
-      const end = source.indexOf('\n', index + 2);
-      index = end === -1 ? length : end + 1;
-      continue;
-    }
-    if (char === '/' && source[index + 1] === '*') {
-      const end = source.indexOf('*/', index + 2);
-      index = end === -1 ? length : end + 2;
-      continue;
-    }
-    // regex literal
-    if (char === '/' && (previous === '' || REGEX_PRECEDING(previous))) {
-      let cursor = index + 1;
-      let inClass = false;
-      while (cursor < length) {
-        const next = source[cursor];
-        if (next === '\\') {
-          cursor += 2;
-          continue;
-        }
-        if (next === '[') inClass = true;
-        else if (next === ']') inClass = false;
-        else if (next === '/' && !inClass) {
-          cursor += 1;
-          break;
-        } else if (next === '\n') break;
-        cursor += 1;
-      }
-      index = cursor;
-      advance(')');
-      continue;
-    }
-
-    if (char === '"' || char === "'") {
-      const quoted = readQuoted(char);
-      if (previous === 'from' || previous === 'import' || (previous === '(' && previous2 === 'import')) {
-        specifiers.push(quoted.value);
-      }
-      index = quoted.end;
-      advance("'");
-      continue;
-    }
-
-    if (char === '`') {
-      frames.push({ kind: 'template' });
-      index += 1;
-      advance('`');
-      continue;
-    }
-
-    if (isIdentifierStart(char)) {
-      let cursor = index + 1;
-      while (cursor < length && isIdentifierPart(source[cursor])) cursor += 1;
-      advance(source.slice(index, cursor));
-      index = cursor;
-      continue;
-    }
-
-    if (frame && frame.kind === 'code') {
-      if (char === '{') frame.braces += 1;
-      else if (char === '}') {
-        if (frame.braces === 0) {
-          frames.pop();
-          index += 1;
-          advance('}');
-          continue;
-        }
-        frame.braces -= 1;
-      }
-    }
-
-    // Every other significant character is its own token.
-    advance(char);
-    index += 1;
-  }
-
-  return specifiers;
-
-  function REGEX_PRECEDING(token) {
-    return REGEX_KEYWORDS.has(token) || REGEX_PUNCTUATION.has(token);
+const { files } = JSON.parse(fs.readFileSync(0, 'utf8'));
+const results = [];
+for (const file of files) {
+  try {
+    const source = fs.readFileSync(file, 'utf8');
+    const module = new vm.SourceTextModule(source, { identifier: file });
+    results.push({ file, specifiers: [...module.dependencySpecifiers] });
+  } catch (error) {
+    results.push({
+      file,
+      error: {
+        name: String((error && error.name) || 'Error'),
+        message: String((error && error.message) || error).slice(0, 400),
+      },
+    });
   }
 }
+process.stdout.write(JSON.stringify({ results }));
+`;
 
 function bounded(text) {
   const flat = String(text).replace(/\s+/g, ' ').trim();
@@ -236,17 +96,57 @@ function syntaxProblem(absolute) {
 }
 
 /**
- * Parse every declared JavaScript module and resolve its relative specifiers
- * against `root` (default: this repository).
+ * The static module requests of every given file, from Node's parser.
  *
- * Returns the counts the gate reports plus one record per problem, so the
- * caller decides how to print and what the exit code is.
+ * Throws when the parser itself cannot run: a gate that cannot parse its input
+ * must fail loudly, never report an empty request list as a clean result.
+ */
+function moduleRequests(files) {
+  const result = spawnSync(
+    process.execPath,
+    ['--experimental-vm-modules', '--no-warnings', '--input-type=module', '-e', PARSE_CHILD],
+    {
+      input: JSON.stringify({ files }),
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: 600000,
+    },
+  );
+  if (result.status !== 0) {
+    const detail = bounded(result.stderr || result.error?.message || 'no output');
+    throw new Error('the module parser could not run (' + (result.status ?? result.signal) + '): ' + detail);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    throw new Error('the module parser produced no readable output');
+  }
+  if (!parsed || !Array.isArray(parsed.results) || parsed.results.length !== files.length) {
+    throw new Error('the module parser answered a different file list than it was given');
+  }
+  return parsed.results;
+}
+
+/** A declared entry's relative posix path, as `expectedEntries()` spells it. */
+function declaredPath(root, absolute) {
+  return path.relative(root, absolute).split(path.sep).join('/');
+}
+
+/**
+ * Parse every declared JavaScript module and resolve its static relative
+ * requests against `root` (default: this repository).
+ *
+ * Returns the counts the gate reports plus one record per problem, so the caller
+ * decides how to print and what the exit code is.
  */
 export function checkShippedModules({ root = REPO_ROOT, entries = expectedEntries() } = {}) {
+  const declared = new Set(entries);
   const modules = entries.filter((entry) => SCRIPT_EXTENSIONS.has(path.extname(entry)));
   const problems = [];
-  let specifiersChecked = 0;
+  let requestsChecked = 0;
 
+  const syntaxChecked = [];
   for (const relative of modules) {
     const absolute = path.join(root, relative);
     if (!fs.existsSync(absolute) || !fs.statSync(absolute).isFile()) {
@@ -258,28 +158,49 @@ export function checkShippedModules({ root = REPO_ROOT, entries = expectedEntrie
       problems.push({ file: relative, kind: 'syntax', detail: syntax });
       continue;
     }
-    let source;
-    try {
-      source = fs.readFileSync(absolute, 'utf8');
-    } catch (error) {
-      problems.push({ file: relative, kind: 'unreadable', detail: bounded(error?.code || 'read failed') });
-      continue;
-    }
-    for (const specifier of moduleSpecifiers(source)) {
-      if (!specifier.startsWith('./') && !specifier.startsWith('../')) continue;
-      // Node does not decode escapes in a module specifier; a relative path
-      // written with one is not one this gate can resolve.
-      if (specifier.includes('\\')) continue;
-      specifiersChecked += 1;
-      const target = path.resolve(path.dirname(absolute), specifier);
-      let ok = false;
-      try {
-        ok = fs.statSync(target).isFile();
-      } catch {
-        ok = false;
+    syntaxChecked.push({ relative, absolute });
+  }
+
+  // One parser pass over everything that already parses, so a request is read
+  // from the same bytes Node will read.
+  const esm = syntaxChecked.filter((entry) => ESM_EXTENSIONS.has(path.extname(entry.relative)));
+  if (esm.length > 0) {
+    const results = moduleRequests(esm.map((entry) => entry.absolute));
+    const byFile = new Map(results.map((record) => [record.file, record]));
+    for (const entry of esm) {
+      const record = byFile.get(entry.absolute);
+      if (!record) {
+        problems.push({ file: entry.relative, kind: 'parse', detail: 'the parser answered no request list for this file' });
+        continue;
       }
-      if (!ok) {
-        problems.push({ file: relative, kind: 'import', detail: `'${specifier}' does not resolve to a file` });
+      if (record.error) {
+        problems.push({
+          file: entry.relative,
+          kind: 'parse',
+          detail: bounded(record.error.name + ': ' + record.error.message),
+        });
+        continue;
+      }
+      for (const specifier of record.specifiers ?? []) {
+        if (typeof specifier !== 'string') {
+          problems.push({ file: entry.relative, kind: 'parse', detail: 'a module request was not a string' });
+          continue;
+        }
+        if (!specifier.startsWith('./') && !specifier.startsWith('../') && !specifier.startsWith('/')) continue;
+        requestsChecked += 1;
+        const target = resolveRequest(entry.absolute, specifier);
+        if (!target) {
+          problems.push({ file: entry.relative, kind: 'import', detail: `'${bounded(specifier)}' does not resolve to a file` });
+          continue;
+        }
+        const shipped = declaredPath(root, target);
+        if (!declared.has(shipped)) {
+          problems.push({
+            file: entry.relative,
+            kind: 'unshipped',
+            detail: `'${bounded(specifier)}' resolves to ${shipped}, which package.json#files does not ship`,
+          });
+        }
       }
     }
   }
@@ -288,21 +209,52 @@ export function checkShippedModules({ root = REPO_ROOT, entries = expectedEntrie
     problems.push({ file: 'package.json', kind: 'empty', detail: 'the allow-list declares no JavaScript module to parse' });
   }
 
-  return { declared: entries.length, modules: modules.length, specifiersChecked, problems };
+  return { declared: entries.length, modules: modules.length, requestsChecked, problems };
+}
+
+/**
+ * Resolve one module request the way Node does: a file URL relative to the
+ * importing file. Returns the absolute file path, or null when the request does
+ * not name an existing file. Query and fragment are dropped before the file
+ * check, because they do not select a different file on disk.
+ */
+function resolveRequest(importer, specifier) {
+  let url;
+  try {
+    url = new URL(specifier, pathToFileURL(importer));
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'file:') return null;
+  url.search = '';
+  url.hash = '';
+  let target;
+  try {
+    target = fileURLToPath(url);
+  } catch {
+    return null;
+  }
+  try {
+    return fs.statSync(target).isFile() ? target : null;
+  } catch {
+    return null;
+  }
 }
 
 function main(argv) {
-  if (argv.includes('--help') || argv.includes('-h')) {
+  const helpers = ['--help', '-h'];
+  if (argv.some((arg) => helpers.includes(arg))) {
     process.stdout.write(
       'node scripts/release/verify-syntax.mjs\n\n'
       + 'Parses every JavaScript module in the package.json#files allow-list with\n'
-      + '`node --check` and resolves each relative module specifier it contains.\n\n'
-      + 'Exit codes: 0 clean, 1 a declared module does not parse or does not resolve,\n'
-      + '2 the gate could not run.\n',
+      + '`node --check`, resolves each static relative module request with Node\'s\n'
+      + 'parser, and requires the resolved file to be shipped.\n\n'
+      + 'Exit codes: 0 clean, 1 a declared module does not parse, does not resolve or\n'
+      + 'imports a file the package does not ship, 2 the gate could not run.\n',
     );
     return 0;
   }
-  const unknown = argv.filter((arg) => arg !== '--help' && arg !== '-h');
+  const unknown = argv.filter((arg) => !helpers.includes(arg));
   if (unknown.length > 0) {
     process.stderr.write('unknown argument: ' + bounded(unknown[0]) + '\n');
     return 2;
@@ -312,7 +264,7 @@ function main(argv) {
   try {
     report = checkShippedModules();
   } catch (error) {
-    process.stderr.write('the syntax gate could not read the allow-list: ' + bounded(error?.message) + '\n');
+    process.stderr.write('the syntax gate could not run: ' + bounded(error?.message) + '\n');
     return 2;
   }
 
@@ -320,7 +272,7 @@ function main(argv) {
     process.stderr.write(problem.file + ': ' + problem.kind + ': ' + problem.detail + '\n');
   }
   const summary = report.declared + ' declared entries, ' + report.modules + ' modules parsed, '
-    + report.specifiersChecked + ' relative imports resolved';
+    + report.requestsChecked + ' static relative requests resolved';
   if (report.problems.length > 0) {
     process.stderr.write('shipped-file parse gate: FAILED (' + report.problems.length + ' problem(s)) - ' + summary + '\n');
     return 1;

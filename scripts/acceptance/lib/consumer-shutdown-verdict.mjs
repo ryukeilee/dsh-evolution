@@ -78,6 +78,11 @@ function changedKeys(finalState, baselineState) {
  * A graded attempt reports `destroyed`, `preFixExpectation`, `fixedExpectation`,
  * the nine `fixedChecks` and the `changedKeys`. An ungraded attempt reports why
  * it could not be graded and never claims an expectation, either way.
+ *
+ * A review that fails *after* the claim was observed is not ungraded: that is a
+ * graded violation (the run saw the shutdown happen and could not read the
+ * result back), so it keeps its evidence and fails the phase instead of being
+ * replaced by a later healthy sample.
  */
 export function gradeAttempt({ phase, facts = {} } = {}) {
   assertPhase(phase);
@@ -96,6 +101,7 @@ export function gradeAttempt({ phase, facts = {} } = {}) {
   const ungraded = (reason) => ({
     graded: false,
     ungradedReason: reason,
+    gradeNote: null,
     destroyed,
     preFixExpectation: false,
     fixedExpectation: false,
@@ -106,9 +112,23 @@ export function gradeAttempt({ phase, facts = {} } = {}) {
 
   // Without the claim there was no shutdown-during-startup event to grade: the
   // session never reached the consumer, so this attempt says nothing about the
-  // implementation.
+  // implementation and may be retried within the budget.
   if (facts.claimObserved !== true) return ungraded('claim-not-observed');
-  if (facts.reviewError != null) return ungraded('review-failed');
+
+  if (facts.reviewError != null) {
+    // Graded, and a violation: nothing about this attempt may be retried away.
+    return {
+      graded: true,
+      ungradedReason: null,
+      gradeNote: 'review-failed',
+      destroyed,
+      preFixExpectation: false,
+      fixedExpectation: false,
+      fixedChecks: null,
+      reviewBad: false,
+      changedKeys: changed,
+    };
+  }
 
   const reviewBad = (recordReview?.status === 'host-unavailable' || recordReview?.status === 'restart-required')
     && restartActions.length > 0;
@@ -128,12 +148,33 @@ export function gradeAttempt({ phase, facts = {} } = {}) {
   return {
     graded: true,
     ungradedReason: null,
+    gradeNote: null,
     destroyed,
     preFixExpectation: destroyed && reviewBad,
     fixedExpectation: Object.values(fixedChecks).every((value) => value === true),
     fixedChecks,
     reviewBad,
     changedKeys: changed,
+  };
+}
+
+/**
+ * The fields a grade contributes to an attempt record.
+ *
+ * The runner writes its evidence record through this function and
+ * `summarizePhase()` reads the same field names, so the two cannot drift: an
+ * earlier version wrote the expectations under `attempt.checks` while the
+ * summary read them from the record itself, and every green run then summarized
+ * as `defect`.
+ */
+export function recordGrade(grade) {
+  return {
+    graded: grade.graded,
+    ungradedReason: grade.ungradedReason,
+    gradeNote: grade.gradeNote ?? null,
+    destroyed: grade.destroyed,
+    preFixExpectation: grade.preFixExpectation,
+    fixedExpectation: grade.fixedExpectation,
   };
 }
 
@@ -168,6 +209,10 @@ export function summarizePhase({ phase, attempts = [], required, tries, maxTries
     ? attempt.preFixExpectation !== true
     : attempt.fixedExpectation !== true));
   const reproducing = gradedAttempts.filter((attempt) => attempt.preFixExpectation === true);
+  // The counter the evidence schema already had: every attempt whose fixed checks
+  // did not all hold, whatever the phase. An ungraded attempt never claims them,
+  // so counting it here matches what the pre-verdict runner recorded.
+  const fixedFailures = list.filter((attempt) => attempt?.fixedExpectation !== true);
   const enough = gradedAttempts.length === required;
 
   let verdict;
@@ -183,6 +228,7 @@ export function summarizePhase({ phase, attempts = [], required, tries, maxTries
     graded: gradedAttempts.length,
     ungraded: ungradedAttempts.length,
     contradicting: contradicting.length,
+    fixedFailures: fixedFailures.length,
     reproducing: reproducing.length,
     destroyed: list.filter((attempt) => attempt?.destroyed === true).length,
     claimNotObserved: list.filter((attempt) => attempt?.ungradedReason === 'claim-not-observed').length,

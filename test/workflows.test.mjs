@@ -100,10 +100,14 @@ test('CI runs the unit tests, the package checks and both supported hosts', () =
   // Every declared module is parsed (and its relative imports resolved) before
   // the package checks run, so a module nothing imports cannot ship unparsed.
   const packageRunSteps = jobs.package.steps.filter((step) => step.run);
-  const gateIndex = packageRunSteps.findIndex((step) => step.run === 'node scripts/release/verify-syntax.mjs');
+  const gateStep = packageRunSteps.find((step) => step.run === 'node scripts/release/verify-syntax.mjs');
   const packIndex = packageRunSteps.findIndex((step) => step.run === 'npm run pack:check');
-  assert.ok(gateIndex >= 0, 'the package job must run the shipped-file parse gate');
-  assert.ok(gateIndex < packIndex, 'the parse gate must run before the package checks');
+  assert.ok(gateStep, 'the package job must run the shipped-file parse gate');
+  assert.ok(packageRunSteps.indexOf(gateStep) < packIndex, 'the parse gate must run before the package checks');
+  // A conditional or tolerated gate is decoration: it must run on every tree and
+  // its failure must stop the packaging job.
+  assert.equal(gateStep.if, undefined, 'the parse gate must not be conditional');
+  assert.equal(gateStep['continue-on-error'], undefined, 'a failed parse gate must block packaging');
   assert.match(packageRuns, /npm run release:verify/);
   assert.match(packageRuns, /npm run release:pack/);
   assert.match(packageRuns, /verify-artifact\.mjs .*--content-only --tree/);
@@ -144,48 +148,78 @@ test('CI runs the unit tests, the package checks and both supported hosts', () =
 test('the shipped-file parse gate parses every module the allow-list declares', () => {
   // The gate is the only thing that ever loads the shipped modules with no
   // importer, so its own coverage is asserted here: it must read the same
-  // allow-list as the release tooling and it must actually resolve relative
-  // specifiers rather than parse alone.
+  // allow-list as the release tooling, parse every JavaScript module in it and
+  // actually resolve requests rather than parse alone.
   const output = execFileSync(process.execPath, ['scripts/release/verify-syntax.mjs'], { cwd: repoRoot, encoding: 'utf8' });
-  const match = /^shipped-file parse gate: ok - (\d+) declared entries, (\d+) modules parsed, (\d+) relative imports resolved$/m.exec(output);
+  const match = /^shipped-file parse gate: ok - (\d+) declared entries, (\d+) modules parsed, (\d+) static relative requests resolved$/m.exec(output);
   assert.ok(match, `the gate printed an unexpected summary: ${output}`);
   const declared = expectedEntries();
   assert.equal(Number(match[1]), declared.length, 'the gate must take the allow-list from expectedEntries()');
   const modules = declared.filter((entry) => /\.(js|mjs|cjs)$/.test(entry));
   assert.equal(Number(match[2]), modules.length, 'the gate must parse every declared JavaScript module');
   assert.ok(modules.length > 0, 'the gate must have modules to parse');
-  assert.ok(Number(match[3]) > 0, 'the gate must resolve relative imports, not only parse');
+  assert.ok(Number(match[3]) > 0, 'the gate must resolve requests, not only parse');
 });
 
-test('the shipped-file parse gate fails on a declared module that does not parse or resolve', () => {
+test('the shipped-file parse gate fails on a declared module that does not parse, does not resolve or imports an unshipped file', () => {
   // Positive control: the checks above prove the gate runs, these prove it can
   // fail. Fixtures live in a scratch root, never in this repository.
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-syntax-gate-'));
+  const write = (name, text) => fs.writeFileSync(path.join(scratch, 'a', name), text);
+  const check = (entries) => checkShippedModules({ root: scratch, entries });
   try {
     fs.mkdirSync(path.join(scratch, 'a'), { recursive: true });
-    fs.writeFileSync(path.join(scratch, 'a', 'clean.js'), "import { x } from './target.js';\nexport default x;\n");
-    fs.writeFileSync(path.join(scratch, 'a', 'target.js'), 'export const x = 1;\n');
-    assert.deepEqual(checkShippedModules({ root: scratch, entries: ['a/clean.js', 'a/target.js'] }).problems, []);
+    write('target.js', 'export const x = 1;\n');
+
+    // A cross-line import is a module request; a syntax error is not.
+    write('clean.js', "import { x } from\n  './target.js';\nexport default x;\n");
+    assert.deepEqual(check(['a/clean.js', 'a/target.js']).problems, []);
+    assert.equal(check(['a/clean.js', 'a/target.js']).requestsChecked, 1);
 
     // A syntax error, in a module nothing imports - exactly the case this gate
     // exists for.
-    fs.writeFileSync(path.join(scratch, 'a', 'clean.js'), 'export default = ;\n');
-    const syntax = checkShippedModules({ root: scratch, entries: ['a/clean.js'] });
+    write('clean.js', 'export default = ;\n');
+    const syntax = check(['a/clean.js']);
     assert.equal(syntax.problems.length, 1);
     assert.equal(syntax.problems[0].kind, 'syntax');
 
-    // A relative specifier that resolves nowhere.
-    fs.writeFileSync(path.join(scratch, 'a', 'clean.js'), "import { x } from './nope.js';\nexport default x;\n");
-    const missing = checkShippedModules({ root: scratch, entries: ['a/clean.js'] });
+    // A relative request that resolves nowhere.
+    write('clean.js', "import { x } from './nope.js';\nexport default x;\n");
+    const missing = check(['a/clean.js']);
     assert.equal(missing.problems.length, 1);
     assert.equal(missing.problems[0].kind, 'import');
 
-    // A specifier that only appears inside a string or a comment is not one.
-    fs.writeFileSync(path.join(scratch, 'a', 'clean.js'), "// import y from './nope.js'\nexport const s = \"import z from './nope2.js'\";\n");
-    assert.deepEqual(checkShippedModules({ root: scratch, entries: ['a/clean.js'] }).problems, []);
+    // A file that exists but is not shipped is a packaging bug, not a pass.
+    write('unshipped.js', 'export const only = 1;\n');
+    write('clean.js', "import { only } from './unshipped.js';\nexport default only;\n");
+    const unshipped = check(['a/clean.js']);
+    assert.equal(unshipped.problems.length, 1);
+    assert.equal(unshipped.problems[0].kind, 'unshipped');
+
+    // Node decodes the escape, so the gate must resolve the decoded request.
+    write('clean.js', 'import x from "\\u002e/nope.js";\nexport default x;\n');
+    const escaped = check(['a/clean.js']);
+    assert.equal(escaped.problems.length, 1);
+    assert.equal(escaped.problems[0].kind, 'import');
+
+    // Text that only looks like an import is not one - and, the other way round,
+    // a request after a regular expression is still a request. Both cases broke
+    // the source scanner this gate used to have.
+    write('clean.js', [
+      "if (true) /'/.test('');",
+      "const quoted = \"import z from './nope2.js'\";",
+      "// import y from './nope3.js'",
+      "if (false) /[from './invented.js']/.test('');",
+      "import real from './target.js';",
+      'export default [quoted, real];',
+      '',
+    ].join('\n'));
+    const claims = check(['a/clean.js', 'a/target.js']);
+    assert.deepEqual(claims.problems, []);
+    assert.equal(claims.requestsChecked, 1, 'only the real request may be counted');
 
     // An empty JavaScript allow-list is a gate that scans nothing.
-    const empty = checkShippedModules({ root: scratch, entries: [] });
+    const empty = check([]);
     assert.equal(empty.problems[0]?.kind, 'empty');
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });

@@ -34,9 +34,11 @@
  *      An attempt is graded only when the claim was actually observed: an
  *      attempt that never saw the session claim the profile says nothing about
  *      the implementation, so it is retried within a bounded budget
- *      (`--max-attempts`) instead of being counted as a violation. The grading
- *      itself lives in scripts/acceptance/lib/consumer-shutdown-verdict.mjs,
- *      which is pure and covered by a host-free unit test.
+ *      (`--max-attempts`) instead of being counted as a violation. A read-side
+ *      review that fails *after* the claim was observed is not retried: that is
+ *      a graded violation and it keeps its evidence. The grading itself lives in
+ *      scripts/acceptance/lib/consumer-shutdown-verdict.mjs, which is pure and
+ *      covered by a host-free unit test.
  *   5. switches the installed implementation between the two phases by
  *      replacing only the lib/*.js files that differ from git HEAD inside
  *      <home>/profiles/acp/node_modules/dsh-evolution: pre-fix writes the
@@ -58,7 +60,9 @@
  *                      within the budget, so the run produces no verdict
  *
  * Exit codes: 0 satisfied, 1 defect, 2 ungraded-attempts or setup failed (the
- * evidence still records the failure and the last known facts).
+ * evidence still records the failure and the last known facts). Invalid
+ * arguments exit 2 as well and write no evidence, because there is no run to
+ * describe.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -74,6 +78,7 @@ import {
   exitCodeForVerdict,
   gradeAttempt,
   nextAttemptDecision,
+  recordGrade,
   summarizePhase,
 } from './lib/consumer-shutdown-verdict.mjs';
 
@@ -131,6 +136,8 @@ const HELP = [
   '  --timeout-ms <n>   per-boot timeout (default 90000)',
   '  --keep             keep the scratch directory (logs and injected files)',
   '',
+  'Invalid arguments exit 2 and write no evidence file.',
+  '',
 ].join('\n');
 
 const options = parseArgs(process.argv.slice(2));
@@ -138,20 +145,31 @@ if (options.help) {
   process.stdout.write(HELP);
   process.exit(0);
 }
-if (!options.tarball) throw new Error('--tarball is required\n' + HELP);
-if (!options.out) throw new Error('--out is required\n' + HELP);
-if (options.phase !== 'pre-fix' && options.phase !== 'fixed') {
-  throw new Error('--phase must be "pre-fix" or "fixed"');
+
+/** Argument errors are usage errors: exit 2, and no evidence file to describe. */
+function validateOptions() {
+  if (!options.tarball) throw new Error('--tarball is required');
+  if (!options.out) throw new Error('--out is required');
+  if (options.phase !== 'pre-fix' && options.phase !== 'fixed') {
+    throw new Error('--phase must be "pre-fix" or "fixed"');
+  }
+  if (!Number.isInteger(options.attempts) || options.attempts < 1) {
+    throw new Error('--attempts must be a positive integer');
+  }
+  // An ungraded attempt is retried, so the budget is a hard cap on how many
+  // times this runner may boot the real ACP entry. It can never be smaller than
+  // the number of graded observations the phase asks for.
+  if (options.maxAttempts === undefined) options.maxAttempts = options.attempts * 2;
+  if (!Number.isInteger(options.maxAttempts) || options.maxAttempts < options.attempts) {
+    throw new Error('--max-attempts must be an integer no smaller than --attempts');
+  }
 }
-if (!Number.isInteger(options.attempts) || options.attempts < 1) {
-  throw new Error('--attempts must be a positive integer');
-}
-// An ungraded attempt is retried, so the budget is a hard cap on how many
-// times this runner may boot the real ACP entry. It can never be smaller than
-// the number of graded observations the phase asks for.
-if (options.maxAttempts === undefined) options.maxAttempts = options.attempts * 2;
-if (!Number.isInteger(options.maxAttempts) || options.maxAttempts < options.attempts) {
-  throw new Error('--max-attempts must be an integer no smaller than --attempts');
+
+try {
+  validateOptions();
+} catch (error) {
+  process.stderr.write('[consumer-shutdown] ' + String(error?.message || error) + '\n\n' + HELP);
+  process.exit(2);
 }
 
 const cli = options.cli || (fs.existsSync(DEFAULT_CLI) ? DEFAULT_CLI : 'dsh');
@@ -858,8 +876,10 @@ async function run() {
         changedKeys: grade.changedKeys,
       };
     } catch (error) {
-      // The review did not run, so this attempt grades nothing either way; it is
-      // retried like any other ungraded attempt, and the budget bounds that.
+      // The claim was observed but the review did not run: the run saw the
+      // shutdown and cannot read the result back, which is a graded violation.
+      // It keeps its evidence and decides the phase; it is never replaced by a
+      // later healthy sample.
       attempt.error = attempt.error ?? ('review failed: ' + error.message);
       grade = gradeAttempt({ phase: options.phase, facts: { ...facts, reviewError: String(error?.message || error) } });
       attempt.checks = {
@@ -870,14 +890,16 @@ async function run() {
         changedKeys: grade.changedKeys,
       };
     }
-    attempt.graded = grade.graded;
-    attempt.ungradedReason = grade.ungradedReason;
-    attempt.destroyed = grade.destroyed;
+    // One writer for the fields the summary reads, so a record cannot carry the
+    // expectation under one name and be summarized under another.
+    Object.assign(attempt, recordGrade(grade));
     attempt.logTail = sink.tail().slice(-3000);
     attempts.push(attempt);
     log('  claim=' + (attempt.observedSessionId ?? 'none') + ' destroyed=' + attempt.destroyed
       + ' review=' + (attempt.review?.recordStatus ?? 'n/a')
-      + (attempt.graded ? ' graded' : ' ungraded (' + attempt.ungradedReason + ')'));
+      + (attempt.graded
+        ? ' graded' + (attempt.gradeNote ? ' (' + attempt.gradeNote + ')' : '')
+        : ' ungraded (' + attempt.ungradedReason + ')'));
   }
 
   // ---------------------------------------------------------------------
@@ -903,9 +925,14 @@ async function run() {
     requiredGraded: options.attempts,
     maxTries: options.maxAttempts,
     attempts: attempts.length,
-    destroyedAttempts: phaseResult.destroyed,
-    claimFailures: phaseResult.claimNotObserved,
-    fixedFailures: phaseResult.contradicting,
+    // `destroyedAttempts`, `claimFailures` and `fixedFailures` keep the meanings
+    // they had before the verdict existed, so old evidence stays comparable;
+    // the phase-specific counts below are new names.
+    destroyedAttempts: phaseResult.reproducing,
+    claimFailures: attempts.filter((attempt) => attempt.claimNotObserved).length,
+    fixedFailures: phaseResult.fixedFailures,
+    contradictingAttempts: phaseResult.contradicting,
+    nonActiveRows: phaseResult.destroyed,
     defectReproduced: phaseResult.reproducing > 0,
     baselineSessionId: baselineState.sessionId,
     baselineReviewStatus: baselineReview.status,
