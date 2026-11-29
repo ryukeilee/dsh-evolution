@@ -37,7 +37,7 @@ node scripts/acceptance/run-revalidation.mjs --home ~/.dsh --out docs/evidence/r
 
 ### 2. 审阅证据并作出人工决定
 
-把撤销状态快照、索引摘要与上一步写出的 `docs/evidence/revalidation-review.json`
+把撤销状态快照、索引摘要与上一步写出的证据文件（下文记作 `<evidence>`，即本次取证使用的那个新文件名）
 作为同一组人工审阅对象，至少核对：
 
 - 快照中的 `indexStatus` 为 `ok`、`disableStatus` 为 `ok` 或 `absent`，并逐记录核对 ID 与各 profile 撤销位；
@@ -46,7 +46,7 @@ node scripts/acceptance/run-revalidation.mjs --home ~/.dsh --out docs/evidence/r
 - `verification.targetIds` 与 `plugins[].id` 是否只包含本次决定采纳的记录；
 - 每条 `plugins[]` 的 `sourceSha256`、`approvedProfiles` 和各 consumer profile 的验证结果。
 
-用 `shasum -a 256 docs/evidence/revalidation-review.json`（只取第一列 hash）记下证据摘要，之后不要编辑该文件。
+用 `shasum -a 256 <evidence>`（只取第一列 hash）记下证据摘要，之后不要编辑该文件。
 再生成一份取证后的撤销状态快照与索引摘要（用新文件名，如 `revalidation-review.state-after.json` 与
 `revalidation-review.index-after.sha256`，不要覆盖第 1 步的两个文件），确认二者与取证前一致；若有变化，舍弃这份证据，
 重新执行上文第 1 步并重新审阅。只有操作者审阅通过并明确决定采纳时，才进入下一步；不采纳就停在这里。
@@ -81,7 +81,7 @@ shasum -a 256 ~/.dsh/storages/evolution/shared-plugins/published.json \
 全部一致且禁写窗口已确认后，直接把这个证据文件交给既有采纳命令，不重新运行验证 runner：
 
 ```sh
-node scripts/shared-plugins.mjs revalidate --home ~/.dsh --evidence docs/evidence/revalidation-review.json
+node scripts/shared-plugins.mjs revalidate --home ~/.dsh --evidence <evidence>
 ```
 
 命令返回后立即重查撤销状态：它必须仍与已审阅快照一致。若发现或怀疑窗口内发生了撤销、启用、
@@ -118,8 +118,10 @@ runner 做这些事：
    证明“下一次真实启动就会挂载”，并断言 `storages/evolution`（除 `shared-plugins/` 外）与
    共享经验的已提交行数没有变化。这是既有一步路径的行为说明；它不交付本次新证据供人工审阅，
    不属于本流程，不得用于本流程采纳。
-7. 采纳结果写进旁文件 `<evidence>.report.json`（`dsh-evolution-revalidation-report`）：
-   采纳回执（含索引记录的 `evidenceSha256`）、采纳后复验、保留证明。**证据本体自写出后不再改动**
+7. `--apply` 时另写旁文件（去掉证据文件的 `.json` 后缀再加 `.report.json`，如
+   `revalidation-review.json` → `revalidation-review.report.json`；kind 为 `dsh-evolution-revalidation-report`）：
+   采纳回执（含索引记录的 `evidenceSha256`）、采纳后复验、保留证明。只有 `--apply` 路径写这个旁文件，
+   直接采纳已审阅证据时不产生它。**证据本体自写出后不再改动**
    ——发布索引按 `evidenceSha256` 固定它，runner 在采纳前后各校验一次字节，命令回报的摘要与
    本地摘要不一致就失败。需要事后补证据时写新文件，不改旧文件。
 

@@ -610,7 +610,7 @@ npm run acceptance:host -- --host 0.2.2-rc.5 --no-hmr --experience-evolution --o
 # 跨入口发布 → ACP / Web 消费（真实 Web / ACP 入口）
 npm run acceptance:host -- --host 0.2.2-rc.5 --no-hmr --cross-entry --out <evidence-path>
 
-# 宿主升级后重验证已发布的 stable 记录：先取证并与撤销快照一起审阅，再只采纳已审阅证据
+# 宿主升级后重验证已发布的 stable 记录：先取证并与撤销快照、索引摘要一起审阅，采纳前重查并确认禁写窗口
 # 每次取证必须换用新的、未占用的证据文件名（同宿主同天会覆盖）
 node scripts/acceptance/run-revalidation.mjs --home ~/.dsh --out docs/evidence/revalidation-review.json
 node scripts/shared-plugins.mjs revalidate --home ~/.dsh --evidence docs/evidence/revalidation-review.json
