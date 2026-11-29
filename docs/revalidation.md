@@ -57,7 +57,8 @@ node scripts/acceptance/run-revalidation.mjs --home ~/.dsh --out docs/evidence/r
 
 运行写入命令前，重新生成撤销状态快照与 `published.json` SHA-256。只比较快照中的
 `indexStatus`、`disableStatus` 以及按记录 ID 归组的 `disabledProfiles`；`list` 中的 consumer
-运行状态不属于撤销快照。逐项与上文第 1 步保存的值比较：
+运行状态不属于撤销快照。逐项与上文第 1 步保存的值比较（下面两个文件名同样是示例，必须按本次取证更换，
+不要覆盖上一次升级的采纳前快照与摘要）：
 
 ```sh
 node scripts/shared-plugins.mjs list --home ~/.dsh --json \

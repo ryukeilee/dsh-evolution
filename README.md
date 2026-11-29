@@ -69,7 +69,8 @@ Desktop 是唯一的晋升权威：Trial、measure、promotion、canary 与 roll
 - **操作与撤销。** `dsh-evolution-shared`（`scripts/shared-plugins.mjs`）提供只读 `list`、逐 profile 的
   `disable` / `enable`、清除 sticky 失败的 `reset`，以及在宿主升级后采用真实隔离宿主验证证据的
   `revalidate --evidence <json>`。证据不需要手写：仓库内的 `scripts/acceptance/run-revalidation.mjs`
-  会克隆数据根、用当前宿主启动真实 ACP / Web 入口取证，先与撤销快照一起人工审阅，再用官方
+  会克隆数据根、用当前宿主启动真实 ACP / Web 入口取证，先与撤销快照、索引摘要一起人工审阅，
+  采纳前重查并确认人工禁写窗口，再用官方
   `revalidate --evidence` 采纳；runner 的 `--apply` 是既有一步“验证并立即采纳”路径，不用于该流程采纳
   （流程与计划见 `docs/revalidation.md`）。`disable` 只移除该 profile 的激活资格，Desktop 的 stable 晋升不受影响；
   Include 尚未建立时的 `include-unavailable` 属于宿主可用性失败，不会锁死插件；下次入口启动会重新检查全部门禁。
@@ -612,8 +613,8 @@ npm run acceptance:host -- --host 0.2.2-rc.5 --no-hmr --cross-entry --out <evide
 
 # 宿主升级后重验证已发布的 stable 记录：先取证并与撤销快照、索引摘要一起审阅，采纳前重查并确认禁写窗口
 # 每次取证必须换用新的、未占用的证据文件名（同宿主同天会覆盖）
-node scripts/acceptance/run-revalidation.mjs --home ~/.dsh --out docs/evidence/revalidation-review.json
-node scripts/shared-plugins.mjs revalidate --home ~/.dsh --evidence docs/evidence/revalidation-review.json
+node scripts/acceptance/run-revalidation.mjs --home ~/.dsh --out <evidence-path>
+node scripts/shared-plugins.mjs revalidate --home ~/.dsh --evidence <evidence-path>
 # runner 的 --apply 是既有一步路径（验证并立即采纳），不用于本流程采纳，见 docs/revalidation.md
 ```
 
