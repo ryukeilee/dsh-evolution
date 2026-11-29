@@ -2,10 +2,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// Teardown roots are removed last through one LIFO stack per test. Do not add a
-// bare t.after that expects to run after removal: plain t.after hooks are FIFO,
-// so such a hook must be registered after this helper installs its hook. Prefer
-// onTeardown() when the ordering relative to root removal matters.
+// One teardown hook per test. Registered steps run in reverse registration order
+// and every temp root is dropped afterwards in its own phase, so removal is the
+// last thing the hook does regardless of the order the caller used.
+//
+// Do not add a bare t.after that expects to run after removal: plain t.after
+// hooks are FIFO, so such a hook must be registered after this helper installs
+// its hook. Prefer onTeardown() when the ordering relative to removal matters.
 const teardownStates = new WeakMap();
 
 function probeDelayMs() {
@@ -31,12 +34,22 @@ function teardownState(t) {
       }
     }
 
+    // Removal is a separate phase: a caller that registers a disposer before
+    // creating its root still gets the roots dropped after every step.
+    for (let index = state.roots.length - 1; index >= 0; index -= 1) {
+      try {
+        removeTree(state.roots[index]);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+
     const probeMs = probeDelayMs();
     if (probeMs !== null) {
       await new Promise((resolve) => { setTimeout(resolve, probeMs); });
       const rebuilt = state.roots.filter((root) => fs.existsSync(root));
       if (rebuilt.length > 0) {
-        errors.unshift(new Error(`temp-dir-probe: rebuilt after teardown: ${rebuilt.join(', ')}`));
+        errors.push(new Error(`temp-dir-probe: rebuilt after teardown: ${rebuilt.join(', ')}`));
       }
     }
 
@@ -56,9 +69,7 @@ export function onTeardown(t, fn) {
 
 export function tempDir(t, prefix = 'temp-dir-') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  const state = teardownState(t);
-  state.roots.push(root);
-  onTeardown(t, () => removeTree(root));
+  teardownState(t).roots.push(root);
   return root;
 }
 
