@@ -1350,6 +1350,108 @@ test('a canary-observing revert refusal stays unproven and keeps retrying', asyn
   assert.equal(failed.cleanupPending, false);
 });
 
+test('dispose() must wait for an interval cleanup retry that is still in flight', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const kernel = fakeKernel();
+  let canaryCalls = 0;
+  let releaseRetry;
+  const retryGate = new Promise((resolve) => { releaseRetry = resolve; });
+  t.after(() => releaseRetry());
+  kernel.tools.set('evolution_canary_observe', { execute: async (args) => {
+    canaryCalls += 1;
+    if (canaryCalls === 1) throw new Error('canary observation storage failed');
+    if (args.metricRegression === true) {
+      await retryGate;
+    }
+    return { ok: false, phase: 'rolled-back', rollback: 'last-known-good' };
+  } });
+  kernel.tools.set('evolution_revert', { execute: async () => {
+    kernel.state.reverts += 1;
+    throw new Error('experiment exp-desktop-task-1 is canary-observing; Revert requires a Trial');
+  } });
+  const ctx = fakeCtx(kernel, plan);
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId);
+  await waitForState(home, taskId, (value) => value.phase === 'canary-observing' && value.cleanupPending === true);
+  const retryDeadline = Date.now() + 2000;
+  while (canaryCalls < 2 && Date.now() < retryDeadline) {
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+  }
+  assert.equal(canaryCalls >= 2, true, 'the interval cleanup retry must reach the gated canary observation');
+
+  const disposing = host.dispose();
+  let settled = false;
+  disposing.then(() => { settled = true; });
+  let waitFailure = null;
+  try {
+    await new Promise((resolve) => { setTimeout(resolve, 250); });
+    assert.equal(settled, false, 'dispose() must not return while the cleanup retry is in flight');
+  } catch (error) {
+    waitFailure = error;
+  } finally {
+    releaseRetry();
+  }
+  await disposing;
+  if (waitFailure !== null) throw waitFailure;
+
+  const statePath = path.join(taskChannelPaths(home).state, `${taskId}.json`);
+  const bytes = fs.readFileSync(statePath, 'utf8');
+  await new Promise((resolve) => { setTimeout(resolve, 150); });
+  assert.equal(fs.readFileSync(statePath, 'utf8'), bytes, 'no channel write may happen after dispose() returned');
+  assert.equal(canaryCalls >= 2, true, 'the retry must have run — otherwise the test proves nothing');
+});
+
+test('a host that shut down refuses writes from a start() that resumed after disposal', async (t) => {
+  const home = temporary(t);
+  const channel = taskChannelPaths(home);
+  const taskId = mintTaskId();
+  const timestamp = new Date().toISOString();
+  const leftover = transitionTaskState(createTaskState({
+    taskId,
+    now: timestamp,
+    host: { instanceId: 'previous-host', pid: 2 ** 30 },
+  }), 'running', { startedAt: timestamp }, timestamp);
+  await fsp.mkdir(channel.state, { recursive: true });
+  const statePath = path.join(channel.state, `${taskId}.json`);
+  const originalBytes = `${JSON.stringify(leftover, null, 2)}\n`;
+  await fsp.writeFile(statePath, originalBytes);
+
+  let releaseLoader;
+  let markLoaderEntered;
+  const loaderGate = new Promise((resolve) => { releaseLoader = resolve; });
+  const loaderEntered = new Promise((resolve) => { markLoaderEntered = resolve; });
+  t.after(() => releaseLoader());
+  const ctx = fakeCtx(fakeKernel(), planFor(taskId));
+  ctx.get = (name) => name === 'loader' ? {
+    await: async () => {
+      markLoaderEntered();
+      await loaderGate;
+    },
+  } : null;
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, host);
+
+  const starting = host.start();
+  await loaderEntered;
+  await host.dispose();
+  releaseLoader();
+  await starting;
+
+  assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).phase, 'running',
+    'a start resumed after disposal must not mark the leftover task interrupted');
+  assert.equal(fs.readFileSync(statePath, 'utf8'), originalBytes);
+  await fsp.rm(channel.claims, { recursive: true, force: true });
+  await assert.rejects(
+    host.internals.claim(taskId, path.join(channel.inbox, `${taskId}.json`)),
+    { code: 'E_DESKTOP_HOST_CLOSED' },
+  );
+  assert.equal(fs.existsSync(channel.claims), false, 'a refused claim must not recreate the claims directory');
+});
+
 test('a kernel rollback whose archive write failed is treated as proven cleanup', async (t) => {
   const home = temporary(t);
   const plan = planFor(mintTaskId());
