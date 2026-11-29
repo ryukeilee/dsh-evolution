@@ -24,6 +24,7 @@ import {
 import { consumerStateDocument, sha256 } from '../lib/promoted-sharing.js';
 import { USAGE_PROJECTION_COVERAGE, writeUsageProjection } from '../lib/capability-usage.js';
 import { evolutionPackageVersion } from '../lib/self-evolution-review.js';
+import { resolveEvolutionPaths } from '../lib/evolution-paths.js';
 import {
   PROTOCOL_VERSION,
   SCHEMA_VERSION,
@@ -190,9 +191,13 @@ function liveHostServices(versions = LIVE_HOST_VERSIONS) {
   };
 }
 
-/** A complete published record whose source bytes exist under pluginRoot. */
-async function writePublishedRecord(home, overrides = {}) {
-  const dataRoot = path.join(home, 'storages', 'evolution');
+/**
+ * A complete published record whose source bytes exist under pluginRoot. The
+ * optional `dataRoot` writes it under an operator-configured root instead of
+ * the documented default.
+ */
+async function writePublishedRecord(home, overrides = {}, dataRootOverride = null) {
+  const dataRoot = dataRootOverride ?? path.join(home, 'storages', 'evolution');
   const id = overrides.id ?? 'evolution-promoted-abc123abc123';
   const pluginName = `dsh-${id}`;
   const pluginDir = path.join(dataRoot, 'promoted', pluginName);
@@ -956,6 +961,83 @@ test('audit classifies a stable plugin verified on another host as pending-reval
   assert.deepEqual(sharedAfter, sharedBefore);
   assert.deepEqual(await treeSnapshot(channel.root), channelBefore);
   assert.equal(calls.filter((serviceName) => serviceName === 'evolutionExperience').length, 1);
+});
+
+test('the review roots are resolveEvolutionPaths, for the default and a configured dataRoot', async (t) => {
+  const home = await tempHome(t);
+  const { client: defaultClient } = mount(home);
+
+  const defaults = resolveEvolutionPaths({ dshHome: home });
+  assert.deepEqual(defaultClient.reviewPaths(), {
+    dataRoot: defaults.dataRoot,
+    pluginRoot: defaults.pluginRoot,
+  });
+  assert.equal(defaultClient.reviewPaths().dataRoot, path.join(home, 'storages', 'evolution'));
+  assert.equal(defaultClient.reviewPaths().pluginRoot, path.join(home, 'storages', 'evolution', 'promoted'));
+
+  const customRoot = path.join(home, 'operator-configured-root');
+  const { client: customClient } = mount(home, { dataRoot: customRoot });
+  const configured = resolveEvolutionPaths({ dshHome: home, dataRoot: customRoot });
+  assert.deepEqual(customClient.reviewPaths(), {
+    dataRoot: configured.dataRoot,
+    pluginRoot: configured.pluginRoot,
+  });
+  assert.equal(customClient.reviewPaths().dataRoot, customRoot);
+  assert.notEqual(customClient.reviewPaths().dataRoot, defaultClient.reviewPaths().dataRoot);
+});
+
+test('audit reads the publication index and usage projection from the configured dataRoot', async (t) => {
+  const home = await tempHome(t);
+  const customRoot = path.join(home, 'operator-configured-root');
+  // The only index and the only source bytes live under the configured root.
+  const record = await writePublishedRecord(home, {}, customRoot);
+
+  const services = liveHostServices();
+  const { tool } = mount(home, {
+    dataRoot: customRoot,
+    spawn: () => { throw new Error('audit must not launch the Desktop application'); },
+    get: (name) => services[name] ?? null,
+  });
+
+  const configured = await tool.execute({ action: 'audit' }, {});
+  assert.equal(configured.ok, true);
+  assert.equal(configured.stable.records.length, 1, 'the index under the configured dataRoot is read');
+  assert.equal(configured.stable.records[0].id, record.id);
+  assert.equal(configured.stable.status, 'pending-revalidation');
+
+  // The usage table lives in the same root; reading the default one would
+  // report `absent` here.
+  await writeUsageProjection({
+    dataRoot: customRoot,
+    projection: {
+      kind: 'dsh-evolution-capability-usage',
+      schemaVersion: 1,
+      coverage: USAGE_PROJECTION_COVERAGE,
+      source: 'session-evidence',
+      complete: true,
+      recordsComplete: true,
+      stale: false,
+      capturedAt: new Date().toISOString(),
+      records: {
+        [record.id]: { workflowInvocations: 1, verificationInvocations: 0, unattributedInvocations: 0, capabilityAssessment: 'workflow-relevant' },
+      },
+    },
+  });
+  const withUsage = await tool.execute({ action: 'audit' }, {});
+  assert.equal(withUsage.stable.usageEvidence.status, 'ok');
+  assert.equal(withUsage.stable.records[0].value.tier, 'in-use');
+
+  // The identical call without `dataRoot` looks at the default root, where no
+  // index exists: the difference is the configured root, not a missing file.
+  const { tool: defaultTool } = mount(home, {
+    spawn: () => { throw new Error('audit must not launch the Desktop application'); },
+    get: (name) => services[name] ?? null,
+  });
+  const fallback = await defaultTool.execute({ action: 'audit' }, {});
+  assert.equal(fallback.ok, true);
+  assert.equal(fallback.stable.records.length, 0);
+  assert.equal(fallback.stable.status, 'absent');
+  assert.equal(fallback.stable.usageEvidence.status, 'absent');
 });
 
 test('audit reads the persisted usage projection and reports its provenance', async (t) => {
