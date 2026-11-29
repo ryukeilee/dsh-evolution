@@ -223,6 +223,9 @@ async function liveHost() {
 
 let nextAction = null;
 let fixtureError = null;
+// The exception text may contain the request or reply body, so only a fixed
+// transport code crosses the HTTP boundary (same rule as model-bridge.mjs).
+const FIXTURE_TRANSPORT_ERROR = 'fixture-transport-error';
 const fixtureServer = http.createServer(async (request, response) => {
   try {
     let raw = '';
@@ -249,7 +252,7 @@ const fixtureServer = http.createServer(async (request, response) => {
     fixtureError = String(error?.message ?? error);
     nextAction = () => null;
     if (!response.headersSent) response.writeHead(500);
-    response.end(fixtureError);
+    response.end(FIXTURE_TRANSPORT_ERROR);
   }
 });
 await new Promise((resolve) => fixtureServer.listen(0, '127.0.0.1', resolve));

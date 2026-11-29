@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
+import { onTeardown, tempDir } from './fixtures/temp-dir.mjs';
 import { createDesktopTaskHost, sameValue, losslessCanonicalText } from '../lib/desktop-task-host.js';
 import {
   PROTOCOL_VERSION,
@@ -102,8 +103,8 @@ test('losslessCanonicalText stays stable for ordinary JSON values and leaves sam
 });
 
 function harness(t, options = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'host-lossless-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  // Root removal happens in the helper's own phase after every disposer.
+  const home = tempDir(t, 'host-lossless-');
   const tool = `lossless_${crypto.randomBytes(4).toString('hex')}`;
   const plan = {
     proposal: { why: 'Lossless evidence regression', target: `plugin:${tool}`, impactScope: ['test'], successMetrics: ['exact values'] },
@@ -158,7 +159,12 @@ function harness(t, options = {}) {
     approvalTimeoutMs: options.approvalTimeoutMs ?? 600, toolTimeoutMs: 1000,
     settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20,
   });
-  t.after(async () => { await host.dispose(); });
+  onTeardown(t, async () => {
+    // Deterministic regression: with the former plain `t.after` order the root
+    // was already deleted here, and the live scan rebuilt it afterwards.
+    assert.equal(fs.existsSync(home), true, 'the host must be disposed while its temp root still exists');
+    await host.dispose();
+  });
   return { home, plan, tool, calls, ctx, host, channel: taskChannelPaths(home) };
 }
 
