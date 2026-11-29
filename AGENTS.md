@@ -77,7 +77,7 @@
 | `scripts/release/` | `pack.mjs`（本地打包）、`verify-package.mjs`（`pack:check`，开发/发布两种语义）、`verify-artifact.mjs`（字节校验与 `--content-only`）、`verify-provenance.mjs`（tag 与来源）、`publish-artifact.mjs`（**写** `release/` 固定点）、`release-lib.mjs` 与 `pin-relation.mjs`（摘要、条目、固定点关系的共享实现） |
 | `scripts/benchmarks/` | 可复现性能基准：domain 写路径/回放/retention、冷档案、事件桥、诊断、经验检索、启动内存、经验入口模块图与结论查询增长等；对应数据与收益边界写在 `docs/performance/` |
 | `scripts/setup-experience.mjs` | 多 profile 安装器（bin `dsh-evolution-setup`）：只维护托管标记块，按 profile 启用 experience / history / orchestrator / promoted-consumer / desktop-task 行并保持 HMR 关闭；包以内容摘要缓存后用官方 CLI 安装，失败即停止并报告已完成项（不是原子事务） |
-| `scripts/shared-plugins.mjs` | 跨入口发布记录操作（bin `dsh-evolution-shared`）：只读 `list`、逐 profile `disable` / `enable`、清除 sticky 失败的 `reset`，以及宿主升级后采纳隔离验收证据的 `revalidate --evidence <json>` |
+| `scripts/shared-plugins.mjs` | 跨入口发布记录操作（bin `dsh-evolution-shared`）：只读 `list`、逐 profile `disable` / `enable`、清除 sticky 失败的 `reset`，以及宿主升级后采纳隔离验收证据的 `revalidate --evidence <json>`（只采纳已与撤销快照一起审阅的证据；`--apply` 不用于该流程） |
 | `scripts/import-evolution-data.mjs` | 旧 preset / Dockyard 快照迁移 |
 | `scripts/migrate-experience-store.mjs` | 共享经验库一次性离线迁移 CLI（bin `dsh-evolution-experience-migrate`）：`--dry-run` / `--json` / `--backup` / `--no-backup` / `--no-vacuum`；退出码 0 成功或无操作、1 拒绝、2 失败 |
 | `.github/workflows/` | `ci.yml`（单测矩阵 22.19.0 / 24.x + package + 八宿主验收，`0.2.2-rc.1` 至 `0.2.2-rc.5` 带 `--no-hmr`）、`codeql.yml`（Code Scanning）、`release.yml`（校验 tag 并创建 **draft** Release，不重建产物） |

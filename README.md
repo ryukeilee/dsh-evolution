@@ -167,7 +167,8 @@ Desktop 的 `evolution_plan` 同时返回 `stablePlugins`（已发布 stable 插
 1. `revalidate`：记录因宿主升级停在 `pending-revalidation`。`scripts/acceptance/run-revalidation.mjs`
    在数据根副本上用当前宿主启动真实 ACP / Web 入口重新验证并产出证据；先不带 `--apply`、用 `--out` 取证，
    把证据与撤销快照、索引摘要一起人工审阅，再用 `dsh-evolution-shared revalidate --evidence <json>`
-   只采纳已审阅证据；不修改、不重新生成、不重新晋升插件源码。`--apply` 是既有的一步“验证并立即采纳”
+   只采纳已审阅证据（采纳前需重查快照与摘要、并确认人工禁写窗口）；不修改、不重新生成、不重新晋升插件源码。
+   `--apply` 是既有的一步“验证并立即采纳”
    路径，不用于本流程采纳，细则见 `docs/revalidation.md`。
 2. `repair-stable`：记录在当前宿主上被证明不兼容或 apply 失败。读取历史经验定位根因，生成最小修复候选，
    沿用既有 `propose → probe(baseline) → trial → probe(candidate) → measure → promote/revert` 流程；
@@ -610,6 +611,7 @@ npm run acceptance:host -- --host 0.2.2-rc.5 --no-hmr --experience-evolution --o
 npm run acceptance:host -- --host 0.2.2-rc.5 --no-hmr --cross-entry --out <evidence-path>
 
 # 宿主升级后重验证已发布的 stable 记录：先取证并与撤销快照一起审阅，再只采纳已审阅证据
+# 每次取证必须换用新的、未占用的证据文件名（同宿主同天会覆盖）
 node scripts/acceptance/run-revalidation.mjs --home ~/.dsh --out docs/evidence/revalidation-review.json
 node scripts/shared-plugins.mjs revalidate --home ~/.dsh --evidence docs/evidence/revalidation-review.json
 # runner 的 --apply 是既有一步路径（验证并立即采纳），不用于本流程采纳，见 docs/revalidation.md

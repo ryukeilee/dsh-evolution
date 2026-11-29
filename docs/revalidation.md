@@ -24,16 +24,16 @@
 node scripts/shared-plugins.mjs list --home ~/.dsh --json \
   > docs/evidence/revalidation-review.state-before.json
 shasum -a 256 ~/.dsh/storages/evolution/shared-plugins/published.json \
-  > docs/evidence/revalidation-review.index-before.sha256
+  | cut -d' ' -f1 > docs/evidence/revalidation-review.index-before.sha256
 
 node scripts/acceptance/run-revalidation.mjs --home ~/.dsh --out docs/evidence/revalidation-review.json
 ```
 
-`state-before.json` 是 `shared-plugins/disabled.json` 的规范化快照：保留 `disableStatus`，
-并按发布记录 ID 保存 `disabledProfiles`（即该记录在 ACP / Web 的撤销位）。`absent` 只表示
-撤销表不存在；`invalid` / `unreadable` 不是“没有撤销”，必须停止。索引摘要绑定
-`published.json` 的原始字节，不能用 `updatedAt` 代替。取证写出的证据里，
-`source.indexDigestBefore` 必须等于这里的索引摘要。
+`state-before.json` 是 `list --json` 投影（同一文件还含索引与 consumer 状态，不属于比较范围）：
+用于比较的是其中的 `disableStatus` 与按发布记录 ID 归组的 `disabledProfiles`（即该记录在 ACP / Web 的撤销位）。
+`absent` 只表示撤销表不存在；`invalid` / `unreadable` 不是“没有撤销”，必须停止。索引摘要绑定
+`published.json` 的原始字节，不能用 `updatedAt` 代替；`shasum` 会同时打印文件路径，所以只保留第一列 hash。
+取证写出的证据里，`source.indexDigestBefore` 必须等于这里的索引摘要。
 
 ### 2. 审阅证据并作出人工决定
 
@@ -46,9 +46,9 @@ node scripts/acceptance/run-revalidation.mjs --home ~/.dsh --out docs/evidence/r
 - `verification.targetIds` 与 `plugins[].id` 是否只包含本次决定采纳的记录；
 - 每条 `plugins[]` 的 `sourceSha256`、`approvedProfiles` 和各 consumer profile 的验证结果。
 
-用 `shasum -a 256 docs/evidence/revalidation-review.json` 记下证据摘要，之后不要编辑该文件。
+用 `shasum -a 256 docs/evidence/revalidation-review.json`（只取第一列 hash）记下证据摘要，之后不要编辑该文件。
 再生成一份取证后的撤销状态快照与索引摘要，确认二者与取证前一致；若有变化，舍弃这份证据，
-重新执行第 1 步并重新审阅。只有操作者审阅通过并明确决定采纳时，才进入下一步；不采纳就停在这里。
+重新执行上文第 1 步并重新审阅。只有操作者审阅通过并明确决定采纳时，才进入下一步；不采纳就停在这里。
 决定覆盖证据中 `plugins[]` 列出的全部记录；若目标范围超出本次批准，停止采纳。撤销或启用 profile
 是独立的生产状态变更，必须另行明确决定，不得为了筛选证据而在此流程中提前执行，也不要手改证据。
 
@@ -56,13 +56,13 @@ node scripts/acceptance/run-revalidation.mjs --home ~/.dsh --out docs/evidence/r
 
 运行写入命令前，重新生成撤销状态快照与 `published.json` SHA-256。只比较快照中的
 `indexStatus`、`disableStatus` 以及按记录 ID 归组的 `disabledProfiles`；`list` 中的 consumer
-运行状态不属于撤销快照。逐项与第 1 步保存的值比较：
+运行状态不属于撤销快照。逐项与上文第 1 步保存的值比较：
 
 ```sh
 node scripts/shared-plugins.mjs list --home ~/.dsh --json \
   > docs/evidence/revalidation-review.state-before-adopt.json
 shasum -a 256 ~/.dsh/storages/evolution/shared-plugins/published.json \
-  > docs/evidence/revalidation-review.index-before-adopt.sha256
+  | cut -d' ' -f1 > docs/evidence/revalidation-review.index-before-adopt.sha256
 ```
 
 撤销状态或索引摘要任一不一致，立即中止，不调用采纳命令、不写入正式数据根；一致才继续。
@@ -145,14 +145,14 @@ ACP 需要新 session，Web 需要重启入口（沙箱里用同一条 `dsh --pr
 ## 下一次宿主升级
 
 1. 审计（`evolution_desktop` / `evolution_plan` 的 `audit`）给出 `revalidate` 与记录 ID。
-2. 按第 1 步保存撤销状态快照与 `published.json` SHA-256，再运行
+2. 按上文第 1 步保存撤销状态快照与 `published.json` SHA-256，再运行
    `node scripts/acceptance/run-revalidation.mjs --home ~/.dsh --out docs/evidence/revalidation-review.json`
    （不带 `--apply`）获取证据。
 3. **完整执行上文「2. 审阅证据并作出人工决定」**，不得省略：把快照、索引摘要与证据一起审阅，
    核对宿主、`source.indexDigestBefore`、`verification.targetIds` / `plugins[]` 范围、源码摘要与各 profile
    结果，并记录证据 SHA-256。任一检查失败或目标范围超出批准，就停止采纳；撤销或启用 profile 必须另作
    独立决定，不得作为取证的前置步骤。
-4. 操作者审阅通过并明确决定采纳后，按第 3 步协调人工禁写窗口，再重查撤销状态、索引摘要与证据
+4. 操作者审阅通过并明确决定采纳后，按上文第 3 步协调人工禁写窗口，再重查撤销状态、索引摘要与证据
    SHA-256；不一致或无法确保窗口内没有其他写入者时中止且不写入。全部一致且窗口已确认才直接运行
    `node scripts/shared-plugins.mjs revalidate --home ~/.dsh --evidence docs/evidence/revalidation-review.json`，
    只采纳该证据列出的记录。命令返回后重查撤销状态；发现或怀疑窗口内发生变化时停止后续操作并报告。
