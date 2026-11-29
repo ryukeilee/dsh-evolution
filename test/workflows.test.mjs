@@ -169,6 +169,9 @@ test('the shipped-file parse gate fails on a declared module that does not parse
   const check = (entries) => checkShippedModules({ root: scratch, entries });
   try {
     fs.mkdirSync(path.join(scratch, 'a'), { recursive: true });
+    // The fixtures are ES modules, which in this repository is the rule for every
+    // shipped `.js` file: the root manifest declares `"type": "module"`.
+    fs.writeFileSync(path.join(scratch, 'package.json'), '{"type":"module"}\n');
     write('target.js', 'export const x = 1;\n');
 
     // A cross-line import is a module request; a syntax error is not.
@@ -221,6 +224,16 @@ test('the shipped-file parse gate fails on a declared module that does not parse
     // An empty JavaScript allow-list is a gate that scans nothing.
     const empty = check([]);
     assert.equal(empty.problems[0]?.kind, 'empty');
+
+    // A CommonJS-scoped `.js` is a declared module with no ES module requests,
+    // so the gate must decide its scope the way Node does instead of parsing it
+    // as ESM (which would reject a top-level `return`).
+    fs.mkdirSync(path.join(scratch, 'cjs'), { recursive: true });
+    fs.writeFileSync(path.join(scratch, 'cjs', 'package.json'), '{"type":"commonjs"}\n');
+    fs.writeFileSync(path.join(scratch, 'cjs', 'legacy.js'), 'if (true) { return; }\nmodule.exports = { ok: 1 };\n');
+    const legacy = check(['cjs/legacy.js']);
+    assert.deepEqual(legacy.problems, []);
+    assert.equal(legacy.requestsChecked, 0);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }

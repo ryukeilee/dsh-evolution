@@ -21,7 +21,12 @@
  *  - exit codes stay 0 / 1 / 2, with budget exhaustion on 2.
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 import {
   VERDICT_DEFECT,
@@ -35,6 +40,8 @@ import {
 } from '../scripts/acceptance/lib/consumer-shutdown-verdict.mjs';
 
 const RECORD_ID = 'dsh-evolution-promoted-0123456789ab';
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const RUNNER = path.join(REPO_ROOT, 'scripts', 'acceptance', 'reproduce-consumer-shutdown-state.mjs');
 
 /** An active consumer row for the promoted record. */
 function row(overrides = {}) {
@@ -146,7 +153,7 @@ test('an attempt that never observed the claim is ungraded, not a violation', ()
 
 test('a review failure after the claim was observed is graded, and is not retried', () => {
   // The claim was observed, so the run did produce an observation: losing the
-  // review afterwards is a violation with evidence, not a sample to replace.
+  // review afterwards is not a sample to replace with a later healthy one.
   const attempt = attemptFrom({ ...healthyFacts(), reviewError: 'the review threw' });
   assert.equal(attempt.graded, true);
   assert.equal(attempt.ungradedReason, null);
@@ -158,6 +165,46 @@ test('a review failure after the claim was observed is graded, and is not retrie
   const result = summarizePhase({ phase: 'fixed', attempts: [attempt], required: 1, tries: 1, maxTries: 4 });
   assert.equal(result.verdict, VERDICT_DEFECT);
   assert.equal(result.exitCode, 1);
+});
+
+test('a review failure decides the fixed phase and leaves the pre-fix verdict alone', () => {
+  // The two phases judge different things, and the difference is deliberate:
+  // `fixed` needs every graded attempt to preserve the report, so an attempt that
+  // cannot be read back fails it; `pre-fix` needs one graded reproduction, which
+  // lives in that attempt's own row and review. That is exactly the pre-verdict
+  // behaviour - an unreadable review never counted as a reproduction either.
+  const unreadable = attemptFrom({ ...healthyFacts(), reviewError: 'the review threw' });
+
+  const fixed = summarizePhase({
+    phase: 'fixed',
+    attempts: [attemptFrom(healthyFacts()), unreadable],
+    required: 2,
+    tries: 2,
+    maxTries: 4,
+  });
+  assert.equal(fixed.verdict, VERDICT_DEFECT);
+  assert.equal(fixed.exitCode, 1);
+
+  const preFix = summarizePhase({
+    phase: 'pre-fix',
+    attempts: [attemptFrom(reproducedFacts(), 'pre-fix'), unreadable],
+    required: 2,
+    tries: 2,
+    maxTries: 4,
+  });
+  assert.equal(preFix.verdict, VERDICT_SATISFIED);
+  assert.equal(preFix.exitCode, 0);
+  assert.equal(preFix.reproducing, 1);
+
+  // ... and an unreadable review is not a reproduction on its own.
+  const preFixNoReproduction = summarizePhase({
+    phase: 'pre-fix',
+    attempts: [attemptFrom(healthyFacts(), 'pre-fix'), unreadable],
+    required: 2,
+    tries: 2,
+    maxTries: 4,
+  });
+  assert.equal(preFixNoReproduction.verdict, VERDICT_DEFECT);
 });
 
 test('the pre-fix phase grades a reproduction from the destroyed row and the restart advice', () => {
@@ -303,9 +350,14 @@ test('the evidence counters keep the meanings they had before the verdict existe
   assert.equal(fixedPhase.contradicting, 1);
 
   const preFixPhase = summarizePhase({ phase: 'pre-fix', attempts, required: 2, tries: 3, maxTries: 4 });
-  // `destroyedAttempts` was the number of full reproductions, not of non-active
-  // rows, so an ungraded attempt with a destroyed row does not inflate it.
+  // `reproducing` is what the verdict uses, and it now requires the claim to have
+  // been observed: the third attempt has a destroyed row and a restart advice but
+  // never saw a claim, so it cannot reproduce anything.
   assert.equal(preFixPhase.reproducing, 1);
+  // The pre-verdict runner counted that third attempt in `destroyedAttempts` and
+  // set `defectReproduced` from it, because it derived the expectation from the
+  // final row and review alone. `nonActiveRows` keeps that broader count next to
+  // the stricter one.
   assert.equal(preFixPhase.destroyed, 2);
   assert.equal(preFixPhase.contradicting, 1, 'the graded healthy attempt did not reproduce');
 });
@@ -350,4 +402,29 @@ test('exit codes stay 0 for satisfied, 1 for defect and 2 otherwise', () => {
   assert.equal(exitCodeForVerdict(VERDICT_DEFECT), 1);
   assert.equal(exitCodeForVerdict(VERDICT_UNGRADED), 2);
   assert.throws(() => exitCodeForVerdict('green'), /unknown verdict/);
+});
+
+test('every argument error exits 2 and writes no evidence', () => {
+  // Exit 1 belongs to a defect. Reading the arguments used to throw outside the
+  // usage-error path, so a flag missing its value exited 1 - the same code as
+  // "the implementation violates the contract".
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-consumer-shutdown-args-'));
+  try {
+    const cases = [
+      ['--tarball', 'x', '--out', path.join(scratch, 'a.json'), '--max-attempts'],
+      ['--tarball', 'x', '--out', path.join(scratch, 'b.json'), '--bogus', '1'],
+      ['--tarball', 'x', '--out', path.join(scratch, 'c.json'), '--phase', 'post-fix'],
+      ['--tarball', 'x', '--out', path.join(scratch, 'd.json'), '--attempts', '0'],
+      ['--tarball', 'x', '--out', path.join(scratch, 'e.json'), '--max-attempts', '0'],
+    ];
+    for (const args of cases) {
+      const result = spawnSync(process.execPath, [RUNNER, ...args], { encoding: 'utf8' });
+      assert.equal(result.status, 2, `${args.join(' ')} exited ${result.status}: ${result.stderr}`);
+      assert.match(result.stderr, /consumer-shutdown/);
+    }
+    const evidence = ['a.json', 'b.json', 'c.json', 'd.json', 'e.json'].filter((name) => fs.existsSync(path.join(scratch, name)));
+    assert.deepEqual(evidence, [], 'a usage error must not write evidence');
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
 });

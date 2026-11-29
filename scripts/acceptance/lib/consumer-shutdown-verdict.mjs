@@ -79,10 +79,15 @@ function changedKeys(finalState, baselineState) {
  * the nine `fixedChecks` and the `changedKeys`. An ungraded attempt reports why
  * it could not be graded and never claims an expectation, either way.
  *
- * A review that fails *after* the claim was observed is not ungraded: that is a
- * graded violation (the run saw the shutdown happen and could not read the
- * result back), so it keeps its evidence and fails the phase instead of being
- * replaced by a later healthy sample.
+ * A review that fails *after* the claim was observed is not ungraded: it is a
+ * graded attempt with `gradeNote: 'review-failed'`. What that means differs by
+ * phase, deliberately and exactly as before the verdict existed:
+ *  - `fixed` requires every graded attempt to preserve the report, so nothing
+ *    can be read back for this one and the phase is `defect`;
+ *  - `pre-fix` requires one graded reproduction, which lives in the attempt's
+ *    own final row and review, so another attempt that could not be reviewed
+ *    neither supplies nor removes it. Documenting that is the point: a review
+ *    failure must not be retried away, and it must not silently pass either.
  */
 export function gradeAttempt({ phase, facts = {} } = {}) {
   assertPhase(phase);

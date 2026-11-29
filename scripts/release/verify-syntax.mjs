@@ -44,8 +44,39 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REPO_ROOT, expectedEntries } from './release-lib.mjs';
 
 const SCRIPT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
-/** Modules Node parses as ES modules; `.cjs` is CommonJS and has no ESM requests. */
-const ESM_EXTENSIONS = new Set(['.js', '.mjs']);
+
+/**
+ * How Node parses one declared file, using the same rule Node uses: an explicit
+ * `.mjs`/`.cjs` extension, otherwise the `type` of the nearest `package.json`
+ * (default CommonJS). A CommonJS `.js` file is a valid module that has no static
+ * ES module requests, so parsing it as ESM would reject legitimate code
+ * (`type: commonjs` with a top-level `return`, for instance).
+ */
+function moduleKind(absolute, root) {
+  const extension = path.extname(absolute);
+  if (extension === '.mjs') return 'module';
+  if (extension === '.cjs') return 'commonjs';
+  const stopAt = path.resolve(root);
+  let directory = path.dirname(absolute);
+  for (;;) {
+    const manifestPath = path.join(directory, 'package.json');
+    if (fs.existsSync(manifestPath)) {
+      try {
+        // A nested manifest is fixture or dependency data, not this package's
+        // manifest, so the duplicate-key reader is not needed here; a manifest
+        // Node itself refuses is reported by `node --check` above.
+        return JSON.parse(fs.readFileSync(manifestPath, 'utf8'))?.type === 'module' ? 'module' : 'commonjs';
+      } catch {
+        return 'commonjs';
+      }
+    }
+    if (path.resolve(directory) === stopAt) break;
+    const parent = path.dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  return 'commonjs';
+}
 
 /** A diagnostic line is bounded: it ends up in a terminal and in a CI log. */
 const DETAIL_BOUND = 400;
@@ -163,7 +194,7 @@ export function checkShippedModules({ root = REPO_ROOT, entries = expectedEntrie
 
   // One parser pass over everything that already parses, so a request is read
   // from the same bytes Node will read.
-  const esm = syntaxChecked.filter((entry) => ESM_EXTENSIONS.has(path.extname(entry.relative)));
+  const esm = syntaxChecked.filter((entry) => moduleKind(entry.absolute, root) === 'module');
   if (esm.length > 0) {
     const results = moduleRequests(esm.map((entry) => entry.absolute));
     const byFile = new Map(results.map((record) => [record.file, record]));
@@ -181,7 +212,14 @@ export function checkShippedModules({ root = REPO_ROOT, entries = expectedEntrie
         });
         continue;
       }
-      for (const specifier of record.specifiers ?? []) {
+      // A record that names the file but carries no request list would otherwise
+      // read as "this module imports nothing", which is exactly the silent pass
+      // this gate exists to prevent.
+      if (!Array.isArray(record.specifiers)) {
+        problems.push({ file: entry.relative, kind: 'parse', detail: 'the parser answered no request list for this module' });
+        continue;
+      }
+      for (const specifier of record.specifiers) {
         if (typeof specifier !== 'string') {
           problems.push({ file: entry.relative, kind: 'parse', detail: 'a module request was not a string' });
           continue;

@@ -140,33 +140,37 @@ const HELP = [
   '',
 ].join('\n');
 
-const options = parseArgs(process.argv.slice(2));
-if (options.help) {
-  process.stdout.write(HELP);
-  process.exit(0);
-}
+let options;
 
 /** Argument errors are usage errors: exit 2, and no evidence file to describe. */
-function validateOptions() {
-  if (!options.tarball) throw new Error('--tarball is required');
-  if (!options.out) throw new Error('--out is required');
-  if (options.phase !== 'pre-fix' && options.phase !== 'fixed') {
+function validateOptions(parsed) {
+  if (!parsed.tarball) throw new Error('--tarball is required');
+  if (!parsed.out) throw new Error('--out is required');
+  if (parsed.phase !== 'pre-fix' && parsed.phase !== 'fixed') {
     throw new Error('--phase must be "pre-fix" or "fixed"');
   }
-  if (!Number.isInteger(options.attempts) || options.attempts < 1) {
+  if (!Number.isInteger(parsed.attempts) || parsed.attempts < 1) {
     throw new Error('--attempts must be a positive integer');
   }
   // An ungraded attempt is retried, so the budget is a hard cap on how many
   // times this runner may boot the real ACP entry. It can never be smaller than
   // the number of graded observations the phase asks for.
-  if (options.maxAttempts === undefined) options.maxAttempts = options.attempts * 2;
-  if (!Number.isInteger(options.maxAttempts) || options.maxAttempts < options.attempts) {
+  if (parsed.maxAttempts === undefined) parsed.maxAttempts = parsed.attempts * 2;
+  if (!Number.isInteger(parsed.maxAttempts) || parsed.maxAttempts < parsed.attempts) {
     throw new Error('--max-attempts must be an integer no smaller than --attempts');
   }
+  return parsed;
 }
 
+// Reading the arguments and checking them share one error path: both are usage
+// errors, and neither may look like the exit 1 this runner reserves for a defect.
 try {
-  validateOptions();
+  options = parseArgs(process.argv.slice(2));
+  if (options.help) {
+    process.stdout.write(HELP);
+    process.exit(0);
+  }
+  options = validateOptions(options);
 } catch (error) {
   process.stderr.write('[consumer-shutdown] ' + String(error?.message || error) + '\n\n' + HELP);
   process.exit(2);
@@ -925,9 +929,18 @@ async function run() {
     requiredGraded: options.attempts,
     maxTries: options.maxAttempts,
     attempts: attempts.length,
-    // `destroyedAttempts`, `claimFailures` and `fixedFailures` keep the meanings
-    // they had before the verdict existed, so old evidence stays comparable;
-    // the phase-specific counts below are new names.
+    // Evidence counters. `claimFailures` and `fixedFailures` keep the meaning
+    // they had before the verdict existed (`claimFailures` = attempts whose claim
+    // was never observed, `fixedFailures` = attempts whose fixed checks did not
+    // all hold, whatever the phase).
+    //
+    // `destroyedAttempts` and `defectReproduced` are deliberately *stricter* than
+    // before: they now count graded reproductions only. The pre-verdict runner
+    // derived `preFixExpectation` from the final row and the review alone, so an
+    // attempt that never observed the claim was counted here even though the run
+    // had seen nothing. `nonActiveRows` keeps that broader count (a final row that
+    // is not `active`, graded or not) next to it, so evidence stays readable
+    // against older records.
     destroyedAttempts: phaseResult.reproducing,
     claimFailures: attempts.filter((attempt) => attempt.claimNotObserved).length,
     fixedFailures: phaseResult.fixedFailures,
