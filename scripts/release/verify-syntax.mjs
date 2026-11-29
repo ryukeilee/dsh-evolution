@@ -27,9 +27,10 @@
  *  - bare specifiers (`zod`, `js-yaml`, host packages) are not resolved, because
  *    whether one resolves depends on the installed tree, not on this repository;
  *  - a file Node parses as CommonJS (`type: commonjs`, or a `.cjs` extension) has
- *    no ES module requests at all. A `.js` in a package that declares no `type`
- *    is ambiguous: Node detects module syntax first, so its requests are checked,
- *    and a file that does not parse as ESM is left to CommonJS as Node does.
+ *    no ES module requests at all. A `.js` in a package that declares no `type`,
+ *    or an unrecognised one, is ambiguous: Node detects module syntax first, so
+ *    its requests are checked, and a file that does not parse as ESM is left to
+ *    CommonJS as Node does.
  *
  * The allow-list is read through `expectedEntries()`, the same function
  * `pack:check`, `release:pack` and the pin checks use, so "what ships" has one
@@ -51,13 +52,25 @@ const SCRIPT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
 
 /**
  * How Node parses one declared file, using the same rule Node uses: an explicit
- * `.mjs`/`.cjs` extension, otherwise the `type` of the nearest `package.json`.
- * A `.js` whose scope declares no `type` is *ambiguous*: Node tries module syntax
- * first (`--experimental-detect-module` is the default from Node 22) and only
- * falls back to CommonJS when the file does not parse as an ES module. Treating
- * an ambiguous file as CommonJS would report no requests for a file Node really
- * loads as ESM - `import x from './missing.js'` in a typeless package fails at
- * load with ERR_MODULE_NOT_FOUND while a CommonJS-only reading sees nothing.
+ * `.mjs`/`.cjs` extension, then the `type` of the nearest `package.json`.
+ *
+ * The rule is exhaustive on purpose, because every earlier version of it was a
+ * hole:
+ *  - `.mjs` is a module, `.cjs` is CommonJS;
+ *  - `type: "module"` is a module, `type: "commonjs"` is CommonJS;
+ *  - `type` absent, or any other string, is *ambiguous*: Node tries module syntax
+ *    first (`--experimental-detect-module` is the default from Node 22) and only
+ *    falls back to CommonJS when the file does not parse as one. Treating an
+ *    ambiguous file as CommonJS reported no requests for a file Node really loads
+ *    as ESM - `import x from './missing.js'` fails at load with
+ *    ERR_MODULE_NOT_FOUND while a CommonJS-only reading sees nothing.
+ *
+ * A manifest `node --check` already refused (invalid JSON, a non-string `type`) is
+ * reported by that check, so it never reaches this function with a live file; an
+ * unreadable manifest is answered here as ambiguous rather than guessed at.
+ *
+ * A byte order mark is stripped before parsing: Node accepts one, and a manifest
+ * `{}` behind a BOM was the second version of this same hole.
  */
 function moduleScope(absolute, root) {
   const extension = path.extname(absolute);
@@ -68,16 +81,18 @@ function moduleScope(absolute, root) {
   for (;;) {
     const manifestPath = path.join(directory, 'package.json');
     if (fs.existsSync(manifestPath)) {
+      let manifest;
       try {
         // A nested manifest is fixture or dependency data, not this package's
-        // manifest, so the duplicate-key reader is not needed here; a manifest
-        // Node itself refuses is reported by `node --check` above.
-        const type = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))?.type;
-        if (type === 'module') return 'module';
-        return type === undefined ? 'ambiguous' : 'commonjs';
+        // manifest, so the duplicate-key reader is not needed here.
+        manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
       } catch {
-        return 'commonjs';
+        return 'ambiguous';
       }
+      const type = manifest?.type;
+      if (type === 'module') return 'module';
+      if (type === 'commonjs') return 'commonjs';
+      return 'ambiguous';
     }
     if (path.resolve(directory) === stopAt) break;
     const parent = path.dirname(directory);
@@ -130,9 +145,13 @@ function bounded(text) {
 function syntaxProblem(absolute) {
   const result = spawnSync(process.execPath, ['--check', absolute], { encoding: 'utf8', timeout: 120000 });
   if (result.status === 0) return null;
-  const text = (result.stderr || '') + ' ' + (result.stdout || '');
-  const first = text.split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 3).join(' ');
-  return bounded(first) || 'node --check exited with ' + (result.status ?? result.signal);
+  const text = ((result.stderr || '') + '\n' + (result.stdout || '')).slice(0, 8192);
+  const lines = text.split('\n');
+  // Node prints the location and the caret before the message; the message is the
+  // useful part ("SyntaxError: Unexpected token", "Error: Invalid package config").
+  const named = lines.find((line) => /^[A-Za-z]{0,40}Error\b/.test(line));
+  const fallback = lines.map((line) => line.trim()).filter(Boolean).slice(0, 3).join(' ');
+  return bounded(named || fallback) || 'node --check exited with ' + (result.status ?? result.signal);
 }
 
 /**

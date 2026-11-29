@@ -237,17 +237,39 @@ test('the shipped-file parse gate fails on a declared module that does not parse
 
     // A `.js` whose scope declares no `type` is not CommonJS: Node detects module
     // syntax and loads it as ESM, so its requests are real and must be checked.
+    // The three variants below are the three ways a manifest can say "not
+    // CommonJS" without saying "module": no field, a byte order mark, an
+    // unrecognised value.
     const typeless = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-syntax-gate-typeless-'));
     try {
-      fs.writeFileSync(path.join(typeless, 'package.json'), '{}\n');
-      fs.writeFileSync(path.join(typeless, 'a.js'), "import x from './missing.js';\nexport default x;\n");
-      const detected = checkShippedModules({ root: typeless, entries: ['a.js'] });
-      assert.equal(detected.requestsChecked, 1, 'the detected request must be read');
-      assert.equal(detected.problems.length, 1);
-      assert.equal(detected.problems[0].kind, 'import');
+      const scoped = (name, manifest) => {
+        const directory = path.join(typeless, name);
+        fs.mkdirSync(directory, { recursive: true });
+        fs.writeFileSync(path.join(directory, 'package.json'), manifest);
+        fs.writeFileSync(path.join(directory, 'a.js'), "import x from './missing.js';\nexport default x;\n");
+        return `${name}/a.js`;
+      };
+      const entries = [
+        scoped('typeless', '{}\n'),
+        scoped('bom', '\uFEFF{}\n'),
+        scoped('unknown-type', '{"type":"other"}\n'),
+      ];
+      const detected = checkShippedModules({ root: typeless, entries });
+      assert.equal(detected.requestsChecked, entries.length, 'every detected request must be read');
+      assert.deepEqual(detected.problems.map((problem) => problem.kind), ['import', 'import', 'import']);
     } finally {
       fs.rmSync(typeless, { recursive: true, force: true });
     }
+
+    // A manifest Node refuses (invalid JSON, a non-string `type`) is reported by
+    // `node --check` itself: Node cannot determine the file's format, so the file
+    // fails before any request could be read.
+    fs.mkdirSync(path.join(scratch, 'broken'), { recursive: true });
+    fs.writeFileSync(path.join(scratch, 'broken', 'package.json'), '{not json\n');
+    fs.writeFileSync(path.join(scratch, 'broken', 'a.js'), "import x from './target.js';\nexport default x;\n");
+    const broken = check(['broken/a.js']);
+    assert.equal(broken.problems.length, 1);
+    assert.match(broken.problems[0].detail, /Invalid package config/);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
