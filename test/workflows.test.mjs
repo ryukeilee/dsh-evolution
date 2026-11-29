@@ -237,9 +237,10 @@ test('the shipped-file parse gate fails on a declared module that does not parse
 
     // A `.js` whose scope declares no `type` is not CommonJS: Node detects module
     // syntax and loads it as ESM, so its requests are real and must be checked.
-    // The three variants below are the three ways a manifest can say "not
-    // CommonJS" without saying "module": no field, a byte order mark, an
-    // unrecognised value.
+    // The variants below are the ways a manifest can say "not CommonJS" without
+    // saying "module": no field, a byte order mark, an unrecognised value, and a
+    // key spelled with escapes - which Node's own reader does not recognise as
+    // `type` at all, even though a JSON parser decodes it.
     const typeless = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-syntax-gate-typeless-'));
     try {
       const scoped = (name, manifest) => {
@@ -253,10 +254,11 @@ test('the shipped-file parse gate fails on a declared module that does not parse
         scoped('typeless', '{}\n'),
         scoped('bom', '\uFEFF{}\n'),
         scoped('unknown-type', '{"type":"other"}\n'),
+        scoped('escaped-key', '{"t\\u0079pe":"commonjs"}\n'),
       ];
       const detected = checkShippedModules({ root: typeless, entries });
-      assert.equal(detected.requestsChecked, entries.length, 'every detected request must be read');
-      assert.deepEqual(detected.problems.map((problem) => problem.kind), ['import', 'import', 'import']);
+      assert.equal(detected.requestsChecked, entries.length, 'every request Node resolves must be read');
+      assert.deepEqual(detected.problems.map((problem) => problem.kind), ['import', 'import', 'import', 'import']);
     } finally {
       fs.rmSync(typeless, { recursive: true, force: true });
     }
@@ -270,6 +272,13 @@ test('the shipped-file parse gate fails on a declared module that does not parse
     const broken = check(['broken/a.js']);
     assert.equal(broken.problems.length, 1);
     assert.match(broken.problems[0].detail, /Invalid package config/);
+
+    // The reported reason is Node's diagnostic title, not the source line that
+    // precedes it - `Error: )` is the source here, `SyntaxError` is the message.
+    write('odd.js', 'Error: )\n');
+    const odd = check(['a/odd.js']);
+    assert.equal(odd.problems.length, 1);
+    assert.match(odd.problems[0].detail, /^SyntaxError:/);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }

@@ -26,11 +26,15 @@
  *    requests, so they are not checked;
  *  - bare specifiers (`zod`, `js-yaml`, host packages) are not resolved, because
  *    whether one resolves depends on the installed tree, not on this repository;
- *  - a file Node parses as CommonJS (`type: commonjs`, or a `.cjs` extension) has
- *    no ES module requests at all. A `.js` in a package that declares no `type`,
- *    or an unrecognised one, is ambiguous: Node detects module syntax first, so
- *    its requests are checked, and a file that does not parse as ESM is left to
- *    CommonJS as Node does.
+ *  - `require()` is not a module request, so a CommonJS file is covered by
+ *    `node --check` only (it cannot contain `import`/`export` syntax, and that is
+ *    what would make its requests worth reading);
+ *  - whether a file is a module is Node's decision, not this gate's: `node --check`
+ *    applies the extension, the nearest `package.json` `type` and, for a typeless
+ *    `.js`, module-syntax detection. The request pass then reads whatever that
+ *    file parses into, so the gate never has to re-implement that decision (each
+ *    earlier attempt to read the manifest itself - a byte order mark, an
+ *    unrecognised `type`, an escaped key Node ignores - hid a real request).
  *
  * The allow-list is read through `expectedEntries()`, the same function
  * `pack:check`, `release:pack` and the pin checks use, so "what ships" has one
@@ -49,58 +53,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REPO_ROOT, expectedEntries } from './release-lib.mjs';
 
 const SCRIPT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
-
-/**
- * How Node parses one declared file, using the same rule Node uses: an explicit
- * `.mjs`/`.cjs` extension, then the `type` of the nearest `package.json`.
- *
- * The rule is exhaustive on purpose, because every earlier version of it was a
- * hole:
- *  - `.mjs` is a module, `.cjs` is CommonJS;
- *  - `type: "module"` is a module, `type: "commonjs"` is CommonJS;
- *  - `type` absent, or any other string, is *ambiguous*: Node tries module syntax
- *    first (`--experimental-detect-module` is the default from Node 22) and only
- *    falls back to CommonJS when the file does not parse as one. Treating an
- *    ambiguous file as CommonJS reported no requests for a file Node really loads
- *    as ESM - `import x from './missing.js'` fails at load with
- *    ERR_MODULE_NOT_FOUND while a CommonJS-only reading sees nothing.
- *
- * A manifest `node --check` already refused (invalid JSON, a non-string `type`) is
- * reported by that check, so it never reaches this function with a live file; an
- * unreadable manifest is answered here as ambiguous rather than guessed at.
- *
- * A byte order mark is stripped before parsing: Node accepts one, and a manifest
- * `{}` behind a BOM was the second version of this same hole.
- */
-function moduleScope(absolute, root) {
-  const extension = path.extname(absolute);
-  if (extension === '.mjs') return 'module';
-  if (extension === '.cjs') return 'commonjs';
-  const stopAt = path.resolve(root);
-  let directory = path.dirname(absolute);
-  for (;;) {
-    const manifestPath = path.join(directory, 'package.json');
-    if (fs.existsSync(manifestPath)) {
-      let manifest;
-      try {
-        // A nested manifest is fixture or dependency data, not this package's
-        // manifest, so the duplicate-key reader is not needed here.
-        manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
-      } catch {
-        return 'ambiguous';
-      }
-      const type = manifest?.type;
-      if (type === 'module') return 'module';
-      if (type === 'commonjs') return 'commonjs';
-      return 'ambiguous';
-    }
-    if (path.resolve(directory) === stopAt) break;
-    const parent = path.dirname(directory);
-    if (parent === directory) break;
-    directory = parent;
-  }
-  return 'ambiguous';
-}
 
 /** A diagnostic line is bounded: it ends up in a terminal and in a CI log. */
 const DETAIL_BOUND = 400;
@@ -147,9 +99,12 @@ function syntaxProblem(absolute) {
   if (result.status === 0) return null;
   const text = ((result.stderr || '') + '\n' + (result.stdout || '')).slice(0, 8192);
   const lines = text.split('\n');
-  // Node prints the location and the caret before the message; the message is the
-  // useful part ("SyntaxError: Unexpected token", "Error: Invalid package config").
-  const named = lines.find((line) => /^[A-Za-z]{0,40}Error\b/.test(line));
+  // Node prints the source line and its caret before the diagnostic title, so a
+  // source line that happens to read `Error: )` must not win. The title is the
+  // first `<Name>Error:` line after the caret block.
+  const caret = lines.findIndex((line) => /\^+\s*$/.test(line));
+  const afterSource = caret === -1 ? lines : lines.slice(caret + 1);
+  const named = afterSource.find((line) => /^[A-Za-z]{0,40}Error\b/.test(line));
   const fallback = lines.map((line) => line.trim()).filter(Boolean).slice(0, 3).join(' ');
   return bounded(named || fallback) || 'node --check exited with ' + (result.status ?? result.signal);
 }
@@ -220,33 +175,25 @@ export function checkShippedModules({ root = REPO_ROOT, entries = expectedEntrie
     syntaxChecked.push({ relative, absolute });
   }
 
-  // One parser pass over everything that already parses, so a request is read
-  // from the same bytes Node will read. An explicitly CommonJS file is the one
-  // scope that has no ES module requests at all.
-  const esm = syntaxChecked
-    .map((entry) => ({ ...entry, scope: moduleScope(entry.absolute, root) }))
-    .filter((entry) => entry.scope !== 'commonjs');
-  if (esm.length > 0) {
-    const results = moduleRequests(esm.map((entry) => entry.absolute));
+  // One parser pass over everything that already parses. This is not a second
+  // format decision: `--check` above is what decides, under Node's own rules
+  // (extension, `type`, and syntax detection for an ambiguous `.js`). A file that
+  // Node loads as CommonJS has no static ES module requests - `import`/`export`
+  // are not CommonJS syntax, and `--check` would already have reported them - so
+  // a failed ES module parse here simply means "no requests", never a problem.
+  // Reading the nearest manifest to guess the format was tried and abandoned: a
+  // byte order mark, an unrecognised `type`, an escaped key (`"t\u0079pe"`, which
+  // Node ignores and this gate's JSON reader did not) each hid a real request.
+  if (syntaxChecked.length > 0) {
+    const results = moduleRequests(syntaxChecked.map((entry) => entry.absolute));
     const byFile = new Map(results.map((record) => [record.file, record]));
-    for (const entry of esm) {
+    for (const entry of syntaxChecked) {
       const record = byFile.get(entry.absolute);
       if (!record) {
         problems.push({ file: entry.relative, kind: 'parse', detail: 'the parser answered no request list for this file' });
         continue;
       }
-      if (record.error) {
-        // An ambiguous `.js` may legitimately be CommonJS; Node falls back to it
-        // when module syntax does not parse, so only an explicit module scope
-        // makes a parse failure this gate's problem.
-        if (entry.scope === 'ambiguous') continue;
-        problems.push({
-          file: entry.relative,
-          kind: 'parse',
-          detail: bounded(record.error.name + ': ' + record.error.message),
-        });
-        continue;
-      }
+      if (record.error) continue;
       // A record that names the file but carries no request list would otherwise
       // read as "this module imports nothing", which is exactly the silent pass
       // this gate exists to prevent.
