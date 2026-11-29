@@ -1,26 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
+import { onTeardown, tempDir } from './fixtures/temp-dir.mjs';
 import { configFor, emit, openFixture } from './retention-boundary-worker.mjs';
 import { readEvidenceSnapshot, externalizeEventBridgeEvidence } from '../lib/orchestrator.js';
 import { EvolutionMemory } from '../lib/dockyard-domain/memory.js';
 import { JsonStateStore } from './dockyard-domain/support.js';
 
 function scratch(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'retention-boundaries-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  return root;
+  return tempDir(t, 'retention-boundaries-');
 }
 function child(t, root, mode, prefix = '') {
   const proc = fork(new URL('./retention-boundary-worker.mjs', import.meta.url), ['--worker', root, mode, prefix],
     { execArgv: ['--max-old-space-size=4096'], stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
   let stderr = '';
   proc.stderr.on('data', chunk => { stderr += chunk; });
-  t.after(() => { if (proc.exitCode === null) proc.kill('SIGKILL'); });
+  // The worker writes inside `root` and `crash*` workers are deliberately kept
+  // alive, so reaping must be provably ordered before the root removal.
+  onTeardown(t, async () => {
+    assert.equal(fs.existsSync(root), true, 'the worker must be reaped while its temp root still exists');
+    if (proc.exitCode !== null || proc.signalCode !== null) return;
+    const exited = once(proc, 'exit');
+    proc.kill('SIGKILL');
+    await exited;
+  });
   const message = () => new Promise((resolve, reject) => {
     const timer = setTimeout(() => { cleanup(); reject(new Error(`child timeout: ${mode}: ${stderr}`)); }, 20000);
     const onMessage = value => { cleanup(); value.error ? reject(new Error(value.error)) : resolve(value); };

@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 
+import { onTeardown, tempDir } from './fixtures/temp-dir.mjs';
 import { apply as applyClient } from '../lib/desktop-task-client.js';
 import { createDesktopTaskHost } from '../lib/desktop-task-host.js';
 import { mintTaskId, taskChannelPaths } from '../lib/desktop-task-protocol.js';
@@ -15,9 +15,10 @@ const GATES = Object.freeze({
 });
 
 function temporary(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-task-integration-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  return home;
+  // Root removal is its own phase in the helper: it runs after every disposer,
+  // so the host's 10 ms scan can no longer recreate desktop-tasks/claims after
+  // the root is gone (see test/desktop-task-host.test.mjs, #129).
+  return tempDir(t, 'desktop-task-integration-');
 }
 
 async function waitFor(predicate, timeoutMs = 10_000) {
@@ -96,7 +97,12 @@ test('the ACP client and the Desktop host complete one task through the shared c
     },
   };
   const host = createDesktopTaskHost(hostContext, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
-  t.after(async () => { await host.dispose(); });
+  onTeardown(t, async () => {
+    // Deterministic regression: with the former plain `t.after` order the root
+    // was already deleted here, and the live scan rebuilt it afterwards.
+    assert.equal(fs.existsSync(home), true, 'the host must be disposed while its temp root still exists');
+    await host.dispose();
+  });
   await host.start();
   await waitFor(async () => {
     try { await fsp.access(path.join(taskChannelPaths(home).ready)); return true; } catch { return false; }
