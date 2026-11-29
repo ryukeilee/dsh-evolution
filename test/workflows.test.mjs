@@ -234,6 +234,20 @@ test('the shipped-file parse gate fails on a declared module that does not parse
     const legacy = check(['cjs/legacy.js']);
     assert.deepEqual(legacy.problems, []);
     assert.equal(legacy.requestsChecked, 0);
+
+    // A `.js` whose scope declares no `type` is not CommonJS: Node detects module
+    // syntax and loads it as ESM, so its requests are real and must be checked.
+    const typeless = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-syntax-gate-typeless-'));
+    try {
+      fs.writeFileSync(path.join(typeless, 'package.json'), '{}\n');
+      fs.writeFileSync(path.join(typeless, 'a.js'), "import x from './missing.js';\nexport default x;\n");
+      const detected = checkShippedModules({ root: typeless, entries: ['a.js'] });
+      assert.equal(detected.requestsChecked, 1, 'the detected request must be read');
+      assert.equal(detected.problems.length, 1);
+      assert.equal(detected.problems[0].kind, 'import');
+    } finally {
+      fs.rmSync(typeless, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }

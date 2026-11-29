@@ -25,7 +25,11 @@
  *  - `import('literal')` and paths assembled at runtime are not static module
  *    requests, so they are not checked;
  *  - bare specifiers (`zod`, `js-yaml`, host packages) are not resolved, because
- *    whether one resolves depends on the installed tree, not on this repository.
+ *    whether one resolves depends on the installed tree, not on this repository;
+ *  - a file Node parses as CommonJS (`type: commonjs`, or a `.cjs` extension) has
+ *    no ES module requests at all. A `.js` in a package that declares no `type`
+ *    is ambiguous: Node detects module syntax first, so its requests are checked,
+ *    and a file that does not parse as ESM is left to CommonJS as Node does.
  *
  * The allow-list is read through `expectedEntries()`, the same function
  * `pack:check`, `release:pack` and the pin checks use, so "what ships" has one
@@ -47,12 +51,15 @@ const SCRIPT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
 
 /**
  * How Node parses one declared file, using the same rule Node uses: an explicit
- * `.mjs`/`.cjs` extension, otherwise the `type` of the nearest `package.json`
- * (default CommonJS). A CommonJS `.js` file is a valid module that has no static
- * ES module requests, so parsing it as ESM would reject legitimate code
- * (`type: commonjs` with a top-level `return`, for instance).
+ * `.mjs`/`.cjs` extension, otherwise the `type` of the nearest `package.json`.
+ * A `.js` whose scope declares no `type` is *ambiguous*: Node tries module syntax
+ * first (`--experimental-detect-module` is the default from Node 22) and only
+ * falls back to CommonJS when the file does not parse as an ES module. Treating
+ * an ambiguous file as CommonJS would report no requests for a file Node really
+ * loads as ESM - `import x from './missing.js'` in a typeless package fails at
+ * load with ERR_MODULE_NOT_FOUND while a CommonJS-only reading sees nothing.
  */
-function moduleKind(absolute, root) {
+function moduleScope(absolute, root) {
   const extension = path.extname(absolute);
   if (extension === '.mjs') return 'module';
   if (extension === '.cjs') return 'commonjs';
@@ -65,7 +72,9 @@ function moduleKind(absolute, root) {
         // A nested manifest is fixture or dependency data, not this package's
         // manifest, so the duplicate-key reader is not needed here; a manifest
         // Node itself refuses is reported by `node --check` above.
-        return JSON.parse(fs.readFileSync(manifestPath, 'utf8'))?.type === 'module' ? 'module' : 'commonjs';
+        const type = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))?.type;
+        if (type === 'module') return 'module';
+        return type === undefined ? 'ambiguous' : 'commonjs';
       } catch {
         return 'commonjs';
       }
@@ -75,7 +84,7 @@ function moduleKind(absolute, root) {
     if (parent === directory) break;
     directory = parent;
   }
-  return 'commonjs';
+  return 'ambiguous';
 }
 
 /** A diagnostic line is bounded: it ends up in a terminal and in a CI log. */
@@ -193,8 +202,11 @@ export function checkShippedModules({ root = REPO_ROOT, entries = expectedEntrie
   }
 
   // One parser pass over everything that already parses, so a request is read
-  // from the same bytes Node will read.
-  const esm = syntaxChecked.filter((entry) => moduleKind(entry.absolute, root) === 'module');
+  // from the same bytes Node will read. An explicitly CommonJS file is the one
+  // scope that has no ES module requests at all.
+  const esm = syntaxChecked
+    .map((entry) => ({ ...entry, scope: moduleScope(entry.absolute, root) }))
+    .filter((entry) => entry.scope !== 'commonjs');
   if (esm.length > 0) {
     const results = moduleRequests(esm.map((entry) => entry.absolute));
     const byFile = new Map(results.map((record) => [record.file, record]));
@@ -205,6 +217,10 @@ export function checkShippedModules({ root = REPO_ROOT, entries = expectedEntrie
         continue;
       }
       if (record.error) {
+        // An ambiguous `.js` may legitimately be CommonJS; Node falls back to it
+        // when module syntax does not parse, so only an explicit module scope
+        // makes a parse failure this gate's problem.
+        if (entry.scope === 'ambiguous') continue;
         problems.push({
           file: entry.relative,
           kind: 'parse',
