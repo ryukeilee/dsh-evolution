@@ -13,6 +13,9 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 
+import { checkShippedModules } from '../scripts/release/verify-syntax.mjs';
+import { expectedEntries } from '../scripts/release/release-lib.mjs';
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workflowsDir = path.join(repoRoot, '.github', 'workflows');
 
@@ -94,6 +97,13 @@ test('CI runs the unit tests, the package checks and both supported hosts', () =
   // local build is therefore compared against the tree (`--tree`), while the
   // committed artifact is still verified against the pin by `release:verify`.
   assert.match(packageRuns, /npm run pack:check\n/);
+  // Every declared module is parsed (and its relative imports resolved) before
+  // the package checks run, so a module nothing imports cannot ship unparsed.
+  const packageRunSteps = jobs.package.steps.filter((step) => step.run);
+  const gateIndex = packageRunSteps.findIndex((step) => step.run === 'node scripts/release/verify-syntax.mjs');
+  const packIndex = packageRunSteps.findIndex((step) => step.run === 'npm run pack:check');
+  assert.ok(gateIndex >= 0, 'the package job must run the shipped-file parse gate');
+  assert.ok(gateIndex < packIndex, 'the parse gate must run before the package checks');
   assert.match(packageRuns, /npm run release:verify/);
   assert.match(packageRuns, /npm run release:pack/);
   assert.match(packageRuns, /verify-artifact\.mjs .*--content-only --tree/);
@@ -129,6 +139,57 @@ test('CI runs the unit tests, the package checks and both supported hosts', () =
   assert.match(acceptanceRuns, /treeContentDigest\(\)/);
   assert.equal(jobs['host-acceptance'].steps.some((step) => /pin\.contentSha256/.test(String(step.run))), false,
     'the acceptance job must not compare this tree\'s evidence with the pinned content');
+});
+
+test('the shipped-file parse gate parses every module the allow-list declares', () => {
+  // The gate is the only thing that ever loads the shipped modules with no
+  // importer, so its own coverage is asserted here: it must read the same
+  // allow-list as the release tooling and it must actually resolve relative
+  // specifiers rather than parse alone.
+  const output = execFileSync(process.execPath, ['scripts/release/verify-syntax.mjs'], { cwd: repoRoot, encoding: 'utf8' });
+  const match = /^shipped-file parse gate: ok - (\d+) declared entries, (\d+) modules parsed, (\d+) relative imports resolved$/m.exec(output);
+  assert.ok(match, `the gate printed an unexpected summary: ${output}`);
+  const declared = expectedEntries();
+  assert.equal(Number(match[1]), declared.length, 'the gate must take the allow-list from expectedEntries()');
+  const modules = declared.filter((entry) => /\.(js|mjs|cjs)$/.test(entry));
+  assert.equal(Number(match[2]), modules.length, 'the gate must parse every declared JavaScript module');
+  assert.ok(modules.length > 0, 'the gate must have modules to parse');
+  assert.ok(Number(match[3]) > 0, 'the gate must resolve relative imports, not only parse');
+});
+
+test('the shipped-file parse gate fails on a declared module that does not parse or resolve', () => {
+  // Positive control: the checks above prove the gate runs, these prove it can
+  // fail. Fixtures live in a scratch root, never in this repository.
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-syntax-gate-'));
+  try {
+    fs.mkdirSync(path.join(scratch, 'a'), { recursive: true });
+    fs.writeFileSync(path.join(scratch, 'a', 'clean.js'), "import { x } from './target.js';\nexport default x;\n");
+    fs.writeFileSync(path.join(scratch, 'a', 'target.js'), 'export const x = 1;\n');
+    assert.deepEqual(checkShippedModules({ root: scratch, entries: ['a/clean.js', 'a/target.js'] }).problems, []);
+
+    // A syntax error, in a module nothing imports - exactly the case this gate
+    // exists for.
+    fs.writeFileSync(path.join(scratch, 'a', 'clean.js'), 'export default = ;\n');
+    const syntax = checkShippedModules({ root: scratch, entries: ['a/clean.js'] });
+    assert.equal(syntax.problems.length, 1);
+    assert.equal(syntax.problems[0].kind, 'syntax');
+
+    // A relative specifier that resolves nowhere.
+    fs.writeFileSync(path.join(scratch, 'a', 'clean.js'), "import { x } from './nope.js';\nexport default x;\n");
+    const missing = checkShippedModules({ root: scratch, entries: ['a/clean.js'] });
+    assert.equal(missing.problems.length, 1);
+    assert.equal(missing.problems[0].kind, 'import');
+
+    // A specifier that only appears inside a string or a comment is not one.
+    fs.writeFileSync(path.join(scratch, 'a', 'clean.js'), "// import y from './nope.js'\nexport const s = \"import z from './nope2.js'\";\n");
+    assert.deepEqual(checkShippedModules({ root: scratch, entries: ['a/clean.js'] }).problems, []);
+
+    // An empty JavaScript allow-list is a gate that scans nothing.
+    const empty = checkShippedModules({ root: scratch, entries: [] });
+    assert.equal(empty.problems[0]?.kind, 'empty');
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 test('CI clean install and upload select only the pinned candidate when historical tarballs coexist', () => {
