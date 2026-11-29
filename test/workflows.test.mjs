@@ -13,6 +13,9 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 
+import { checkShippedModules } from '../scripts/release/verify-syntax.mjs';
+import { expectedEntries } from '../scripts/release/release-lib.mjs';
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workflowsDir = path.join(repoRoot, '.github', 'workflows');
 
@@ -94,6 +97,17 @@ test('CI runs the unit tests, the package checks and both supported hosts', () =
   // local build is therefore compared against the tree (`--tree`), while the
   // committed artifact is still verified against the pin by `release:verify`.
   assert.match(packageRuns, /npm run pack:check\n/);
+  // Every declared module is parsed (and its relative imports resolved) before
+  // the package checks run, so a module nothing imports cannot ship unparsed.
+  const packageRunSteps = jobs.package.steps.filter((step) => step.run);
+  const gateStep = packageRunSteps.find((step) => step.run === 'node scripts/release/verify-syntax.mjs');
+  const packIndex = packageRunSteps.findIndex((step) => step.run === 'npm run pack:check');
+  assert.ok(gateStep, 'the package job must run the shipped-file parse gate');
+  assert.ok(packageRunSteps.indexOf(gateStep) < packIndex, 'the parse gate must run before the package checks');
+  // A conditional or tolerated gate is decoration: it must run on every tree and
+  // its failure must stop the packaging job.
+  assert.equal(gateStep.if, undefined, 'the parse gate must not be conditional');
+  assert.equal(gateStep['continue-on-error'], undefined, 'a failed parse gate must block packaging');
   assert.match(packageRuns, /npm run release:verify/);
   assert.match(packageRuns, /npm run release:pack/);
   assert.match(packageRuns, /verify-artifact\.mjs .*--content-only --tree/);
@@ -129,6 +143,145 @@ test('CI runs the unit tests, the package checks and both supported hosts', () =
   assert.match(acceptanceRuns, /treeContentDigest\(\)/);
   assert.equal(jobs['host-acceptance'].steps.some((step) => /pin\.contentSha256/.test(String(step.run))), false,
     'the acceptance job must not compare this tree\'s evidence with the pinned content');
+});
+
+test('the shipped-file parse gate parses every module the allow-list declares', () => {
+  // The gate is the only thing that ever loads the shipped modules with no
+  // importer, so its own coverage is asserted here: it must read the same
+  // allow-list as the release tooling, parse every JavaScript module in it and
+  // actually resolve requests rather than parse alone.
+  const output = execFileSync(process.execPath, ['scripts/release/verify-syntax.mjs'], { cwd: repoRoot, encoding: 'utf8' });
+  const match = /^shipped-file parse gate: ok - (\d+) declared entries, (\d+) modules parsed, (\d+) static relative requests resolved$/m.exec(output);
+  assert.ok(match, `the gate printed an unexpected summary: ${output}`);
+  const declared = expectedEntries();
+  assert.equal(Number(match[1]), declared.length, 'the gate must take the allow-list from expectedEntries()');
+  const modules = declared.filter((entry) => /\.(js|mjs|cjs)$/.test(entry));
+  assert.equal(Number(match[2]), modules.length, 'the gate must parse every declared JavaScript module');
+  assert.ok(modules.length > 0, 'the gate must have modules to parse');
+  assert.ok(Number(match[3]) > 0, 'the gate must resolve requests, not only parse');
+});
+
+test('the shipped-file parse gate fails on a declared module that does not parse, does not resolve or imports an unshipped file', () => {
+  // Positive control: the checks above prove the gate runs, these prove it can
+  // fail. Fixtures live in a scratch root, never in this repository.
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-syntax-gate-'));
+  const write = (name, text) => fs.writeFileSync(path.join(scratch, 'a', name), text);
+  const check = (entries) => checkShippedModules({ root: scratch, entries });
+  try {
+    fs.mkdirSync(path.join(scratch, 'a'), { recursive: true });
+    // The fixtures are ES modules, which in this repository is the rule for every
+    // shipped `.js` file: the root manifest declares `"type": "module"`.
+    fs.writeFileSync(path.join(scratch, 'package.json'), '{"type":"module"}\n');
+    write('target.js', 'export const x = 1;\n');
+
+    // A cross-line import is a module request; a syntax error is not.
+    write('clean.js', "import { x } from\n  './target.js';\nexport default x;\n");
+    assert.deepEqual(check(['a/clean.js', 'a/target.js']).problems, []);
+    assert.equal(check(['a/clean.js', 'a/target.js']).requestsChecked, 1);
+
+    // A syntax error, in a module nothing imports - exactly the case this gate
+    // exists for.
+    write('clean.js', 'export default = ;\n');
+    const syntax = check(['a/clean.js']);
+    assert.equal(syntax.problems.length, 1);
+    assert.equal(syntax.problems[0].kind, 'syntax');
+
+    // A relative request that resolves nowhere.
+    write('clean.js', "import { x } from './nope.js';\nexport default x;\n");
+    const missing = check(['a/clean.js']);
+    assert.equal(missing.problems.length, 1);
+    assert.equal(missing.problems[0].kind, 'import');
+
+    // A file that exists but is not shipped is a packaging bug, not a pass.
+    write('unshipped.js', 'export const only = 1;\n');
+    write('clean.js', "import { only } from './unshipped.js';\nexport default only;\n");
+    const unshipped = check(['a/clean.js']);
+    assert.equal(unshipped.problems.length, 1);
+    assert.equal(unshipped.problems[0].kind, 'unshipped');
+
+    // Node decodes the escape, so the gate must resolve the decoded request.
+    write('clean.js', 'import x from "\\u002e/nope.js";\nexport default x;\n');
+    const escaped = check(['a/clean.js']);
+    assert.equal(escaped.problems.length, 1);
+    assert.equal(escaped.problems[0].kind, 'import');
+
+    // Text that only looks like an import is not one - and, the other way round,
+    // a request after a regular expression is still a request. Both cases broke
+    // the source scanner this gate used to have.
+    write('clean.js', [
+      "if (true) /'/.test('');",
+      "const quoted = \"import z from './nope2.js'\";",
+      "// import y from './nope3.js'",
+      "if (false) /[from './invented.js']/.test('');",
+      "import real from './target.js';",
+      'export default [quoted, real];',
+      '',
+    ].join('\n'));
+    const claims = check(['a/clean.js', 'a/target.js']);
+    assert.deepEqual(claims.problems, []);
+    assert.equal(claims.requestsChecked, 1, 'only the real request may be counted');
+
+    // An empty JavaScript allow-list is a gate that scans nothing.
+    const empty = check([]);
+    assert.equal(empty.problems[0]?.kind, 'empty');
+
+    // A CommonJS-scoped `.js` is a declared module with no ES module requests,
+    // so the gate must decide its scope the way Node does instead of parsing it
+    // as ESM (which would reject a top-level `return`).
+    fs.mkdirSync(path.join(scratch, 'cjs'), { recursive: true });
+    fs.writeFileSync(path.join(scratch, 'cjs', 'package.json'), '{"type":"commonjs"}\n');
+    fs.writeFileSync(path.join(scratch, 'cjs', 'legacy.js'), 'if (true) { return; }\nmodule.exports = { ok: 1 };\n');
+    const legacy = check(['cjs/legacy.js']);
+    assert.deepEqual(legacy.problems, []);
+    assert.equal(legacy.requestsChecked, 0);
+
+    // A `.js` whose scope declares no `type` is not CommonJS: Node detects module
+    // syntax and loads it as ESM, so its requests are real and must be checked.
+    // The variants below are the ways a manifest can say "not CommonJS" without
+    // saying "module": no field, a byte order mark, an unrecognised value, and a
+    // key spelled with escapes - which Node's own reader does not recognise as
+    // `type` at all, even though a JSON parser decodes it.
+    const typeless = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-syntax-gate-typeless-'));
+    try {
+      const scoped = (name, manifest) => {
+        const directory = path.join(typeless, name);
+        fs.mkdirSync(directory, { recursive: true });
+        fs.writeFileSync(path.join(directory, 'package.json'), manifest);
+        fs.writeFileSync(path.join(directory, 'a.js'), "import x from './missing.js';\nexport default x;\n");
+        return `${name}/a.js`;
+      };
+      const entries = [
+        scoped('typeless', '{}\n'),
+        scoped('bom', '\uFEFF{}\n'),
+        scoped('unknown-type', '{"type":"other"}\n'),
+        scoped('escaped-key', '{"t\\u0079pe":"commonjs"}\n'),
+      ];
+      const detected = checkShippedModules({ root: typeless, entries });
+      assert.equal(detected.requestsChecked, entries.length, 'every request Node resolves must be read');
+      assert.deepEqual(detected.problems.map((problem) => problem.kind), ['import', 'import', 'import', 'import']);
+    } finally {
+      fs.rmSync(typeless, { recursive: true, force: true });
+    }
+
+    // A manifest Node refuses (invalid JSON, a non-string `type`) is reported by
+    // `node --check` itself: Node cannot determine the file's format, so the file
+    // fails before any request could be read.
+    fs.mkdirSync(path.join(scratch, 'broken'), { recursive: true });
+    fs.writeFileSync(path.join(scratch, 'broken', 'package.json'), '{not json\n');
+    fs.writeFileSync(path.join(scratch, 'broken', 'a.js'), "import x from './target.js';\nexport default x;\n");
+    const broken = check(['broken/a.js']);
+    assert.equal(broken.problems.length, 1);
+    assert.match(broken.problems[0].detail, /Invalid package config/);
+
+    // The reported reason is Node's diagnostic title, not the source line that
+    // precedes it - `Error: )` is the source here, `SyntaxError` is the message.
+    write('odd.js', 'Error: )\n');
+    const odd = check(['a/odd.js']);
+    assert.equal(odd.problems.length, 1);
+    assert.match(odd.problems[0].detail, /^SyntaxError:/);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 test('CI clean install and upload select only the pinned candidate when historical tarballs coexist', () => {

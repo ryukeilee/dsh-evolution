@@ -65,6 +65,15 @@ jobs:
         with:
           node-version: '22.19.0'
           cache: npm
+      - name: Shipped modules parse and resolve their relative imports
+        # The allow-list ships modules that no test, doctor run or content digest
+        # ever loads (six governance modules had no importer at all), so a syntax
+        # error or a renamed relative import in one of them would reach the
+        # tarball with every other check still green. `node --check` plus static
+        # resolution of each relative specifier over exactly the declared entries
+        # closes that; it runs before the package checks because it is the
+        # cheapest way to fail.
+        run: node scripts/release/verify-syntax.mjs
       - name: Package checks (byte stability, allow-list, canonical modes, pin)
         run: npm run pack:check
       - name: Verify the committed release artifact against the pin
