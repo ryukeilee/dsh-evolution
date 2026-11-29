@@ -1383,6 +1383,7 @@ test('dispose() must wait for an interval cleanup retry that is still in flight'
   }
   assert.equal(canaryCalls >= 2, true, 'the interval cleanup retry must reach the gated canary observation');
 
+  const revertsBeforeDispose = kernel.state.reverts;
   const disposing = host.dispose();
   let settled = false;
   disposing.then(() => { settled = true; });
@@ -1409,6 +1410,11 @@ test('dispose() must wait for an interval cleanup retry that is still in flight'
   const durable = JSON.parse(fs.readFileSync(statePath, 'utf8'));
   assert.equal(durable.cleanupPending, false, 'the settled retry must clear the durable cleanup marker');
   assert.deepEqual(durable.revert, { ok: true, status: 'last-known-good' }, 'the settled retry must persist the recovery it proved');
+  // Settling first is what lets the single shutdown cleanup be skipped. Running
+  // that cleanup before the wait instead spends a second revert on the same
+  // experiment and can overwrite the proof the retry just recorded.
+  assert.equal(kernel.state.reverts, revertsBeforeDispose,
+    'a settled retry must let the single shutdown cleanup be skipped');
 });
 
 test('a cleanup retry that outlives the shutdown bound cannot write after the host closed', async (t) => {
