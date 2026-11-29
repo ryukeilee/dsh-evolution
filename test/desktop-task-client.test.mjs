@@ -390,7 +390,7 @@ test('delegate reports E_DESKTOP_TASK_SLOW with the task id and last state', asy
   assert.equal(Object.hasOwn(request.requester, 'sessionId'), false, 'an absent execution context omits the session id');
 });
 
-test('delegate honours an aborted signal before it launches and while it waits for a launch', async (t) => {
+test('delegate honours an aborted signal everywhere before it writes the request', async (t) => {
   // Cancelled before the first write: no request, no task, no launch.
   const earlyHome = await tempHome(t);
   let earlySpawns = 0;
@@ -441,6 +441,30 @@ test('delegate honours an aborted signal before it launches and while it waits f
   assert.ok(elapsed < 1000, `the launch wait ends on abort (${elapsed}ms), not at launchTimeoutMs`);
   assert.equal(launchSpawns, 1, 'the launch itself is not taken back');
   assert.deepEqual(await listJsonFiles(taskChannelPaths(launchHome).inbox), []);
+
+  // Cancelled after the entry check and the host probe, just before the write:
+  // the abort lands inside the pre-write stretch (the readiness read, the
+  // request validation, the inbox read), which must not submit a task either.
+  const prewriteHome = await tempHome(t);
+  await writeReady(prewriteHome);
+  const prewrite = new AbortController();
+  const { tool: prewriteTool } = mount(prewriteHome, {
+    spawn: () => { throw new Error('a live host must not be launched'); },
+  });
+  // A nextTick callback runs after `execute()` has entered `delegate` (so the
+  // entry check already passed) and before the readiness read resolves, which
+  // makes this window deterministic instead of a timer race.
+  process.nextTick(() => prewrite.abort());
+
+  const prewriteResult = await prewriteTool.execute(
+    { action: 'delegate', plan: PLAN, taskId: 'desktop-task-cancelled-6' },
+    { signal: prewrite.signal },
+  );
+
+  assert.equal(prewriteResult.ok, false);
+  assert.equal(prewriteResult.code, 'E_DESKTOP_TASK_CANCELLED');
+  assert.deepEqual(await listJsonFiles(taskChannelPaths(prewriteHome).inbox), [],
+    'an abort that lands before the write must not submit the task');
 });
 
 test('delegate stops its bounded wait on abort and keeps the request on disk', async (t) => {
@@ -506,6 +530,53 @@ test('status answers a cancelled wait with the phase it observed, never a termin
   assert.equal(result.phase, 'running', 'the observed snapshot is returned unchanged');
   assert.equal(result.terminal, false, 'a cancelled wait never fabricates a terminal phase');
   assert.ok(elapsed < 1000, `cancellation returns at once (${elapsed}ms), not after waitMs`);
+
+  // Cancelled before any state was observed: the answer is the cancellation,
+  // not a `not found` the wait never established (which would send the caller
+  // off to delegate a duplicate task).
+  const emptyHome = await tempHome(t);
+  const emptyController = new AbortController();
+  const { tool: emptyTool } = mount(emptyHome, {
+    statePollMs: 20,
+    sleep: (ms) => {
+      setTimeout(() => emptyController.abort(), 5);
+      return delay(ms);
+    },
+  });
+
+  const unobserved = await emptyTool.execute(
+    { action: 'status', taskId: 'desktop-task-cancelled-7', waitMs: 60_000 },
+    { signal: emptyController.signal },
+  );
+
+  assert.equal(unobserved.ok, false);
+  assert.equal(unobserved.action, 'status');
+  assert.equal(unobserved.code, 'E_DESKTOP_TASK_CANCELLED');
+  assert.match(unobserved.message, /cancelled/);
+
+  // Cancelled after an unusable state file was read: that diagnosis is durable
+  // and stays reported instead of being replaced by the cancellation.
+  const corruptHome = await tempHome(t);
+  const corruptController = new AbortController();
+  const corruptTaskId = 'desktop-task-cancelled-8';
+  await writeJson(path.join(taskChannelPaths(corruptHome).state, `${corruptTaskId}.json`), { schemaVersion: 9 });
+  const { tool: corruptTool } = mount(corruptHome, {
+    statePollMs: 20,
+    sleep: (ms) => {
+      setTimeout(() => corruptController.abort(), 5);
+      return delay(ms);
+    },
+  });
+
+  const corrupt = await corruptTool.execute(
+    { action: 'status', taskId: corruptTaskId, waitMs: 60_000 },
+    { signal: corruptController.signal },
+  );
+
+  assert.equal(corrupt.ok, false);
+  assert.equal(corrupt.action, 'status');
+  assert.equal(corrupt.code, 'E_DESKTOP_TASK_STATE_INVALID');
+  assert.match(corrupt.message, /unusable state file/);
 });
 
 test('delegate launches the official app and reports an actionable error when it never becomes ready', async (t) => {
