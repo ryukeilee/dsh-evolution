@@ -385,6 +385,124 @@ test('delegate reports E_DESKTOP_TASK_SLOW with the task id and last state', asy
   assert.equal(Object.hasOwn(request.requester, 'sessionId'), false, 'an absent execution context omits the session id');
 });
 
+test('delegate honours an aborted signal before it launches and while it waits for a launch', async (t) => {
+  // Cancelled before the first write: no request, no task, no launch.
+  const earlyHome = await tempHome(t);
+  let earlySpawns = 0;
+  const { tool: earlyTool } = mount(earlyHome, {
+    spawn: () => { earlySpawns += 1; return { unref() {}, on() {} }; },
+  });
+  const aborted = new AbortController();
+  aborted.abort();
+
+  const early = await earlyTool.execute(
+    { action: 'delegate', plan: PLAN, taskId: 'desktop-task-cancelled-1' },
+    { agent: { id: 'acp-session-42' }, signal: aborted.signal },
+  );
+
+  assert.equal(early.ok, false);
+  assert.equal(early.action, 'delegate');
+  assert.equal(early.code, 'E_DESKTOP_TASK_CANCELLED');
+  assert.match(early.message, /cancelled/);
+  assert.ok(early.message.length <= 500);
+  assert.equal(earlySpawns, 0, 'a call the caller already cancelled must not launch the application');
+  assert.deepEqual(await listJsonFiles(taskChannelPaths(earlyHome).inbox), [], 'a cancelled call writes no request');
+
+  // Cancelled inside the launch wait: the application is already starting and
+  // this side never kills it, but the caller stops waiting and no request is
+  // written for a task nobody is going to watch.
+  const launchHome = await tempHome(t);
+  let launchSpawns = 0;
+  const launching = new AbortController();
+  const { tool: launchTool } = mount(launchHome, {
+    spawn: () => { launchSpawns += 1; return { unref() {}, on() {} }; },
+    launchPollMs: 20,
+    launchTimeoutMs: 60_000,
+    sleep: () => {
+      setTimeout(() => launching.abort(), 5);
+      return delay(20);
+    },
+  });
+
+  const started = Date.now();
+  const launch = await launchTool.execute(
+    { action: 'delegate', plan: PLAN, taskId: 'desktop-task-cancelled-2' },
+    { signal: launching.signal },
+  );
+  const elapsed = Date.now() - started;
+
+  assert.equal(launch.ok, false);
+  assert.equal(launch.code, 'E_DESKTOP_TASK_CANCELLED');
+  assert.ok(elapsed < 1000, `the launch wait ends on abort (${elapsed}ms), not at launchTimeoutMs`);
+  assert.equal(launchSpawns, 1, 'the launch itself is not taken back');
+  assert.deepEqual(await listJsonFiles(taskChannelPaths(launchHome).inbox), []);
+});
+
+test('delegate stops its bounded wait on abort and keeps the request on disk', async (t) => {
+  const home = await tempHome(t);
+  await writeReady(home);
+  const taskId = 'desktop-task-cancelled-3';
+  const controller = new AbortController();
+  const waits = [];
+  const { tool } = mount(home, {
+    statePollMs: 20,
+    delegateTimeoutMs: 60_000,
+    sleep: (ms) => {
+      waits.push(ms);
+      setTimeout(() => controller.abort(), 5);
+      return delay(ms);
+    },
+  });
+
+  const started = Date.now();
+  const result = await tool.execute(
+    { action: 'delegate', plan: PLAN, taskId },
+    { signal: controller.signal },
+  );
+  const elapsed = Date.now() - started;
+
+  assert.equal(result.ok, false);
+  assert.equal(result.action, 'delegate');
+  assert.equal(result.code, 'E_DESKTOP_TASK_CANCELLED');
+  assert.equal(result.taskId, taskId);
+  // No state was observed, and the cancellation invents none.
+  assert.equal(result.phase, null);
+  assert.equal(result.state, null);
+  assert.match(result.message, /status/);
+  assert.ok(elapsed < 1000, `the injected sleep bounds the wait (${elapsed}ms), not delegateTimeoutMs`);
+  assert.equal(waits.length, 1, 'the wait stops on the first abort instead of polling to the deadline');
+
+  const requests = await listJsonFiles(taskChannelPaths(home).inbox);
+  assert.equal(requests.length, 1, 'cancelling must not delete the request the task still depends on');
+  const request = await readJson(requests[0]);
+  assert.equal(validateTaskRequest(request).ok, true);
+});
+
+test('status answers a cancelled wait with the phase it observed, never a terminal phase', async (t) => {
+  const home = await tempHome(t);
+  const taskId = 'desktop-task-cancelled-4';
+  await writeState(home, makeState(taskId, 'running'));
+  const controller = new AbortController();
+  const { tool } = mount(home, {
+    statePollMs: 20,
+    sleep: (ms) => {
+      setTimeout(() => controller.abort(), 5);
+      return delay(ms);
+    },
+  });
+
+  const started = Date.now();
+  const result = await tool.execute({ action: 'status', taskId, waitMs: 60_000 }, { signal: controller.signal });
+  const elapsed = Date.now() - started;
+
+  assert.equal(result.ok, true);
+  assert.equal(result.action, 'status');
+  assert.equal(result.taskId, taskId);
+  assert.equal(result.phase, 'running', 'the observed snapshot is returned unchanged');
+  assert.equal(result.terminal, false, 'a cancelled wait never fabricates a terminal phase');
+  assert.ok(elapsed < 1000, `cancellation returns at once (${elapsed}ms), not after waitMs`);
+});
+
 test('delegate launches the official app and reports an actionable error when it never becomes ready', async (t) => {
   const home = await tempHome(t);
   const calls = [];
