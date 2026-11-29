@@ -31,6 +31,12 @@
  *      closed during startup), waits for exit and records the final state. The
  *      read-side review (lib/self-evolution-review.js#readPublishedPluginReview)
  *      is then run against that final state.
+ *      An attempt is graded only when the claim was actually observed: an
+ *      attempt that never saw the session claim the profile says nothing about
+ *      the implementation, so it is retried within a bounded budget
+ *      (`--max-attempts`) instead of being counted as a violation. The grading
+ *      itself lives in scripts/acceptance/lib/consumer-shutdown-verdict.mjs,
+ *      which is pure and covered by a host-free unit test.
  *   5. switches the installed implementation between the two phases by
  *      replacing only the lib/*.js files that differ from git HEAD inside
  *      <home>/profiles/acp/node_modules/dsh-evolution: pre-fix writes the
@@ -43,8 +49,16 @@
  *     --out docs/evidence/promoted-consumer-shutdown-state-20261113.json \
  *     --phase pre-fix --attempts 8
  *
- * Exit codes: 0 the phase expectation is satisfied, 1 it is not, 2 setup failed
- * (the evidence still records the failure and the last known facts).
+ * Verdicts (recorded in evidence.result.verdict):
+ *   satisfied          the phase expectation held on the graded attempts
+ *                      (pre-fix: the defect reproduced at least once; fixed:
+ *                      every graded attempt preserved the active report)
+ *   defect             a graded attempt contradicted the phase expectation
+ *   ungraded-attempts  fewer than --attempts graded observations were obtained
+ *                      within the budget, so the run produces no verdict
+ *
+ * Exit codes: 0 satisfied, 1 defect, 2 ungraded-attempts or setup failed (the
+ * evidence still records the failure and the last known facts).
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -56,6 +70,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REPO_ROOT } from '../release/release-lib.mjs';
 import { managedPatch } from '../setup-experience.mjs';
 import { readPublishedPluginReview } from '../../lib/self-evolution-review.js';
+import {
+  exitCodeForVerdict,
+  gradeAttempt,
+  nextAttemptDecision,
+  summarizePhase,
+} from './lib/consumer-shutdown-verdict.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROBE = path.join(HERE, 'probes', 'consumer-abort-probe.mjs');
@@ -87,6 +107,7 @@ function parseArgs(argv) {
     else if (arg === '--out') options.out = path.resolve(value());
     else if (arg === '--phase') options.phase = value();
     else if (arg === '--attempts') options.attempts = Number(value());
+    else if (arg === '--max-attempts') options.maxAttempts = Number(value());
     else if (arg === '--work') options.work = path.resolve(value());
     else if (arg === '--cli') options.cli = path.resolve(value());
     else if (arg === '--timeout-ms') options.timeoutMs = Number(value());
@@ -103,7 +124,8 @@ const HELP = [
   '  --tarball <path>   packed bundle (required; npm run release:pack or npm pack)',
   '  --out <path>       evidence JSON (required)',
   '  --phase <name>     pre-fix (git HEAD implementation) | fixed (worktree)',
-  '  --attempts <n>     number of shutdown-during-startup attempts (default 8)',
+  '  --attempts <n>     graded shutdown-during-startup observations required (default 8)',
+  '  --max-attempts <n> hard cap on attempts, graded or not (default: 2 x --attempts)',
   '  --work <dir>       scratch directory (default: a fresh temp directory)',
   '  --cli <path>       official dsh CLI (default: the Desktop runtime CLI)',
   '  --timeout-ms <n>   per-boot timeout (default 90000)',
@@ -123,6 +145,13 @@ if (options.phase !== 'pre-fix' && options.phase !== 'fixed') {
 }
 if (!Number.isInteger(options.attempts) || options.attempts < 1) {
   throw new Error('--attempts must be a positive integer');
+}
+// An ungraded attempt is retried, so the budget is a hard cap on how many
+// times this runner may boot the real ACP entry. It can never be smaller than
+// the number of graded observations the phase asks for.
+if (options.maxAttempts === undefined) options.maxAttempts = options.attempts * 2;
+if (!Number.isInteger(options.maxAttempts) || options.maxAttempts < options.attempts) {
+  throw new Error('--max-attempts must be an integer no smaller than --attempts');
 }
 
 const cli = options.cli || (fs.existsSync(DEFAULT_CLI) ? DEFAULT_CLI : 'dsh');
@@ -712,11 +741,28 @@ async function run() {
 
   // ---------------------------------------------------------------------
   // attempts: restore the baseline bytes, spawn, kill on claim
+  //
+  // A try that never observed the claim is not graded, so it is neither counted
+  // for nor against the phase: it is retried until `--attempts` graded
+  // observations exist or the `--max-attempts` budget is spent.
   // ---------------------------------------------------------------------
   const attempts = [];
-  for (let index = 0; index < options.attempts; index += 1) {
+  const gradedCount = () => attempts.filter((attempt) => attempt.graded === true).length;
+  for (;;) {
+    const decision = nextAttemptDecision({
+      graded: gradedCount(),
+      required: options.attempts,
+      tries: attempts.length,
+      maxTries: options.maxAttempts,
+    });
+    if (decision === 'stop') break;
+    if (decision === 'exhausted') {
+      log('attempt budget spent: ' + gradedCount() + '/' + options.attempts + ' graded after ' + attempts.length + ' tries');
+      break;
+    }
+    const index = attempts.length;
     const label = 'attempt-' + String(index + 1).padStart(2, '0');
-    log('attempt ' + (index + 1) + '/' + options.attempts);
+    log('attempt ' + (index + 1) + '/' + options.maxAttempts + ' (graded ' + gradedCount() + '/' + options.attempts + ')');
     atomicWrite(statePath, baselineBytes);
     const restoredSha = sha256(readBytes(statePath));
     const startedAt = Date.now();
@@ -771,8 +817,15 @@ async function run() {
     const finalState = finalBytes ? JSON.parse(finalBytes.toString('utf8')) : null;
     attempt.finalState = summarizeState(finalState);
     const finalRow = finalState?.plugins?.find((row) => row?.id === recordId) ?? null;
-    attempt.destroyed = finalRow?.status !== 'active';
 
+    const facts = {
+      claimObserved: Boolean(claim),
+      finalState,
+      baselineState,
+      finalRow,
+      baselineRow,
+    };
+    let grade;
     try {
       // The failed startup report can carry a null host (that is part of the
       // defect real evidence shows). The review must still be asked against a
@@ -796,79 +849,79 @@ async function run() {
         needsRestart: review.consumers?.[PROFILE]?.needsRestart ?? null,
         consumerRows: review.consumers?.[PROFILE]?.rows ?? [],
       };
-      const reviewBad = (recordReview?.status === 'host-unavailable' || recordReview?.status === 'restart-required')
-        && restartActions.length > 0;
-
-      const changedKeys = finalState && baselineState
-        ? [...new Set([...Object.keys(finalState), ...Object.keys(baselineState)])]
-          .filter((key) => JSON.stringify(finalState[key]) !== JSON.stringify(baselineState[key]))
-          .sort()
-        : [];
-      const allowedChanges = new Set(['updatedAt', 'disposedAt', 'disposal']);
-      const unexpectedChanges = changedKeys.filter((key) => !allowedChanges.has(key));
-
-      const fixedChecks = {
-        claimObserved: Boolean(claim),
-        sessionIdRestored: finalState?.sessionId === baselineState.sessionId,
-        rowActive: finalRow?.status === 'active',
-        rowUnchanged: JSON.stringify(finalRow) === JSON.stringify(baselineRow),
-        observedIndexUnchanged: finalState?.observedIndexUpdatedAt === baselineState.observedIndexUpdatedAt,
-        disposalRecorded: typeof finalState?.disposedAt === 'string',
-        onlyDisposalFieldsChanged: unexpectedChanges.length === 0,
-        reviewActive: recordReview?.status === 'active' && recordReview?.action == null,
-        noRestartAction: restartActions.length === 0,
-      };
+      grade = gradeAttempt({ phase: options.phase, facts: { ...facts, recordReview, restartActions } });
       attempt.checks = {
-        preFixExpectation: attempt.destroyed && reviewBad,
-        fixedExpectation: Object.entries(fixedChecks).every(([, value]) => value === true),
-        fixedChecks,
-        reviewBad,
-        changedKeys,
+        preFixExpectation: grade.preFixExpectation,
+        fixedExpectation: grade.fixedExpectation,
+        fixedChecks: grade.fixedChecks,
+        reviewBad: grade.reviewBad,
+        changedKeys: grade.changedKeys,
       };
     } catch (error) {
+      // The review did not run, so this attempt grades nothing either way; it is
+      // retried like any other ungraded attempt, and the budget bounds that.
       attempt.error = attempt.error ?? ('review failed: ' + error.message);
-      attempt.checks = { preFixExpectation: false, fixedExpectation: false, reviewBad: false, changedKeys: [] };
+      grade = gradeAttempt({ phase: options.phase, facts: { ...facts, reviewError: String(error?.message || error) } });
+      attempt.checks = {
+        preFixExpectation: false,
+        fixedExpectation: false,
+        fixedChecks: null,
+        reviewBad: false,
+        changedKeys: grade.changedKeys,
+      };
     }
+    attempt.graded = grade.graded;
+    attempt.ungradedReason = grade.ungradedReason;
+    attempt.destroyed = grade.destroyed;
     attempt.logTail = sink.tail().slice(-3000);
     attempts.push(attempt);
-    log('  claim=' + (attempt.observedSessionId ?? 'none') + ' destroyed=' + attempt.destroyed + ' review=' + (attempt.review?.recordStatus ?? 'n/a'));
+    log('  claim=' + (attempt.observedSessionId ?? 'none') + ' destroyed=' + attempt.destroyed
+      + ' review=' + (attempt.review?.recordStatus ?? 'n/a')
+      + (attempt.graded ? ' graded' : ' ungraded (' + attempt.ungradedReason + ')'));
   }
 
   // ---------------------------------------------------------------------
   // phase verdict
   // ---------------------------------------------------------------------
-  const destroyed = attempts.filter((attempt) => attempt.checks?.preFixExpectation === true);
-  const fixedFailures = attempts.filter((attempt) => attempt.checks?.fixedExpectation !== true);
-  const claimFailures = attempts.filter((attempt) => attempt.claimNotObserved);
-  const reproduced = options.phase === 'pre-fix' ? destroyed.length > 0 : false;
-  const fixedSatisfied = options.phase === 'fixed'
-    ? fixedFailures.length === 0 && claimFailures.length === 0 && attempts.length === options.attempts
-    : false;
-  const satisfied = options.phase === 'pre-fix' ? reproduced : fixedSatisfied;
+  const phaseResult = summarizePhase({
+    phase: options.phase,
+    attempts,
+    required: options.attempts,
+    tries: attempts.length,
+    maxTries: options.maxAttempts,
+  });
 
   evidence.result = {
     expected: options.phase === 'pre-fix'
-      ? 'at least one shutdown-during-startup attempt replaces the active report with a failed/empty report and the review asks to restart the consumer'
-      : 'every shutdown-during-startup attempt preserves the baseline active report and the review still reports active with no restart action',
-    satisfied,
+      ? 'at least one graded shutdown-during-startup attempt replaces the active report with a failed/empty report and the review asks to restart the consumer'
+      : 'every graded shutdown-during-startup attempt preserves the baseline active report and the review still reports active with no restart action',
+    verdict: phaseResult.verdict,
+    exitCode: phaseResult.exitCode,
+    satisfied: phaseResult.satisfied,
+    gradedAttempts: phaseResult.graded,
+    ungradedAttempts: phaseResult.ungraded,
+    requiredGraded: options.attempts,
+    maxTries: options.maxAttempts,
     attempts: attempts.length,
-    destroyedAttempts: destroyed.length,
-    claimFailures: claimFailures.length,
-    fixedFailures: fixedFailures.length,
-    defectReproduced: destroyed.length > 0,
+    destroyedAttempts: phaseResult.destroyed,
+    claimFailures: phaseResult.claimNotObserved,
+    fixedFailures: phaseResult.contradicting,
+    defectReproduced: phaseResult.reproducing > 0,
     baselineSessionId: baselineState.sessionId,
     baselineReviewStatus: baselineReview.status,
   };
   evidence.attempts = attempts;
   evidence.finishedAt = new Date().toISOString();
 
-  return satisfied;
+  return phaseResult;
 }
 
 let exitCode = 2;
 try {
-  const satisfied = await run();
-  exitCode = satisfied ? 0 : 1;
+  const phaseResult = await run();
+  exitCode = exitCodeForVerdict(phaseResult.verdict);
+  log('verdict: ' + phaseResult.verdict + ' (' + phaseResult.graded + '/' + phaseResult.required
+    + ' graded, ' + phaseResult.tries + ' tries, exit ' + exitCode + ')');
 } catch (error) {
   evidence.error = { message: String(error?.message || error).slice(0, 6000), stack: String(error?.stack || '').slice(0, 6000) };
   evidence.finishedAt = new Date().toISOString();
