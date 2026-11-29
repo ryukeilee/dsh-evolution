@@ -24,6 +24,7 @@ import {
 import { consumerStateDocument, sha256 } from '../lib/promoted-sharing.js';
 import { USAGE_PROJECTION_COVERAGE, writeUsageProjection } from '../lib/capability-usage.js';
 import { evolutionPackageVersion } from '../lib/self-evolution-review.js';
+import { resolveEvolutionPaths } from '../lib/evolution-paths.js';
 import {
   PROTOCOL_VERSION,
   SCHEMA_VERSION,
@@ -190,9 +191,13 @@ function liveHostServices(versions = LIVE_HOST_VERSIONS) {
   };
 }
 
-/** A complete published record whose source bytes exist under pluginRoot. */
-async function writePublishedRecord(home, overrides = {}) {
-  const dataRoot = path.join(home, 'storages', 'evolution');
+/**
+ * A complete published record whose source bytes exist under pluginRoot. The
+ * optional `dataRoot` writes it under an operator-configured root instead of
+ * the documented default.
+ */
+async function writePublishedRecord(home, overrides = {}, dataRootOverride = null) {
+  const dataRoot = dataRootOverride ?? path.join(home, 'storages', 'evolution');
   const id = overrides.id ?? 'evolution-promoted-abc123abc123';
   const pluginName = `dsh-${id}`;
   const pluginDir = path.join(dataRoot, 'promoted', pluginName);
@@ -383,6 +388,195 @@ test('delegate reports E_DESKTOP_TASK_SLOW with the task id and last state', asy
   const request = await readJson(requests[0]);
   assert.equal(validateTaskRequest(request).ok, true);
   assert.equal(Object.hasOwn(request.requester, 'sessionId'), false, 'an absent execution context omits the session id');
+});
+
+test('delegate honours an aborted signal everywhere before it writes the request', async (t) => {
+  // Cancelled before the first write: no request, no task, no launch.
+  const earlyHome = await tempHome(t);
+  let earlySpawns = 0;
+  const { tool: earlyTool } = mount(earlyHome, {
+    spawn: () => { earlySpawns += 1; return { unref() {}, on() {} }; },
+  });
+  const aborted = new AbortController();
+  aborted.abort();
+
+  const early = await earlyTool.execute(
+    { action: 'delegate', plan: PLAN, taskId: 'desktop-task-cancelled-1' },
+    { agent: { id: 'acp-session-42' }, signal: aborted.signal },
+  );
+
+  assert.equal(early.ok, false);
+  assert.equal(early.action, 'delegate');
+  assert.equal(early.code, 'E_DESKTOP_TASK_CANCELLED');
+  assert.match(early.message, /cancelled/);
+  assert.ok(early.message.length <= 500);
+  assert.equal(earlySpawns, 0, 'a call the caller already cancelled must not launch the application');
+  assert.deepEqual(await listJsonFiles(taskChannelPaths(earlyHome).inbox), [], 'a cancelled call writes no request');
+
+  // Cancelled inside the launch wait: the application is already starting and
+  // this side never kills it, but the caller stops waiting and no request is
+  // written for a task nobody is going to watch.
+  const launchHome = await tempHome(t);
+  let launchSpawns = 0;
+  const launching = new AbortController();
+  const { tool: launchTool } = mount(launchHome, {
+    spawn: () => { launchSpawns += 1; return { unref() {}, on() {} }; },
+    launchPollMs: 20,
+    launchTimeoutMs: 60_000,
+    sleep: () => {
+      setTimeout(() => launching.abort(), 5);
+      return delay(20);
+    },
+  });
+
+  const started = Date.now();
+  const launch = await launchTool.execute(
+    { action: 'delegate', plan: PLAN, taskId: 'desktop-task-cancelled-2' },
+    { signal: launching.signal },
+  );
+  const elapsed = Date.now() - started;
+
+  assert.equal(launch.ok, false);
+  assert.equal(launch.code, 'E_DESKTOP_TASK_CANCELLED');
+  assert.ok(elapsed < 1000, `the launch wait ends on abort (${elapsed}ms), not at launchTimeoutMs`);
+  assert.equal(launchSpawns, 1, 'the launch itself is not taken back');
+  assert.deepEqual(await listJsonFiles(taskChannelPaths(launchHome).inbox), []);
+
+  // Cancelled after the entry check and the host probe, just before the write:
+  // the abort lands inside the pre-write stretch (the readiness read, the
+  // request validation, the inbox read), which must not submit a task either.
+  const prewriteHome = await tempHome(t);
+  await writeReady(prewriteHome);
+  const prewrite = new AbortController();
+  const { tool: prewriteTool } = mount(prewriteHome, {
+    spawn: () => { throw new Error('a live host must not be launched'); },
+  });
+  // A nextTick callback runs after `execute()` has entered `delegate` (so the
+  // entry check already passed) and before the readiness read resolves, which
+  // makes this window deterministic instead of a timer race.
+  process.nextTick(() => prewrite.abort());
+
+  const prewriteResult = await prewriteTool.execute(
+    { action: 'delegate', plan: PLAN, taskId: 'desktop-task-cancelled-6' },
+    { signal: prewrite.signal },
+  );
+
+  assert.equal(prewriteResult.ok, false);
+  assert.equal(prewriteResult.code, 'E_DESKTOP_TASK_CANCELLED');
+  assert.deepEqual(await listJsonFiles(taskChannelPaths(prewriteHome).inbox), [],
+    'an abort that lands before the write must not submit the task');
+});
+
+test('delegate stops its bounded wait on abort and keeps the request on disk', async (t) => {
+  const home = await tempHome(t);
+  await writeReady(home);
+  const taskId = 'desktop-task-cancelled-3';
+  const controller = new AbortController();
+  const waits = [];
+  const { tool } = mount(home, {
+    statePollMs: 20,
+    delegateTimeoutMs: 60_000,
+    sleep: (ms) => {
+      waits.push(ms);
+      setTimeout(() => controller.abort(), 5);
+      return delay(ms);
+    },
+  });
+
+  const started = Date.now();
+  const result = await tool.execute(
+    { action: 'delegate', plan: PLAN, taskId },
+    { signal: controller.signal },
+  );
+  const elapsed = Date.now() - started;
+
+  assert.equal(result.ok, false);
+  assert.equal(result.action, 'delegate');
+  assert.equal(result.code, 'E_DESKTOP_TASK_CANCELLED');
+  assert.equal(result.taskId, taskId);
+  // No state was observed, and the cancellation invents none.
+  assert.equal(result.phase, null);
+  assert.equal(result.state, null);
+  assert.match(result.message, /status/);
+  assert.ok(elapsed < 1000, `the injected sleep bounds the wait (${elapsed}ms), not delegateTimeoutMs`);
+  assert.equal(waits.length, 1, 'the wait stops on the first abort instead of polling to the deadline');
+
+  const requests = await listJsonFiles(taskChannelPaths(home).inbox);
+  assert.equal(requests.length, 1, 'cancelling must not delete the request the task still depends on');
+  const request = await readJson(requests[0]);
+  assert.equal(validateTaskRequest(request).ok, true);
+});
+
+test('status answers a cancelled wait with the phase it observed, never a terminal phase', async (t) => {
+  const home = await tempHome(t);
+  const taskId = 'desktop-task-cancelled-4';
+  await writeState(home, makeState(taskId, 'running'));
+  const controller = new AbortController();
+  const { tool } = mount(home, {
+    statePollMs: 20,
+    sleep: (ms) => {
+      setTimeout(() => controller.abort(), 5);
+      return delay(ms);
+    },
+  });
+
+  const started = Date.now();
+  const result = await tool.execute({ action: 'status', taskId, waitMs: 60_000 }, { signal: controller.signal });
+  const elapsed = Date.now() - started;
+
+  assert.equal(result.ok, true);
+  assert.equal(result.action, 'status');
+  assert.equal(result.taskId, taskId);
+  assert.equal(result.phase, 'running', 'the observed snapshot is returned unchanged');
+  assert.equal(result.terminal, false, 'a cancelled wait never fabricates a terminal phase');
+  assert.ok(elapsed < 1000, `cancellation returns at once (${elapsed}ms), not after waitMs`);
+
+  // Cancelled before any state was observed: the answer is the cancellation,
+  // not a `not found` the wait never established (which would send the caller
+  // off to delegate a duplicate task).
+  const emptyHome = await tempHome(t);
+  const emptyController = new AbortController();
+  const { tool: emptyTool } = mount(emptyHome, {
+    statePollMs: 20,
+    sleep: (ms) => {
+      setTimeout(() => emptyController.abort(), 5);
+      return delay(ms);
+    },
+  });
+
+  const unobserved = await emptyTool.execute(
+    { action: 'status', taskId: 'desktop-task-cancelled-7', waitMs: 60_000 },
+    { signal: emptyController.signal },
+  );
+
+  assert.equal(unobserved.ok, false);
+  assert.equal(unobserved.action, 'status');
+  assert.equal(unobserved.code, 'E_DESKTOP_TASK_CANCELLED');
+  assert.match(unobserved.message, /cancelled/);
+
+  // Cancelled after an unusable state file was read: that diagnosis is durable
+  // and stays reported instead of being replaced by the cancellation.
+  const corruptHome = await tempHome(t);
+  const corruptController = new AbortController();
+  const corruptTaskId = 'desktop-task-cancelled-8';
+  await writeJson(path.join(taskChannelPaths(corruptHome).state, `${corruptTaskId}.json`), { schemaVersion: 9 });
+  const { tool: corruptTool } = mount(corruptHome, {
+    statePollMs: 20,
+    sleep: (ms) => {
+      setTimeout(() => corruptController.abort(), 5);
+      return delay(ms);
+    },
+  });
+
+  const corrupt = await corruptTool.execute(
+    { action: 'status', taskId: corruptTaskId, waitMs: 60_000 },
+    { signal: corruptController.signal },
+  );
+
+  assert.equal(corrupt.ok, false);
+  assert.equal(corrupt.action, 'status');
+  assert.equal(corrupt.code, 'E_DESKTOP_TASK_STATE_INVALID');
+  assert.match(corrupt.message, /unusable state file/);
 });
 
 test('delegate launches the official app and reports an actionable error when it never becomes ready', async (t) => {
@@ -838,6 +1032,83 @@ test('audit classifies a stable plugin verified on another host as pending-reval
   assert.deepEqual(sharedAfter, sharedBefore);
   assert.deepEqual(await treeSnapshot(channel.root), channelBefore);
   assert.equal(calls.filter((serviceName) => serviceName === 'evolutionExperience').length, 1);
+});
+
+test('the review roots are resolveEvolutionPaths, for the default and a configured dataRoot', async (t) => {
+  const home = await tempHome(t);
+  const { client: defaultClient } = mount(home);
+
+  const defaults = resolveEvolutionPaths({ dshHome: home });
+  assert.deepEqual(defaultClient.reviewPaths(), {
+    dataRoot: defaults.dataRoot,
+    pluginRoot: defaults.pluginRoot,
+  });
+  assert.equal(defaultClient.reviewPaths().dataRoot, path.join(home, 'storages', 'evolution'));
+  assert.equal(defaultClient.reviewPaths().pluginRoot, path.join(home, 'storages', 'evolution', 'promoted'));
+
+  const customRoot = path.join(home, 'operator-configured-root');
+  const { client: customClient } = mount(home, { dataRoot: customRoot });
+  const configured = resolveEvolutionPaths({ dshHome: home, dataRoot: customRoot });
+  assert.deepEqual(customClient.reviewPaths(), {
+    dataRoot: configured.dataRoot,
+    pluginRoot: configured.pluginRoot,
+  });
+  assert.equal(customClient.reviewPaths().dataRoot, customRoot);
+  assert.notEqual(customClient.reviewPaths().dataRoot, defaultClient.reviewPaths().dataRoot);
+});
+
+test('audit reads the publication index and usage projection from the configured dataRoot', async (t) => {
+  const home = await tempHome(t);
+  const customRoot = path.join(home, 'operator-configured-root');
+  // The only index and the only source bytes live under the configured root.
+  const record = await writePublishedRecord(home, {}, customRoot);
+
+  const services = liveHostServices();
+  const { tool } = mount(home, {
+    dataRoot: customRoot,
+    spawn: () => { throw new Error('audit must not launch the Desktop application'); },
+    get: (name) => services[name] ?? null,
+  });
+
+  const configured = await tool.execute({ action: 'audit' }, {});
+  assert.equal(configured.ok, true);
+  assert.equal(configured.stable.records.length, 1, 'the index under the configured dataRoot is read');
+  assert.equal(configured.stable.records[0].id, record.id);
+  assert.equal(configured.stable.status, 'pending-revalidation');
+
+  // The usage table lives in the same root; reading the default one would
+  // report `absent` here.
+  await writeUsageProjection({
+    dataRoot: customRoot,
+    projection: {
+      kind: 'dsh-evolution-capability-usage',
+      schemaVersion: 1,
+      coverage: USAGE_PROJECTION_COVERAGE,
+      source: 'session-evidence',
+      complete: true,
+      recordsComplete: true,
+      stale: false,
+      capturedAt: new Date().toISOString(),
+      records: {
+        [record.id]: { workflowInvocations: 1, verificationInvocations: 0, unattributedInvocations: 0, capabilityAssessment: 'workflow-relevant' },
+      },
+    },
+  });
+  const withUsage = await tool.execute({ action: 'audit' }, {});
+  assert.equal(withUsage.stable.usageEvidence.status, 'ok');
+  assert.equal(withUsage.stable.records[0].value.tier, 'in-use');
+
+  // The identical call without `dataRoot` looks at the default root, where no
+  // index exists: the difference is the configured root, not a missing file.
+  const { tool: defaultTool } = mount(home, {
+    spawn: () => { throw new Error('audit must not launch the Desktop application'); },
+    get: (name) => services[name] ?? null,
+  });
+  const fallback = await defaultTool.execute({ action: 'audit' }, {});
+  assert.equal(fallback.ok, true);
+  assert.equal(fallback.stable.records.length, 0);
+  assert.equal(fallback.stable.status, 'absent');
+  assert.equal(fallback.stable.usageEvidence.status, 'absent');
 });
 
 test('audit reads the persisted usage projection and reports its provenance', async (t) => {
