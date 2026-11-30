@@ -99,7 +99,7 @@ bytes it installed. `npm run pack:check` and `test/release-pin.test.mjs` keep th
 two records apart instead of comparing every file to the pin: a host the pin
 verified must still describe the pinned artifact (content *and* bytes), while a
 host the pin never covered must describe the content this tree builds, because an
-older build's record proves nothing about this one. `0.2.20` pins all eight
+older build's record proves nothing about this one. `0.2.24` pins all eight
 declared hosts, so no host uses the second lane today; it exists for the next
 host a development tree adds, before the pin that covers it is cut.
 The split is `release/manifest.json#verifiedHosts`, so it moves only when a new
@@ -176,7 +176,7 @@ Reproduce it with:
 ```sh
 npm run release:pack
 node scripts/acceptance/run-host-acceptance.mjs --host 0.2.2-rc.5 --no-hmr --cross-entry \
-  --tarball dist/dsh-evolution-0.2.20.tgz --out /tmp/dsh-cross-entry-0.2.2-rc.5.json
+  --tarball dist/dsh-evolution-0.2.24.tgz --out /tmp/dsh-cross-entry-0.2.2-rc.5.json
 ```
 
 ### Verified compatibility matrix

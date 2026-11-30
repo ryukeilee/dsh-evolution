@@ -17,6 +17,13 @@ import { installedVersionSummary } from '../scripts/setup-experience.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.dirname(here);
+// `host.install` compares a profile's installed bundle against the version of
+// the build it is diagnosing, so the fixtures below track this package's
+// version instead of a literal release number.
+const shippedVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
+const previousVersion = shippedVersion.replace(/\.(\d+)$/, (_, patch) => `.${Number(patch) - 1}`);
+const escapedShipped = shippedVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const escapedPrevious = previousVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const scratchRoots = [];
 const SKEW_ID = 'host.profile-version-consistency';
 
@@ -70,9 +77,9 @@ const diagnose = (home, extra = {}) => collectDiagnostics({
 
 test('doctor reports every installed profile version and degrades on skew', async () => {
   const home = makeHome('skew', {
-    desktop: { version: '0.2.23' },
-    acp: { version: '0.2.23' },
-    web: { version: '0.2.22' },
+    desktop: { version: shippedVersion },
+    acp: { version: shippedVersion },
+    web: { version: previousVersion },
   });
   const report = await diagnose(home);
   const check = report.checks.find((entry) => entry.id === SKEW_ID);
@@ -80,17 +87,17 @@ test('doctor reports every installed profile version and degrades on skew', asyn
   assert.equal(check.level, 'degraded');
   assert.equal(check.evidence.skewed, true);
   assert.deepEqual(check.evidence.installedVersions, [
-    { profile: 'acp', installedVersion: '0.2.23' },
-    { profile: 'desktop', installedVersion: '0.2.23' },
-    { profile: 'web', installedVersion: '0.2.22' },
+    { profile: 'acp', installedVersion: shippedVersion },
+    { profile: 'desktop', installedVersion: shippedVersion },
+    { profile: 'web', installedVersion: previousVersion },
   ]);
-  assert.deepEqual(check.evidence.distinctVersions, ['0.2.22', '0.2.23']);
-  assert.equal(check.evidence.referenceVersion, '0.2.23');
+  assert.deepEqual(check.evidence.distinctVersions, [previousVersion, shippedVersion]);
+  assert.equal(check.evidence.referenceVersion, shippedVersion);
   assert.deepEqual(check.evidence.remediationByProfile.map((row) => row.profile), ['web']);
-  assert.match(check.remediation, /web: `DSH_HOME=.* dsh plugin --profile 'web' add '\.\/dsh-evolution-0\.2\.23\.tgz'`/);
+  assert.match(check.remediation, new RegExp("web: `DSH_HOME=.* dsh plugin --profile 'web' add '\\.\\/dsh-evolution-" + escapedShipped + "\\.tgz'`"));
   assert.equal(check.evidence.remediationByProfile[0].command.includes(home), true, 'the command targets the diagnosed home');
-  assert.match(check.summary, /acp=0\.2\.23, desktop=0\.2\.23, web=0\.2\.22/, 'the text summary lists every profile');
-  assert.equal(JSON.stringify(report).includes('0.2.22'), true, 'the whole report now carries the lagging version');
+  assert.match(check.summary, new RegExp(`acp=${escapedShipped}, desktop=${escapedShipped}, web=${escapedPrevious}`), 'the text summary lists every profile');
+  assert.equal(JSON.stringify(report).includes(previousVersion), true, 'the whole report now carries the lagging version');
   // The single-profile verdict is unchanged and still healthy for acp.
   assert.equal(report.checks.find((entry) => entry.id === 'host.install').level, 'ok');
 });

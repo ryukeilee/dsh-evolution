@@ -377,3 +377,106 @@ test('archive, find and xargs carriers expose their real write targets', () => {
   // 既有的 xargs -t 目标判定不得因新的 sh -c 取值规则退化。
   assert.equal(commandMutatesComposition(`echo /tmp/src.js | xargs cp -t ${TR}/lib`), true);
 });
+
+test('a bare assignment prefix does not hide the real verb', () => {
+  // 回归：0.2.24 曾只在“前导赋值后面还跟着包装词”时才跳过赋值，于是 `X=1 cp …`
+  // 的 verb 变成 `X=1`，落不进任何写动词分支 —— 0.2.23 会拒绝的同一条命令被放行。
+  const denied = [
+    `X=1 cp /tmp/p.js ${TR}/lib/a.js`,
+    `X=1 Y=2 cp /tmp/p.js ${TR}/lib/a.js`,
+    `A="two words" cp /tmp/p.js ${TR}/lib/a.js`,
+    `A='sp ace' cp /tmp/p.js ${TR}/lib/a.js`,
+    `X=1 rm -rf ${TR}`,
+    `X=1 tee ${TR}/lib/a.js`,
+    `X=1 sed -i s/a/b/ ${TR}/lib/a.js`,
+    `X=1 sh -c 'rm -rf ${TR}'`,
+    `X=1 env FOO=1 cp /tmp/p.js ${TR}/lib/a.js`,
+    `env FOO=1 X=1 cp /tmp/p.js ${TR}/lib/a.js`,
+    `X=1 nohup cp /tmp/p.js ${TR}/lib/a.js`,
+    `nohup X=1 cp /tmp/p.js ${TR}/lib/a.js`,
+    `X=1 git -C ${TR} checkout -- .`,
+    `X=1 node -e "require('fs').writeFileSync('${TR}/lib/a.js','x')"`,
+    `X=1 echo x > ${TR}/lib/a.js`,
+  ];
+  for (const command of denied) assert.equal(commandMutatesComposition(command), true, command);
+  // 只读命令与“只有赋值”的片段不得因此被拒绝。
+  const allowed = [
+    `X=1 cat ${TR}/lib/a.js`,
+    `X=1 grep -r needle ${TR}`,
+    `X=1 ls /tmp`,
+    `X=1 echo hi`,
+    'X=1',
+    'A=1 B=2',
+  ];
+  for (const command of allowed) assert.equal(commandMutatesComposition(command), false, command);
+});
+
+// 单调性对照：下面每一条都是 v0.2.23 的固定产物（release/dsh-evolution-0.2.23.tgz）
+// 在官方的 commandMutatesComposition 出口上判为“写入”的样本，取自那个版本的对外行为，
+// 不引用它的内部结构。本版必须同样判定为写入，否则就是 fail-open 回归。
+const V023_DENIED_SAMPLES = [
+  `cp /tmp/p.js ${TR}/lib/a.js`,
+  `rm -rf ${TR}`,
+  `tee ${TR}/lib/a.js`,
+  `sed -i s/a/b/ ${TR}/lib/a.js`,
+  `ln -sf /tmp/x ${TR}/lib/a.js`,
+  `truncate -s0 ${TR}/lib/a.js`,
+  `sh -c 'rm -rf ${TR}'`,
+  `node -e "require('fs').writeFileSync('${TR}/lib/a.js','x')"`,
+  `git -C ${TR} checkout -- .`,
+  `mv /tmp/x ${TR}/lib/a.js`,
+  `echo x > ${TR}/lib/a.js`,
+  `install -m 644 /tmp/p.js ${TR}/lib/a.js`,
+  `X=1 cp /tmp/p.js ${TR}/lib/a.js`,
+  `X=1 rm -rf ${TR}`,
+  `X=1 tee ${TR}/lib/a.js`,
+  `X=1 sed -i s/a/b/ ${TR}/lib/a.js`,
+  `X=1 ln -sf /tmp/x ${TR}/lib/a.js`,
+  `X=1 truncate -s0 ${TR}/lib/a.js`,
+  `X=1 sh -c 'rm -rf ${TR}'`,
+  `X=1 node -e "require('fs').writeFileSync('${TR}/lib/a.js','x')"`,
+  `X=1 git -C ${TR} checkout -- .`,
+  `X=1 mv /tmp/x ${TR}/lib/a.js`,
+  `X=1 echo x > ${TR}/lib/a.js`,
+  `X=1 install -m 644 /tmp/p.js ${TR}/lib/a.js`,
+  `X=1 Y=2 cp /tmp/p.js ${TR}/lib/a.js`,
+  `X=1 Y=2 rm -rf ${TR}`,
+  `X=1 Y=2 tee ${TR}/lib/a.js`,
+  `X=1 Y=2 sed -i s/a/b/ ${TR}/lib/a.js`,
+  `X=1 Y=2 ln -sf /tmp/x ${TR}/lib/a.js`,
+  `X=1 Y=2 truncate -s0 ${TR}/lib/a.js`,
+  `X=1 Y=2 sh -c 'rm -rf ${TR}'`,
+  `X=1 Y=2 node -e "require('fs').writeFileSync('${TR}/lib/a.js','x')"`,
+  `X=1 Y=2 git -C ${TR} checkout -- .`,
+  `X=1 Y=2 mv /tmp/x ${TR}/lib/a.js`,
+  `X=1 Y=2 echo x > ${TR}/lib/a.js`,
+  `X=1 Y=2 install -m 644 /tmp/p.js ${TR}/lib/a.js`,
+  `A="a b" cp /tmp/p.js ${TR}/lib/a.js`,
+  `A="a b" rm -rf ${TR}`,
+  `A="a b" tee ${TR}/lib/a.js`,
+  `A="a b" sed -i s/a/b/ ${TR}/lib/a.js`,
+  `A="a b" ln -sf /tmp/x ${TR}/lib/a.js`,
+  `A="a b" truncate -s0 ${TR}/lib/a.js`,
+  `A="a b" sh -c 'rm -rf ${TR}'`,
+  `A="a b" node -e "require('fs').writeFileSync('${TR}/lib/a.js','x')"`,
+  `A="a b" git -C ${TR} checkout -- .`,
+  `A="a b" mv /tmp/x ${TR}/lib/a.js`,
+  `A="a b" echo x > ${TR}/lib/a.js`,
+  `A="a b" install -m 644 /tmp/p.js ${TR}/lib/a.js`,
+  `env FOO=1 echo x > ${TR}/lib/a.js`,
+  `nohup echo x > ${TR}/lib/a.js`,
+  `X=1 nohup echo x > ${TR}/lib/a.js`,
+  `nohup X=1 echo x > ${TR}/lib/a.js`,
+  `command echo x > ${TR}/lib/a.js`,
+  `nice -n 5 echo x > ${TR}/lib/a.js`,
+  `timeout 5 echo x > ${TR}/lib/a.js`,
+  `setsid echo x > ${TR}/lib/a.js`,
+  `stdbuf -oL echo x > ${TR}/lib/a.js`,
+  `sudo echo x > ${TR}/lib/a.js`,
+];
+
+test('every sample v0.2.23 rejected as a trust-root write is still rejected', () => {
+  for (const command of V023_DENIED_SAMPLES) {
+    assert.equal(commandMutatesComposition(command), true, `0.2.23 denied this, so 0.2.24 must too: ${command}`);
+  }
+});

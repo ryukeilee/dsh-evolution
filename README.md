@@ -6,8 +6,8 @@
 
 | 关键事实 | 当前值 |
 | --- | --- |
-| 版本 | `0.2.23`（稳定版） |
-| main 相对固定产物 | 领先 `v0.2.23` 49 个提交（截至 `1ad3bdc`；尚未进入任何 tag 或 Release） |
+| 版本 | `0.2.24`（稳定版） |
+| 固定产物 | 本版本工作树即 `release/manifest.json` 记录的固定点（`npm run pack:check -- --release` 通过）；tag 与 Release 状态以远端为准 |
 | 已验收 DSH | `0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2`、`0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3`、`0.2.2-rc.4`、`0.2.2-rc.5`（后五者须关闭宿主 HMR，见下） |
 | Node | `^22.19.0 || >=24.0.0` |
 | 分发 | GitHub Release tarball；不发布 npm 包 |
@@ -17,11 +17,9 @@
 
 ## 30 秒了解
 
-本版本（`0.2.23`）是 `0.2.22` 的稳定性后继，收口第十四轮进化闭环耗时研究（PR #101）与跨入口替换、consumer 会话回收、doctor 宿主解析和验收抖动修复（PR #109–#112）。相对 `0.2.22` 固定产物，分发内容改 `lib/diagnostics.js`、`lib/promoted-consumer.js`、`lib/promoted-sharing.js`、`lib/promotion-include.js`、`lib/self-evolution-review.js`、`scripts/shared-plugins.mjs`，新增 `lib/promoted-consumer-gc.js`：stable 记录可以用 `approve` 获得另一个消费 profile，用 `supersede` 只在替换方确实可挂载时才让旧记录让位、失效时自动回退，并用 `revoke-supersede` 逐 profile 撤回；consumer 按持久游标逐会话回收孤儿 composition；doctor 在隔离 composition 探针前拒绝不安全 profile 名并阻断符号链接写入穿透。持久化 schema 编号未变，`0.2.19` 的 floor 降级边界不变；既有工具名与必填参数、授权来源、八项晋升门禁、Host-only 晋升、Cordis 信任根、宿主集合与 `peerDependencies` 均未改变。已有 stable 插件、共享经验、进化档案与生产数据不迁移、不下线。详见 `docs/shared-plugins.md` 与 `docs/performance/consumer-session-gc.md`。
+本版本（`0.2.24`）是 `0.2.23` 的稳定性后继，收口 `0.2.22` 之后积累的开放式审查修复（PR #117–#133）。相对 `0.2.23` 固定产物，分发内容改 `lib/capability-usage.js`、`lib/desktop-task-client.js`、`lib/desktop-task-host.js`、`lib/diagnostics.js`、`lib/domain-storage.js`、`lib/event-log-checkpoint.js`、`lib/guard.js`、`lib/index.js`、`lib/orchestrator.js`、`lib/promoted-sharing.js`、`lib/registration.js`、`lib/self-evolution-review.js`、`docs/audit/replay/capability-usage.mjs`、`scripts/doctor.mjs`、`scripts/import-evolution-data.mjs`、`scripts/migrate-experience-store.mjs`、`scripts/setup-experience.mjs`、`scripts/shared-plugins.mjs`，并把 `package.json#files` 中重复的一条白名单条目去重（条目数仍为 74）：**晋升与回滚**把 `canary-observing` 阶段的回归回滚改成先持久化 rollback intent、重启校验后按原意图重放同一幂等回滚，回滚完成后先落有界 terminal receipt 再清理 journal，损坏现场拒绝猜测，`noOrphans` 门禁改为必须由调用方显式声明 `orphanResources`（省略字段即未证明）；**doctor** 有界归因官方 CLI wrapper 与启动分支（无法归因时写明 reason），并按 consumer profile 判断宿主兼容性，跨 profile 安装版本落差报 `degraded` 且不给 repair；**usage 投影**把 absent / invalid / legacy-coverage / stale / incomplete 一律记为 unknown，不再当成实测 0 调用；**Desktop 任务通道**在取消、关闭与在途清理之间收敛，取消早于请求写入时不再等待；**存储与诊断**按 owner 分类归档锁、有界补完事件日志 floor，并收口 `retention` 与冷档案的恢复边界；**守卫**在既有判定内 fail-closed 扩面（换行 / CR 当分隔符、`>|` 归一、`tar -C` / `unzip -d` 解包目标、`sed -i` 的编辑操作数、`find -exec` 内层命令、`python`/`ruby`/`perl`/`php`/`lua` 的内联代码，以及 `command`/`env`/`nohup`/`nice`/`time`/`timeout`/`setsid` 等包装前缀），因此此前能执行的一部分 shell 写入现在会被拒绝；授权字段仍只取宿主注入的 `exec.operationContext` / `exec.context`。持久化 schema 编号未变，`0.2.19` 的 floor 降级边界不变；既有工具名与必填参数、授权来源、Host-only 晋升、Cordis 信任根、宿主集合与 `peerDependencies` 均未改变；八项晋升门禁的数量与标识未变，但 `noOrphans` 现在要求调用方显式声明 `orphanResources`（无孤儿传 `["none"]`，旧的 `[]` 仍算干净；省略字段即未证明，`null` 会被 `evolution_measure` 归一成空数组、仍算干净）——这是本版本唯一需要调用方补充输入的契约；守卫（`lib/guard`）的 fail-closed 扩面见下。已有 stable 插件、共享经验、进化档案与生产数据不迁移、不下线。
 
-更早版本的真实任务收益、usage 审计、read 损失恢复、跨阶段可靠性与宿主扩展等能力已包含在 `0.2.23` 中；各版本的详细边界与证据见 `CHANGELOG.md`。
-
-固定产物之后的 main（截至 `1ad3bdc`，领先 `v0.2.23` 49 个提交）尚未进入任何 tag 或 Release，实现改动集中在 `lib/` 与 `scripts/`，主题为 PR #117–#122：**doctor 宿主归因**会有界解析启动分支，无法归因时写明 reason，并按 consumer profile 判断宿主兼容性；跨 profile 安装版本不一致报 `degraded`，给出逐 profile 重装命令且 `recoverable: false`。**usage 投影覆盖**把 absent、invalid、ambiguous、unscanned 等不可用证据记为 unknown，不再当成实测 0 调用；覆盖不足只让零值无法确认，已记录的正数仍有效。模板与写入命令绑定被审计 home 并逐 token 转义。**回滚恢复**中，`canary-observing` 阶段的回归回滚在触碰目标前持久化 rollback intent，重启校验后按原意图重放同一幂等回滚；已有有效 receipt 时只清理 journal，损坏的 intent / receipt 会拒绝猜测并保留现场。
+更早版本的真实任务收益、usage 审计、read 损失恢复、跨阶段可靠性、宿主扩展与跨入口替换等能力已包含在 `0.2.24` 中；各版本的详细边界与证据见 `CHANGELOG.md`。
 
 ### Desktop、ACP、Web 共用经验
 
@@ -35,9 +33,9 @@
 
 ```sh
 # 查看计划，不写 profile
-node scripts/setup-experience.mjs --tarball dist/dsh-evolution-0.2.23.tgz
+node scripts/setup-experience.mjs --tarball dist/dsh-evolution-0.2.24.tgz
 # 使用官方 CLI 安装并应用计划；可用 --home 指定隔离 DSH_HOME
-node scripts/setup-experience.mjs --tarball dist/dsh-evolution-0.2.23.tgz --apply
+node scripts/setup-experience.mjs --tarball dist/dsh-evolution-0.2.24.tgz --apply
 ```
 
 安装器只维护标记块，保留其他插件、Skills、T3 工作流与 storage route；HMR 保持关闭。它不会复制或迁移历史，不会启停正在运行的正式应用。待安装包以内容摘要缓存在 `storages/evolution-package-cache`，由官方 CLI 从不可变路径安装，避免同版本本地重建被文件依赖缓存误判为已安装。缓存内容不匹配时拒绝覆盖。每个 profile 的官方安装结果分别报告，途中失败会停止并报告已完成项；多 profile 安装不是原子事务。安装后重启对应入口。非 macOS 或自定义安装可用 `--cli <官方 dsh 可执行文件>` 指定 CLI。
@@ -260,10 +258,13 @@ evolution_doctor ──────────── 无模型诊断
 
 `evolution_measure` 在 baseline/candidate 成对存在时，用 probe 的真实执行样本自行派生
 `beforeMetrics` / `afterMetrics` / `sampleCount` / `observationWindow` / `solvesProblem` /
-`repeatable` / `regressionPassed`，并覆盖调用方填写的同名字段；8 项晋升门禁、owner 确认、
-canary 与回滚语义不变。**`orphanResources` 不会被派生，也不会被默认填成空数组：** 它是
+`repeatable` / `regressionPassed`，并覆盖调用方填写的同名字段；8 项晋升门禁的数量、owner 确认、
+canary 与回滚语义不变（`noOrphans` 的判定按下一句收紧）。**`orphanResources` 不会被派生，也不会被默认填成空数组：** 它是
 “这次候选留下了什么孤儿资源”的声明，必须由调用方显式给出——无孤儿时传 `["none"]`（旧的
-`[]` 仍然算干净），省略或传 `null` 视为未证明，`noOrphans` 门禁失败。这条声明不占固定模型
+`[]` 仍然算干净）。**省略字段**时 `noOrphans` 无法判定，门禁按未证明失败；传入 `null` 时
+`evolution_measure` 会把它归一成空数组，与 `0.2.23` 的旧调用方同语义（仍算干净），所以请
+显式传 `["none"]`。已知不一致（待后续版本统一）：门禁层把 `null` 当未证明，而 measure
+入口先把 `null` 归一为 `[]`，两者对 `null` 的结论相反。这条声明不占固定模型
 上下文的余量（schema 里只留 `Required; ["none"] = none.`），门禁拒绝时会给出完整提示。实验结束（revert 证明恢复、门禁拒绝、canary 回滚或 stable）时，
 结构化结论（问题、策略、根因、决策、实测 delta、DSH/Cordis/Evolution 适用版本）写回统一共享
 经验；同 target + 同 strategy + 同适用条件已被证明无效时，`evolution_propose` 返回
@@ -383,8 +384,8 @@ CLI 退出码：`0` 健康、`1` 存在降级项、`2` 存在阻塞项、`3` 参
 从 GitHub Release 下载 tarball 和校验文件：
 
 ```sh
-RELEASE_URL=https://github.com/ryukeilee/dsh-evolution/releases/download/v0.2.23
-curl -fL "$RELEASE_URL/dsh-evolution-0.2.23.tgz" -o dsh-evolution-0.2.23.tgz
+RELEASE_URL=https://github.com/ryukeilee/dsh-evolution/releases/download/v0.2.24
+curl -fL "$RELEASE_URL/dsh-evolution-0.2.24.tgz" -o dsh-evolution-0.2.24.tgz
 curl -fL "$RELEASE_URL/SHA256SUMS" -o SHA256SUMS
 sha256sum --check SHA256SUMS
 ```
@@ -392,11 +393,11 @@ sha256sum --check SHA256SUMS
 macOS 可用 `shasum -a 256 -c SHA256SUMS` 校验。也可用 GitHub CLI 下载同一 Release 的 tarball、`SHA256SUMS` 与 `manifest.json`。校验通过后，用官方 CLI 安装：
 
 ```sh
-DSH_HOME=/isolated/home dsh plugin --profile web add ./dsh-evolution-0.2.23.tgz
+DSH_HOME=/isolated/home dsh plugin --profile web add ./dsh-evolution-0.2.24.tgz
 DSH_HOME=/isolated/home dsh web --no-open
 ```
 
-> 上面的 `v0.2.23` Release tarball 声明并验收了全部八个宿主（`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2`、`0.2.2-rc.1` 至 `0.2.2-rc.5`）；`0.2.2-rc.1` 至 `0.2.2-rc.5` 必须按下一节关闭宿主 HMR。
+> 上面的 `v0.2.24` Release tarball 声明并验收了全部八个宿主（`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2`、`0.2.2-rc.1` 至 `0.2.2-rc.5`）；`0.2.2-rc.1` 至 `0.2.2-rc.5` 必须按下一节关闭宿主 HMR。
 
 安装后 bundle 会登记在官方 profile 的 `dsh.profile.bundles`，随 profile 加载，无需每个 session 手工挂载 preset。下面用 `$DSH_HOME/profiles/web` 指代 `web` profile 的安装目录。首次诊断：
 
@@ -459,7 +460,7 @@ evolution_plan（旧 stable 插件审计 + 经验候选；无动作则结束）�
 | `cleanupRecoveryCooldownMs` | `30000` | 同一份未证实的自主清理两次重试之间的最小间隔；`0` 表示不间隔，仅供测试 |
 | `transientRetryCooldownMs` | `30000` | 环境类失败推迟同一假设两次尝试之间的最小间隔；`0` 表示不间隔，仅供测试 |
 | `promotionLockTtlMs` | 15 分钟 | 晋升跨进程锁 TTL，下限 1000ms |
-| `autonomousStrategies` | 未配置 | 显式策略表；提供失败模式对应的 `target` / `composition` / `measure` / `risk`；`measure` 返回的 observation 必须显式声明 `orphanResources`（无孤儿时传 `["none"]`），否则 `noOrphans` 门禁无法判定，该次尝试按声明缺失推迟，而不是被记成策略失败 |
+| `autonomousStrategies` | 未配置 | 显式策略表；提供失败模式对应的 `target` / `composition` / `measure` / `risk`；`measure` 返回的 observation 必须显式声明 `orphanResources`（无孤儿时传 `["none"]`；`[]` 仍算干净，`null` 会被归一成 `[]`）：省略该字段时 `noOrphans` 无法判定，该次尝试以 `declaration-missing` 结束 —— 本 session 不再重试同一身份（直到声明变化），且不写失败记忆、不记成策略失败 |
 | `memoryMaxEntries` / `memoryMaxText` / `memoryMaxItems` | `200` / `1200` / `8` | 有界失败记忆容量 |
 
 ## 使用
@@ -633,11 +634,11 @@ node scripts/shared-plugins.mjs revalidate --home ~/.dsh --evidence <evidence-pa
 | `0.2.2-rc.4` | `4.1.0` | `1.1.0` | `1.1.0` | 25/25（`--no-hmr --experience-evolution`） | `healthy` |
 | `0.2.2-rc.5` | `4.1.0` | `1.1.0` | `1.1.0` | 25/25（`--no-hmr --experience-evolution`） | `healthy` |
 
-对应证据为 `docs/evidence/dsh-0.2.0-rc.2.json`、`docs/evidence/dsh-0.2.1-alpha.1.json`、`docs/evidence/dsh-0.2.1-rc.2.json`、`docs/evidence/dsh-0.2.2-rc.1.json`、`docs/evidence/dsh-0.2.2-rc.2.json`、`docs/evidence/dsh-0.2.2-rc.3.json`、`docs/evidence/dsh-0.2.2-rc.4.json` 与 `docs/evidence/dsh-0.2.2-rc.5.json`。表中的 `healthy` 指最后一步 `doctor-final`（exit code `0`）；同一文件的顶层 `doctor` 是更早的 CLI 诊断（运行时尚未创建数据根与密钥），记为 `degraded` 是因 `data.root` 与 `data.key` 两项，而不是 `runtime.*`：那三项在 CLI 下是 `not-evaluated`，而 `not-evaluated` 不计入状态判定。文件记录 `contentSha256`（内容）和 `tarballSha256`（实际安装字节）。`0.2.20` 的固定点覆盖全部八个宿主：这八份记录必须描述 `release/` 固定产物的内容与字节，后续工作树修改不会改写它们。当前固定点没有新增宿主；`release/manifest.json#verifiedHosts` 之后的第二条通道（固定点之后新增的宿主只核对本树构建的内容）保留给下一次宿主扩展。验收里的数据保留检查比较 `evolution-memory.json` 的 SHA256，不是整个数据根的逐文件比较。
+对应证据为 `docs/evidence/dsh-0.2.0-rc.2.json`、`docs/evidence/dsh-0.2.1-alpha.1.json`、`docs/evidence/dsh-0.2.1-rc.2.json`、`docs/evidence/dsh-0.2.2-rc.1.json`、`docs/evidence/dsh-0.2.2-rc.2.json`、`docs/evidence/dsh-0.2.2-rc.3.json`、`docs/evidence/dsh-0.2.2-rc.4.json` 与 `docs/evidence/dsh-0.2.2-rc.5.json`。表中的 `healthy` 指最后一步 `doctor-final`（exit code `0`）；同一文件的顶层 `doctor` 是更早的 CLI 诊断（运行时尚未创建数据根与密钥），记为 `degraded` 是因 `data.root` 与 `data.key` 两项，而不是 `runtime.*`：那三项在 CLI 下是 `not-evaluated`，而 `not-evaluated` 不计入状态判定。文件记录 `contentSha256`（内容）和 `tarballSha256`（实际安装字节）。`0.2.24` 的固定点覆盖全部八个宿主：这八份记录必须描述 `release/` 固定产物的内容与字节，后续工作树修改不会改写它们。当前固定点没有新增宿主；`release/manifest.json#verifiedHosts` 之后的第二条通道（固定点之后新增的宿主只核对本树构建的内容）保留给下一次宿主扩展。验收里的数据保留检查比较 `evolution-memory.json` 的 SHA256，不是整个数据根的逐文件比较。
 
 `npm run pack:check` 两种模式都执行 17 项检查。开发模式允许工作树是固定点的**已提交**后继（脚本会逐条点名与固定产物不同的文件），但分发文件存在**未提交**改动时一律失败；`--release` 则把“固定点描述自己的提交 / 工作树是固定点或已提交后继”换成更严格的“固定点固定本树内容 / 工作树构建出固定内容”。
 
-源码贡献者可运行 `npm ci`、`npm run release:pack` 和 `npm run pack:check`。不同 Node / npm 的 tarball 压缩字节可能不同；需要跨环境比较本机重建内容时使用 `npm run release:verify -- dist/dsh-evolution-0.2.23.tgz --content-only`。
+源码贡献者可运行 `npm ci`、`npm run release:pack` 和 `npm run pack:check`。不同 Node / npm 的 tarball 压缩字节可能不同；需要跨环境比较本机重建内容时使用 `npm run release:verify -- dist/dsh-evolution-0.2.24.tgz --content-only`。
 
 ## 相关文档
 

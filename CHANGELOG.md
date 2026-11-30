@@ -18,6 +18,21 @@ words `install` / `publish` (for example test file names) are allowed again,
 while real writes and irreversible operations stay denied. No host, persistence
 format, tool-surface shape or authorization source changes.
 
+## 0.2.24 — 稳定版
+
+`0.2.23` 的稳定后继：收口 `0.2.22` 之后积累的开放式审查修复（PR #117–#133）。相对 `0.2.23` 固定产物，分发内容改 `lib/capability-usage.js`、`lib/desktop-task-client.js`、`lib/desktop-task-host.js`、`lib/diagnostics.js`、`lib/domain-storage.js`、`lib/event-log-checkpoint.js`、`lib/guard.js`、`lib/index.js`、`lib/orchestrator.js`、`lib/promoted-sharing.js`、`lib/registration.js`、`lib/self-evolution-review.js`、`docs/audit/replay/capability-usage.mjs`、`scripts/doctor.mjs`、`scripts/import-evolution-data.mjs`、`scripts/migrate-experience-store.mjs`、`scripts/setup-experience.mjs`、`scripts/shared-plugins.mjs`，并把 `package.json#files` 中重复的一条白名单条目（`docs/audit/replay/capability-usage.mjs`）去重——条目数仍为 74，加上版本号与随包文档（`README.md`、`COMPATIBILITY.md`、`CHANGELOG.md`、`RELEASE.md`）。持久化 schema 与 schema 版本、工具名与参数结构、授权来源、Host-only 晋升、Cordis 信任根、`engines` 与 `peerDependencies`（八个宿主）均未改变，`0.2.19` 的 floor 降级边界不变；八项晋升门禁的数量与标识未变，但 `noOrphans` 判定收紧（见下）。
+
+- **调用方契约变化（需要调用方补充输入）：`noOrphans` 要求显式声明 `orphanResources`。** 0.2.23 里省略 `orphanResources` 会被当成“无孤儿”，晋升可继续进行；0.2.24 改为省略字段即未证明，`noOrphans` 门禁失败并给出完整提示。无孤儿传 `["none"]`（`["none"]` 在 0.2.23 不会通过门禁——当时只认空数组——所以它是本版本新增的放宽；旧的 `[]` 仍然算干净）；传 `null` 时 `evolution_measure` 会把它归一成空数组，与 0.2.23 旧调用方同语义。门禁数量与其它七项判定不变。已知不一致（待后续版本统一）：门禁层把 `null` 当未证明，而 measure 入口先把 `null` 归一为 `[]`。
+- **守卫 fail-closed 扩面（行为收紧，不需要新输入）。** `lib/guard.js` 在既有判定内额外识别：换行 / CR 作为命令分隔符、`>|` 强制截断重定向、`tar -C` / `unzip -d` 的解包目标、`sed -i` 的全部被编辑操作数、`find -exec` / `-execdir` / `-ok` / `-okdir` 的内层命令、`python` / `ruby` / `perl` / `php` / `lua` 的 `-c` / `-e` / `-r` 内联代码、动态 verb（`$(…)`、反引号、`$V`）的全部操作数，以及 `command` / `env` / `nohup` / `nice` / `time` / `timeout` / `setsid` 等包装前缀（剥离包装词与前导 `VAR=…` 赋值后按真实命令词判定）。此前能执行的一部分 shell 写入现在会被拒绝；只读命令（`cat` / `grep` / `ls` / `git status` 等）不受影响。发布前复审发现 `696f6ad` 把“跳过前导赋值”变成只在后面跟着包装词时才生效，导致 `X=1 cp … <trust root>` 从拒绝变成放行（`0.2.23` 是拒绝的）；本次修复恢复无条件剥离，并在 `test/guard-coverage-trust-root-direct-writes.test.mjs` 固定 58 条取自 `v0.2.23` 实测拒绝行为的单调性样本。授权字段仍只取宿主注入的 `exec.operationContext` / `exec.context`。
+
+- **晋升与回滚恢复。** `canary-observing` 阶段的回归回滚在触碰目标前先把 rollback intent 持久化，重启时校验 intent 并按原意图重放同一幂等回滚；回滚完成后先落有界 terminal receipt、再清理 journal，已有有效 receipt 的重启只清理 journal。未知阶段、边界违规、损坏的 intent / receipt 与 `rollback-failed` 一律拒绝猜测并保留现场，doctor 与 canary 读取共用同一分类。
+- **doctor 宿主归因与跨 profile 一致性。** 官方便携 CLI wrapper 与启动分支改为有界解析，无法归因时在证据里写明 reason，并按 consumer profile 归因兼容性；新增 `host.profile-version-consistency`（跨 profile 安装版本落差，给出逐 profile 重装命令且 `recoverable: false`）与 `promotion.usage`（usage 投影覆盖）两个 check，check 项数由 29 增至 31（repair 仍 6、degradedCapability 仍 5）；工具恢复写独立事实并按 clean exit 与未解决损失收敛。doctor 的 shell / 选项边界、profile 名校验与 CLI help 与 bin 名对齐同步收口。
+- **usage 投影覆盖判定。** absent、invalid、legacy-coverage、stale、incomplete 投影统一记为 unknown，只有可用证据才参与计数，已记录的正数仍有效；覆盖不足时不能确认实测零值。运行时只在显式审计时读取投影，无后台扫描、定时器或模型调用。
+- **Desktop 任务通道的取消与关闭。** 取消落地早于请求写入时不再等待，ACP 客户端在调用被取消后不再继续等待，关闭路径会等待在途清理重试并关闭通道；宿主在取消、关闭与在途清理之间收敛，不再把未证实的清理报告为终局。
+- **存储与诊断边界。** 归档锁与 ownership claim 按既有分类器统一判定（不新增第二条协议），事件日志 floor 的补完截断有界，`retention` 与冷档案的恢复边界按同一事实口径收口；`lib/index.js` 在 Include 加载任何子项之前恢复中断的晋升事务。
+- **发布门禁（不随包分发）。** 新增 `scripts/release/verify-syntax.mjs`，在 `package` job 中解析每个被分发的模块；它不在分发白名单内，改变的是发布门禁而非用户可见契约。
+- **验证。** 全量 2,669 项 / 2,667 通过 / 0 失败 / 2 跳过（`NODE_OPTIONS=--max-old-space-size=4096 npm test`）。八个宿主（`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2`、`0.2.2-rc.1` 至 `0.2.2-rc.5`，后五者 `--no-hmr --experience-evolution`）针对本版本固定 tarball 重新验收：五个 rc 宿主各 25/25，其余三个各 21/21，`doctor-final` 均为 `healthy`；逐宿主记录见 `docs/evidence/dsh-*.json`，`RELEASE.md` 第 1、4.1 节给出固定点与证据路径。
+
 ## 0.2.23 — 稳定版
 
 `0.2.22` 的稳定后继：收口第十四轮进化闭环耗时研究（PR #101）与跨入口替换、consumer 会话回收、doctor 宿主解析和验收抖动修复（PR #109–#112）。相对 `0.2.22` 固定产物，分发内容改 `lib/diagnostics.js`、`lib/promoted-consumer.js`、`lib/promoted-sharing.js`、`lib/promotion-include.js`、`lib/self-evolution-review.js`、`scripts/shared-plugins.mjs`，新增 `lib/promoted-consumer-gc.js`，加上版本号与随包文档（`README.md`、`RELEASE.md`、`CHANGELOG.md`）；持久化 schema 与 schema 版本、工具名与参数结构、授权来源、八项晋升门禁、Host-only 晋升、Cordis 信任根、`engines` 与 `peerDependencies`（八个宿主）均未改变。
