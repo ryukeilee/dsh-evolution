@@ -12,6 +12,7 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
+  admitTaskSessions,
   aggregateSessions,
   answerMatches,
   assertIsolatedHome,
@@ -2012,4 +2013,126 @@ test('the preview wrapper mounts the exact Host body through an ESM plugin', asy
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+function repairRows({ baselineCorrect = false, baselineReadComplete = true, candidateCorrect = true, candidateReadComplete = true, count = 3 } = {}) {
+  const baseline = Array.from({ length: count }, () => ({
+    ok: true, correct: baselineCorrect, taskReadsComplete: baselineReadComplete,
+  }));
+  const candidate = Array.from({ length: count }, () => ({
+    ok: true, correct: candidateCorrect, taskReadsComplete: candidateReadComplete,
+  }));
+  return { baseline, candidate };
+}
+
+function repairTask() {
+  return normalizeTask({
+    id: 'read-long-line',
+    prompt: 'read a.json and report the sentinel',
+    expect: 'sentinel-a',
+    mode: 'repair',
+    reads: [{ path: '/tmp/a.json', token: 'sentinel-a' }],
+  });
+}
+
+function repairArtifactFromRows(rows, { task = repairTask(), runs = 3 } = {}) {
+  const host = 'return { name: "complete-line", inject: ["tools"], apply() {} };';
+  const toSession = (row, side) => ({
+    ...sessionRow({ side, turns: 8, toolCalls: 5, tokens: 20000, durationMs: 20000 }),
+    correct: row.correct,
+    taskReadsComplete: row.taskReadsComplete,
+    ok: row.ok,
+  });
+  return buildTaskBenefitArtifact({
+    taskId: 'task-repair',
+    task,
+    candidateHost: host,
+    model: 'opencode-go/deepseek-v4.1-flash',
+    host: { dsh: '0.2.2-rc.3', cordis: '4.1.0' },
+    runs,
+    baseline: rows.baseline.map((row) => toSession(row, 'baseline')),
+    candidate: rows.candidate.map((row) => toSession(row, 'candidate')),
+    adoption: { sessionsUsingCandidate: 0, sessionsExercised: runs },
+  });
+}
+
+test('E10 repair admission accepts baseline wrong/read-complete and candidate correct/read-complete', () => {
+  const rows = repairRows();
+  const admission = admitTaskSessions({ mode: 'repair', ...rows, attemptLog: [] });
+  assert.equal(admission.ok, true);
+  assert.equal(admission.code, null);
+  const artifact = repairArtifactFromRows(rows);
+  const binding = { hostSha256: artifact.candidateHostSha256, taskId: 'task-repair', improvement: 'context-policy', applicability: { dsh: '0.2.2-rc.3', cordis: '4.1.0' } };
+  const verdict = validateTaskBenefit(artifact, binding);
+  assert.equal(verdict.ok, true, verdict.issues.join('; '));
+  assert.equal(verdict.benefit, true);
+  assert.equal(verdict.artifact.qualityBenefit, true);
+});
+
+test('E10 repair admission rejects a baseline row that did not complete the task reads', () => {
+  const rows = repairRows();
+  rows.baseline[1] = { ok: true, correct: false, taskReadsComplete: false };
+  const admission = admitTaskSessions({ mode: 'repair', ...rows, attemptLog: [] });
+  assert.equal(admission.ok, false);
+  assert.match(admission.reason, /read|task reads/i);
+});
+
+test('E10 repair admission rejects a candidate row that answered incorrectly', () => {
+  const rows = repairRows();
+  rows.candidate[2] = { ok: true, correct: false, taskReadsComplete: true };
+  const admission = admitTaskSessions({ mode: 'repair', ...rows, attemptLog: [] });
+  assert.equal(admission.ok, false);
+  assert.equal(admission.code, 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT');
+});
+
+test('E10 repair admission treats a fully correct baseline as baseline-recovered', () => {
+  const rows = repairRows({ baselineCorrect: true });
+  const admission = admitTaskSessions({ mode: 'repair', ...rows, attemptLog: [] });
+  assert.equal(admission.ok, true);
+  assert.equal(admission.basis, 'baseline-recovered');
+  const artifact = repairArtifactFromRows(rows);
+  const binding = { hostSha256: artifact.candidateHostSha256, taskId: 'task-repair', improvement: 'context-policy', applicability: { dsh: '0.2.2-rc.3', cordis: '4.1.0' } };
+  const verdict = validateTaskBenefit(artifact, binding);
+  assert.equal(verdict.ok, true, verdict.issues.join('; '));
+  assert.equal(verdict.benefit, false);
+});
+
+test('E10 efficiency admission keeps the paired-correct contract', () => {
+  const rows = {
+    baseline: [
+      { ok: true, correct: true, taskReadsComplete: true },
+      { ok: true, correct: true, taskReadsComplete: null },
+      { ok: true, correct: true, taskReadsComplete: true },
+    ],
+    candidate: [
+      { ok: true, correct: true, taskReadsComplete: true },
+      { ok: true, correct: true, taskReadsComplete: true },
+      { ok: true, correct: true, taskReadsComplete: true },
+    ],
+  };
+  const admission = admitTaskSessions({ mode: 'efficiency', ...rows, attemptLog: [] });
+  assert.equal(admission.ok, true);
+  assert.equal(admission.basis, 'paired-correct');
+  const rejected = admitTaskSessions({
+    mode: 'efficiency',
+    baseline: rows.baseline,
+    candidate: [{ ok: true, correct: false, taskReadsComplete: true }, rows.candidate[1], rows.candidate[2]],
+    attemptLog: [],
+  });
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.code, 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT');
+});
+
+test('E10 normalizeTask validates repair mode and requires reads', () => {
+  assert.throws(() => normalizeTask({ id: 'ok', prompt: 'p', expect: 'e', mode: 'speed' }), /task\.mode/);
+  assert.throws(() => normalizeTask({ id: 'ok', prompt: 'p', expect: 'e', mode: 'repair' }), /task\.reads/);
+  const task = normalizeTask({
+    id: 'ok',
+    prompt: 'p',
+    expect: 'e',
+    mode: 'repair',
+    reads: [{ path: '/tmp/a.txt', token: 'e' }],
+  });
+  assert.equal(task.mode, 'repair');
+  assert.equal(task.reads.length, 1);
 });
