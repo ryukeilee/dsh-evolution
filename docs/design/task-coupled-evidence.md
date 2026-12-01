@@ -1,8 +1,9 @@
 # Task-coupled evidence（成对真实会话收益证据）
 
-状态：契约、门禁与 **producer** 已实现（2026-11-18）；端到端隔离验收由
-`scripts/acceptance/run-task-benefit-loop.mjs` 执行，证据见
-`docs/evidence/task-benefit-0.2.2-rc.3-20261118.json`。本文是 `promotionGates.taskBenefit`
+状态：`efficiency` 维度的契约、门禁与 **producer** 已实现（2026-11-18），证据见
+`docs/evidence/task-benefit-0.2.2-rc.3-20261118.json`；`repair` 维度只有契约（内核校验、条件门禁
+与计划/宿主绑定规则），还没有真实模型的 repair 证据。端到端隔离验收由
+`scripts/acceptance/run-task-benefit-loop.mjs` 执行。本文是 `promotionGates.taskBenefit`
 与 producer 的契约来源。
 
 ## 1. 为什么需要它
@@ -35,16 +36,21 @@
 }
 ```
 
-判定（全部为必要项）：
+判定按计划声明的维度给出（`verification.task.mode`，缺省 `efficiency`，见 §3.2），下列为必要项：
 
-- 每个会话在两侧都必须正确（`correct === sessions`）；两侧会话数相同且 ≥3。
+- 正确性：`efficiency` 要求每个会话在两侧都正确（`correct === sessions`）；`repair` 要求 baseline
+  每个会话都答错、candidate 每个会话都答对，部分正确（`0 < correct < sessions`）是契约违规而不是
+  部分收益。两侧会话数相同且 ≥3。
 - 机制确实运行：`improvement: "tool"` 要求 `sessionsUsingCandidate >= 1`；
   `improvement: "context-policy"` 要求 `sessionsExercised >= 1`。
-- `candidate.turns < baseline.turns` 或 `candidate.toolCalls < baseline.toolCalls`。
-- 无实质回归：failures 不增加；tokens ≤ `max(baseline*1.05, baseline+2000)`；
+- `efficiency` 还要求 `candidate.turns < baseline.turns` 或 `candidate.toolCalls < baseline.toolCalls`；
+  `repair` 由正确性判定，不以轮次或调用下降为前提。
+- 无实质回归（两个维度相同，不放宽）：failures 不增加；tokens ≤ `max(baseline*1.05, baseline+2000)`；
   durationMs ≤ `max(baseline*1.25, baseline+60000)`。
 - 绑定：`candidateHostSha256` 必须等于 Trial 记录的 `record.composition.hostSha256`；
   `host.dsh`/`host.cordis` 必须等于当前宿主；`taskId` 必须等于本次 Desktop 任务。
+- 没有声明维度的历史 artifact 保持原有字节，所有读取方都按 `efficiency` 解析；`qualityBenefit`
+  只出现在 repair artifact 上。
 
 `tokens` 是模型账单，不是 DSH 原生计量：producer 把每个决策轮的
 `input + output + cache.read` 相加（`model-bridge.mjs` 转发给 `opencode run`，模型与生产 ACP
@@ -85,9 +91,38 @@ profile 相同）。artifact 里的 `tokenBasis` 记录这一点，校验器忽�
 - 绑定不变：内核仍逐项校验 `taskId`、`candidateHostSha256`、`task.id`、prompt/expect 摘要、
   `runs`、宿主版本与两侧正确性。会话隔离被保住，操作者为“这次运行就是它声明的运行”负责——这与
   `revalidate --evidence` 处于同一信任级别，见 §5。
-- 只有能缩短真实路径（轮次或工具调用下降）的能力才可能通过 `taskBenefit`；纯粹的“预防一次非法
-  调用”在没有减少轮次/调用时不构成收益。producer 只写入测量事实，收益判定由校验器
-  （`validateTaskBenefit`）给出。
+
+### 3.2 两个收益维度：`efficiency` 与 `repair`
+
+`taskBenefit` 有两个维度，由计划里的 `verification.task.mode` 选择；producer 只写入测量事实，
+收益判定由校验器（`validateTaskBenefit`）给出。
+
+- `efficiency`（缺省）：同一任务的真实路径确实变短（轮次或工具调用下降），且两侧都答对。纯粹的
+  “预防一次非法调用”在没有减少轮次/调用时不构成收益。
+- `repair`：baseline 每个会话答错而 candidate 每个会话答对，机制确实运行，成本预算不变。它证明的
+  是“同一任务、同一模型、同一工具面下从错到对”，与“更快”无关，因此不要求轮次下降。
+
+维度必须由计划在运行**之前**声明，不能由 artifact 事后声称。baseline 偶发失败在 `efficiency` 下是
+契约违规（两侧都必须答对）；若允许把它重读为收益，一次模型抖动就会变成一次晋升，也无法区分
+“候选修好了”与“基线这次没答出来”。同理，声明的 repair 若没有在 baseline 上复现出失败，结论是
+**没有收益**（`the declared repair did not reproduce in the baseline`），而不是无效证据：那次运行
+仍然真实发生并绑定到本候选，只是没有证明任何东西。宿主在 `evolution_measure` 之前核对的也是同一件
+事——artifact 声明的维度必须等于计划声明的维度（缺省都按 `efficiency`），不一致即
+`E_DESKTOP_TASK_EVIDENCE_MISMATCH`。
+
+repair 计划因此还受两条额外约束，它们决定“候选是否真的被要求回答一次”：必须声明
+`verification.workload`（确定性 workload probe 是 repair 的第二层证据，见下）且 `repetitions`
+固定为 5；context-policy repair 的 workload target 步不得声明 `candidateName`（否则载荷本身决定
+答案，测到的就不再是候选）。`verification.functionalCheck` 对两类计划都仍然必填。
+
+repair 的收益只建在正确性上，所以门禁在八项无条件证据与既有 `workflowBenefit` / `taskBenefit`
+之外，还要求确定性 probe 的 workload 目标步从错到正（`workload.quality`）且全部 control 步稳定
+（`controlStable`）。这是由声明的维度触发的条件门禁 `qualityControl`，`efficiency` 证据的门禁
+标识与判定逐项不变。repair 结论因此还带上正确性 delta，效率结论的键集与字节不变。canary 与
+`functionalCheck` 的复验、所有者显式确认、probe 的安全策略与成本
+预算（failures 不增、tokens ≤ `max(baseline*1.05, baseline+2000)`、durationMs ≤
+`max(baseline*1.25, baseline+60000)`，probe 自身的 25% / 5 ms 与 4× + 1024 B 预算）都不因 repair
+而放宽。
 
 ## 4. context-policy 的功能复验
 
@@ -144,11 +179,24 @@ plain object → `o{...}`，不支持或不可计算的形状 → `x`。这取�
 
 通道是同一 OS 用户可写的传输层，不是授权边界（与 `desktop-tasks` 其余文件相同）。
 kernel 只验证结构、绑定与内部一致性，不能证明 harness 的诚实性；这与
-`shared-plugins.mjs revalidate --evidence <file>` 处于同一信任级别。真正的晋升权威仍然是
-8+ 项门禁与所有者显式确认；taskBenefit 只让“workflow 声明”不再能靠自测通过。
+`shared-plugins.mjs revalidate --evidence <file>` 处于同一信任级别。真正的晋升权威仍然是八项
+无条件门禁、由声明触发的条件门禁（`workflowBenefit` / `taskBenefit` / `qualityControl`）与所有者
+显式确认；taskBenefit 只让“workflow 声明”不再能靠自测通过。
 
-## 6. 仍然未知
+## 6. 能证明什么，不能证明什么
 
+repair 证据能证明的是：同一任务、同一模型、同一工具面下，baseline 在每个会话都答错，而候选在
+每个会话都答对；配合 `qualityControl`，确定性 probe 的目标步也从错到正。它不能证明其他任务不受
+影响——覆盖只有两层，probe 的 control 步与 canary 观测，超出这两层的回归不在任一层的检查范围内。
+
+repair 还有一处它自己特有的边界：在允许 shell 或 `grep` 的 profile 上，baseline 可能自己从别处
+读出答案，“已修好的候选”与“没修好但基线自己恢复了”看起来完全一样。repair 场景因此必须把当时的
+工具面与证据一起记录（模型、宿主版本与工具面共同构成这份证据的适用范围），否则同一份结论无法
+判断在哪套权限下成立。
+
+## 7. 仍然未知
+
+- repair 维度尚无真实模型取证：本文只描述它的契约，没有任何 repair 结论由实际运行支撑。
 - 三个或五个会话仍不构成统计置信区间；它证明的是“在这组真实任务上可重复的成本方向”，不是长期使用率。
 - token 差异包含 provider 提示缓存命中状态；producer 记录的是真实账单，不是因果分解。
 - `functionalCheck` 只能检查可观察的输出变换；纯 prompt 注入型 context policy 若无法用只读工具
