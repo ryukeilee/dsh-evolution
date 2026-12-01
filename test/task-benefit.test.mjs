@@ -6,13 +6,23 @@
 // pins the artifact contract, the derived verdict, and the gate/plan rules that
 // keep a capability self-test from standing in for it.
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
+  EvolutionOrchestrator,
   normalizeImprovement,
   promotionGates,
   validateTaskBenefit,
 } from '../lib/orchestrator.js';
 import { validateTaskRequest } from '../lib/desktop-task-protocol.js';
+import {
+  HOST_CODE, execFor, orchestratorContext, promotionPaths, unitPromotionRuntime,
+} from './orchestrator-durability-fixtures.mjs';
 
 const HOST_SHA = 'a'.repeat(64);
 const PROMPT_SHA = 'b'.repeat(64);
@@ -342,4 +352,287 @@ test('a credential cut by the field length bound is still redacted', () => {
   assert.equal(result.ok, true, result.issues.join('; '));
   assert.equal(result.artifact.host.dsh.includes('sk-'), false);
   assert.ok(result.artifact.host.dsh.length <= 80);
+});
+
+// ---------------------------------------------------------------------------
+// The repair dimension (quality benefit)
+//
+// Efficiency evidence compares two correct paths and asks which is shorter. It
+// cannot describe the case the channel was built for: the baseline is *wrong*
+// (a truncated read line hides the value the task asks for) and the candidate
+// answers correctly. Every earlier reader required all-correct sessions on both
+// sides, so that measurement was a contract violation, `measure()` derived
+// `repeatable: false`, and the producer could not even emit the artifact.
+//
+// The mode is declared by the plan, never inferred from the numbers: an
+// accidental baseline failure must not turn into a quality claim after the run.
+function repairArtifact(overrides = {}) {
+  return {
+    schemaVersion: 1,
+    kind: 'paired-real-session',
+    complete: true,
+    taskId: 'task-abc',
+    task: { id: 'read-long-line', promptSha256: PROMPT_SHA, expectSha256: EXPECT_SHA, mode: 'repair' },
+    candidateHostSha256: HOST_SHA,
+    model: 'opencode-go/deepseek-v4.1-flash',
+    host: { dsh: '0.2.2-rc.3', cordis: '4.1.0' },
+    runs: { baseline: 5, candidate: 5 },
+    // The baseline read every file and still answered incorrectly, and the
+    // candidate did not save a turn: a repair claim is not a cost claim.
+    baseline: { sessions: 5, correct: 0, failures: 0, turns: 20, toolCalls: 30, tokens: 100000, durationMs: 60000 },
+    candidate: { sessions: 5, correct: 5, failures: 0, turns: 20, toolCalls: 30, tokens: 101000, durationMs: 61000 },
+    adoption: { sessionsUsingCandidate: 0, sessionsExercised: 5 },
+    ...overrides,
+  };
+}
+
+test('E1 a declared repair proves a quality benefit without any cost gain', () => {
+  const result = validateTaskBenefit(repairArtifact(), contextPolicy);
+  assert.equal(result.ok, true, result.issues.join('; '));
+  assert.equal(result.benefit, true);
+  assert.equal(result.artifact.qualityBenefit, true);
+  assert.equal(result.artifact.correctness.baseline, false);
+  assert.equal(result.artifact.correctness.candidate, true);
+  assert.equal(result.artifact.task.mode, 'repair');
+  // The cost dimensions are still recorded facts, just not the claim.
+  assert.equal(result.artifact.improved, false);
+  assert.equal(result.artifact.regression, false);
+});
+
+test('E2 a repair claim still needs every candidate session to be correct', () => {
+  const result = validateTaskBenefit(repairArtifact({ candidate: { ...repairArtifact().candidate, correct: 4 } }), contextPolicy);
+  assert.equal(result.ok, false);
+  assert.equal(result.benefit, false);
+  assert.equal(result.artifact.qualityBenefit, false);
+  assert.match(result.issues.join(' '), /every candidate session must answer the task correctly/);
+});
+
+test('E3 a partially failing baseline is refused instead of being read as a repair', () => {
+  const result = validateTaskBenefit(repairArtifact({ baseline: { ...repairArtifact().baseline, correct: 2 } }), contextPolicy);
+  assert.equal(result.ok, false);
+  assert.equal(result.benefit, false);
+  assert.equal(result.artifact.qualityBenefit, false);
+  assert.match(result.issues.join(' '), /needs every baseline session to answer incorrectly/);
+});
+
+test('E4 the efficiency contract keeps its exact wording for a failing baseline', () => {
+  const efficiency = repairArtifact({ task: { id: 'read-long-line', promptSha256: PROMPT_SHA, expectSha256: EXPECT_SHA } });
+  const result = validateTaskBenefit(efficiency, contextPolicy);
+  assert.equal(result.ok, false);
+  assert.equal(result.benefit, false);
+  assert.deepEqual(result.issues, ['every session on both sides must answer the task correctly']);
+  assert.equal(rangeMissing(result.artifact), true, 'an artifact without a declared mode must not grow new keys');
+});
+
+test('E5 a repair that does not reproduce is a negative result, not an invalid artifact', () => {
+  const result = validateTaskBenefit(repairArtifact({ baseline: { ...repairArtifact().baseline, correct: 5 } }), contextPolicy);
+  assert.equal(result.ok, true, result.issues.join('; '));
+  assert.equal(result.benefit, false);
+  assert.equal(result.artifact.qualityBenefit, false);
+  assert.match(result.artifact.issues.join(' '), /did not reproduce in the baseline/);
+});
+
+test('E5 the declared mode is a bounded two-value contract', () => {
+  const invalid = validateTaskBenefit(repairArtifact({ task: { ...repairArtifact().task, mode: 'speed' } }), contextPolicy);
+  assert.equal(invalid.ok, false);
+  assert.match(invalid.issues.join(' '), /taskBenefit\.task\.mode must be "efficiency" or "repair"/);
+  const efficiency = validateTaskBenefit(repairArtifact({
+    task: { ...repairArtifact().task, mode: 'efficiency' },
+    baseline: { ...repairArtifact().baseline, correct: 5 },
+    candidate: { ...repairArtifact().candidate, turns: 15, toolCalls: 20 },
+  }), contextPolicy);
+  assert.equal(efficiency.ok, true);
+  assert.equal(efficiency.benefit, true, 'an explicit efficiency mode keeps the original contract');
+  assert.equal(Object.hasOwn(efficiency.artifact, 'qualityBenefit'), false, 'an efficiency artifact carries no repair verdict key');
+});
+
+function rangeMissing(artifact) {
+  return !Object.hasOwn(artifact, 'qualityBenefit') && !Object.hasOwn(artifact.task, 'mode');
+}
+
+async function repairWorkspace(t) {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'evo-task-repair-'));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const paths = promotionPaths(root);
+  paths.promotionRuntime = unitPromotionRuntime();
+  paths.memoryPath = path.join(root, 'memory.json');
+  await fsp.writeFile(paths.compositionPath, '[]\n');
+  const warnings = [];
+  const ctx = orchestratorContext(warnings);
+  const live = new Set();
+  let sequence = 0;
+  ctx.dynamicCordisRunner = {
+    snapshot: () => [...live].map((pluginId) => ({ pluginId, packages: [] })),
+    define: () => {
+      sequence += 1;
+      const pluginId = `repair-plugin-${sequence}`;
+      live.add(pluginId);
+      return { pluginId, packageId: `repair-package-${sequence}` };
+    },
+    run: async () => ({ ok: true, status: 'active' }),
+    stop: async (_agent, pluginId) => { live.delete(pluginId); return { ok: true }; },
+    undefine: async (_agent, pluginId) => { live.delete(pluginId); return { ok: true }; },
+    inspectPackage: () => ({ code: { host: HOST_CODE } }),
+  };
+  const core = new EvolutionOrchestrator(ctx, {
+    ...paths,
+    startupDrift: false,
+    driftStatePath: path.join(root, 'drift.json'),
+    runtimeVersions: { host: '0.2.2-rc.3', cordis: '4.1.0', evolution: '0.2.30' },
+  });
+  const exec = execFor('repair-owner');
+  const proposed = core.propose({
+    why: 'a truncated read line hides the value the task asks for, so the answer is incomplete',
+    target: 'read truncation repair',
+    impactScope: ['acp'],
+    successMetrics: ['correct'],
+    improvement: 'context-policy',
+    benefitModel: { kind: 'workflow' },
+  }, exec);
+  const record = core.experiments.get(proposed.experimentId);
+  await core.trial({
+    experimentId: record.id,
+    composition: { name: 'repair', purpose: 'serve the complete line', code: { host: HOST_CODE } },
+  }, exec);
+  return { core, record, exec, warnings };
+}
+
+test('E6 measure() derives a repeatable, regression-free measurement from a repair artifact', async (t) => {
+  const { core, record, exec } = await repairWorkspace(t);
+  const artifact = repairArtifact({ taskId: record.id, candidateHostSha256: record.composition.hostSha256 });
+  const measured = core.measure({
+    experimentId: record.id,
+    taskId: record.id,
+    observation: {
+      solvesProblem: false,
+      orphanResources: ['none'],
+      reversible: true,
+      cleanupEvidence: 'promotion disposes the Trial before the commit',
+      repeatable: false,
+      regressionPassed: false,
+      taskBenefit: artifact,
+    },
+  }, exec);
+  assert.equal(measured.ok, true);
+  assert.equal(measured.observation.taskBenefit.qualityBenefit, true);
+  assert.equal(measured.observation.solvesProblem, true);
+  assert.equal(measured.observation.repeatable, true);
+  assert.equal(measured.observation.regressionPassed, true);
+  assert.deepEqual(measured.observation.metrics, { taskSessions: 5, taskTurns: 20, taskToolCalls: 30, taskBenefit: 1 });
+  // The efficiency derivation is untouched: the same run without a repair mode
+  // is measurable but not repeatable, exactly as before this channel existed.
+  assert.equal(measured.gates.qualityControl, false, 'no workload probe means no quality control');
+});
+
+test('E6 an efficiency task artifact keeps the old repeatability rule byte for byte', async (t) => {
+  const { core, record, exec } = await repairWorkspace(t);
+  const artifact = repairArtifact({
+    taskId: record.id,
+    candidateHostSha256: record.composition.hostSha256,
+    task: { id: 'read-long-line', promptSha256: PROMPT_SHA, expectSha256: EXPECT_SHA },
+    baseline: { sessions: 5, correct: 5, failures: 0, turns: 20, toolCalls: 30, tokens: 100000, durationMs: 60000 },
+    candidate: { sessions: 5, correct: 5, failures: 0, turns: 15, toolCalls: 20, tokens: 90000, durationMs: 50000 },
+  });
+  const measured = core.measure({
+    experimentId: record.id,
+    taskId: record.id,
+    observation: { solvesProblem: false, orphanResources: ['none'], reversible: true, cleanupEvidence: 'disposed', taskBenefit: artifact },
+  }, exec);
+  assert.equal(measured.ok, true);
+  assert.equal(measured.observation.repeatable, true);
+  assert.equal(measured.observation.regressionPassed, true);
+  assert.equal(Object.hasOwn(measured.observation.taskBenefit, 'qualityBenefit'), false);
+});
+
+test('E7 the ninth gate appears only for a repair benefit and needs a stable quality control', () => {
+  const repairObservation = observation({
+    evidenceKind: 'task-coupled',
+    taskBenefit: { benefit: true, qualityBenefit: true, regression: false, mechanismRan: true },
+    probe: undefined,
+  });
+  const withoutProbe = promotionGates({ runtimeRecovered: true, proposal: { improvement: 'context-policy', benefitModel: { kind: 'workflow' } }, latestObservation: repairObservation });
+  assert.equal(withoutProbe.qualityControl, false);
+  assert.equal(withoutProbe.eligible, false);
+
+  const unstable = promotionGates({
+    runtimeRecovered: true,
+    proposal: { improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
+    latestObservation: observation({
+      evidenceKind: 'task-coupled',
+      taskBenefit: { benefit: true, qualityBenefit: true, regression: false, mechanismRan: true },
+      probe: { comparison: { benefitKind: 'workflow', controlStable: false, workload: { durationAcceptable: true, quality: true } } },
+    }),
+  });
+  assert.equal(unstable.workflowBenefit, true);
+  assert.equal(unstable.taskBenefit, true);
+  assert.equal(unstable.qualityControl, false);
+  assert.equal(unstable.eligible, false);
+
+  const proven = promotionGates({
+    runtimeRecovered: true,
+    proposal: { improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
+    latestObservation: observation({
+      evidenceKind: 'task-coupled',
+      taskBenefit: { benefit: true, qualityBenefit: true, regression: false, mechanismRan: true },
+      probe: { comparison: { benefitKind: 'workflow', controlStable: true, workload: { durationAcceptable: true, quality: true } } },
+    }),
+  });
+  assert.equal(proven.qualityControl, true);
+  assert.equal(proven.eligible, true);
+
+  // Efficiency evidence keeps the eight unconditional gates plus the existing
+  // workflow/task ones, with no ninth identifier.
+  const efficiency = promotionGates({
+    runtimeRecovered: true,
+    proposal: { improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
+    latestObservation: observation({ evidenceKind: 'task-coupled', taskBenefit: { benefit: true, regression: false, mechanismRan: true }, probe: undefined }),
+  });
+  assert.equal(Object.hasOwn(efficiency, 'qualityControl'), false);
+  assert.equal(efficiency.eligible, true);
+});
+
+// Every artifact that ships in docs/evidence was produced under the efficiency
+// contract. Re-running the validator over all of them, and pinning the bytes it
+// projects, is the differential that proves the repair channel added a mode
+// instead of relaxing the old one.
+const EVIDENCE_PINS = [
+  ['task-benefit-0.2.12-20261118.json', true, true, 0, [], [], '6f3a95c97bfd8c2ab9af35cc6cf16e0f6014c6ce47ec639f18e9f926423819fe'],
+  ['task-benefit-0.2.16-adoption-chain-20261123.json', true, true, 0, [], [], 'a9ee7ca54e1083719c320cb469c81da54c78aa01c00812f836920c5fa21e3ea0'],
+  ['task-benefit-0.2.16-capped-tail-20261124-run1-incomplete.json', false, false, 1, ['taskBenefit.complete must be true; an incomplete run is unknown, not zero'], ['the candidate side regressed failures, tokens or wall time beyond the budget'], '8de49e2614be222eaa8aec4e4091f468352ca00387fa10a4238ec1804e727dcb'],
+  ['task-benefit-0.2.16-capped-tail-20261124-run10-debug-source.json', true, true, 0, [], [], 'ad6535b9d1cc43bccc2809075ffa47724da49a7ed944bc78b99bb8bdd2329522'],
+  ['task-benefit-0.2.16-capped-tail-20261124-run11-pre-review.json', true, true, 0, [], [], '04b22291c93cb4a93e317ebfea67a231c5d23aac5a1fcff8ea44a1b00613f4fc'],
+  ['task-benefit-0.2.16-capped-tail-20261124-run12-pilot-turn.json', false, false, 1, ['taskBenefit.complete must be true; an incomplete run is unknown, not zero'], ['the candidate side regressed failures, tokens or wall time beyond the budget'], 'dc7b6855c576b326865ebc31b436a5238733dfa5a4a438ae9632f4d5fcf5a637'],
+  ['task-benefit-0.2.16-capped-tail-20261124-run14-pilot-turn.json', false, false, 1, ['taskBenefit.complete must be true; an incomplete run is unknown, not zero'], [], '2270c14f7e25c9301846cc0893a220aa29bf6f87745a15872a9ad5ec837d0439'],
+  ['task-benefit-0.2.16-capped-tail-20261124-run2-functional-check.json', true, true, 0, [], [], '64b48fa2ad93d33ffe85a7bb36159da365eaf8db71efe5f47c65a73e7c8328c1'],
+  ['task-benefit-0.2.16-capped-tail-20261124-run4-trial-check.json', true, false, 0, [], ['the candidate side regressed failures, tokens or wall time beyond the budget'], '0908daab078bd0bf020e7e350f12bc1d700b47463d2a47101085b58eef28f65e'],
+  ['task-benefit-0.2.16-capped-tail-20261124-run5-pilot-turn.json', false, false, 1, ['taskBenefit.complete must be true; an incomplete run is unknown, not zero'], [], 'f59dc4f074dae5eb77b0e15fe430f39570d0a845f3859ff3c7bb0e7001e7ea92'],
+  ['task-benefit-0.2.16-capped-tail-20261124.json', true, true, 0, [], [], 'aa6c807b4371dab69fd100662c9b9583594b0d7d89b67f7171d9531178842fbc'],
+  ['task-benefit-0.2.16-plan-driven-form-final-20261124.json', true, true, 0, [], [], '364a75793dcef1c7f3ddbd8026266a23f67e2a67daf2771cffa6c3769a9645e6'],
+  ['task-benefit-0.2.2-rc.3-20261118.json', true, true, 0, [], [], '152b3c4c91da97c505f6c2ba93bf14983d59c93ab1f2dbdcd4fdc62bbd4cfa80'],
+  ['task-benefit-0.2.2-rc.5-20261119.json', true, true, 0, [], [], '459ebb7aaf85740ff1410da55e8c96b909de3f9d8adeb4c293ef6cfa8813251f'],
+  ['task-benefit-0.2.2-rc.5-ptc-0.2.15-20261120.json', true, true, 0, [], [], 'd350503a6f77f3692e1f162f802234e48dccde64bcd28d483f30342f9d03579c'],
+  ['task-benefit-0.2.2-rc.5-ptc-20261120.json', true, true, 0, [], [], '85449fae855bd752158e758a39f1935113557d6e01eb41d36ecf9915acfd7764'],
+];
+
+test('E11 every shipped task-benefit artifact keeps its verdict and projection bytes', () => {
+  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'evidence');
+  for (const [file, ok, benefit, issueCount, issues, verdictIssues, digest] of EVIDENCE_PINS) {
+    const doc = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    const artifact = doc?.producer?.artifact;
+    assert.ok(artifact, `${file} must still carry the produced artifact`);
+    const result = validateTaskBenefit(artifact, {
+      hostSha256: artifact.candidateHostSha256 ?? null,
+      taskId: artifact.taskId ?? null,
+      improvement: artifact.improvement ?? 'context-policy',
+      applicability: artifact.host ?? null,
+    });
+    assert.equal(result.ok, ok, `${file}: ${result.issues.join('; ')}`);
+    assert.equal(result.benefit, benefit, file);
+    assert.equal(result.issues.length, issueCount, `${file}: ${result.issues.join('; ')}`);
+    assert.deepEqual(result.issues.slice(0, issues.length), issues, file);
+    assert.deepEqual(result.verdictIssues.slice(0, verdictIssues.length), verdictIssues, file);
+    const stable = crypto.createHash('sha256').update(JSON.stringify(result.artifact)).digest('hex');
+    assert.equal(stable, digest, `${file} projection changed; the efficiency contract must stay byte-identical`);
+    assert.equal(rangeMissing(result.artifact), true, `${file} must not gain the repair keys`);
+  }
 });
