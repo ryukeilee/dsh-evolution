@@ -15,6 +15,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   EvolutionOrchestrator,
+  conclusionMetrics,
   normalizeImprovement,
   promotionGates,
   validateTaskBenefit,
@@ -589,6 +590,40 @@ test('E7 the ninth gate appears only for a repair benefit and needs a stable qua
   });
   assert.equal(Object.hasOwn(efficiency, 'qualityControl'), false);
   assert.equal(efficiency.eligible, true);
+});
+
+test('E7 the shared conclusion projects the correction delta only for a repair benefit', () => {
+  const before = { sessions: 5, correct: 0, failures: 0, turns: 20, toolCalls: 30, tokens: 100000, durationMs: 60000 };
+  const after = { sessions: 5, correct: 5, failures: 0, turns: 18, toolCalls: 27, tokens: 90000, durationMs: 50000 };
+  // The correction is projected from the validated artifact itself: a repair
+  // measurement always carries a workload probe, so the probe basis is what the
+  // projection would otherwise use and it has no session counts.
+  const repairTask = { benefit: true, qualityBenefit: true, mechanismRan: true, regression: false,
+    baseline: { ...before }, candidate: { ...after } };
+  const observationWith = (taskBenefit) => ({
+    solvesProblem: true,
+    evidenceKind: 'task-coupled',
+    taskBenefit,
+    beforeMetrics: { ...before },
+    afterMetrics: { ...after },
+  });
+  const repair = conclusionMetrics({
+    decision: { kind: 'benefit', source: 'measure' },
+    latestObservation: observationWith(repairTask),
+  });
+  assert.deepEqual(repair, {
+    failuresDelta: 0, turnsDelta: -2, toolCallsDelta: -3, tokensDelta: -10000, durationMsDelta: -10000, correctDelta: 5,
+  });
+  // An efficiency artifact never sets qualityBenefit, so its conclusion keeps
+  // the historical key set and bytes even when both sides carry `correct`.
+  const efficiencyArtifact = { benefit: true, mechanismRan: true, regression: false,
+    baseline: { ...before }, candidate: { ...after } };
+  const efficiency = conclusionMetrics({
+    decision: { kind: 'benefit', source: 'measure' },
+    latestObservation: observationWith(efficiencyArtifact),
+  });
+  assert.equal(Object.hasOwn(efficiency, 'correctDelta'), false);
+  assert.deepEqual(Object.keys(efficiency), ['failuresDelta', 'turnsDelta', 'toolCallsDelta', 'tokensDelta', 'durationMsDelta']);
 });
 
 // Every artifact that ships in docs/evidence was produced under the efficiency
