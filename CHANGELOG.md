@@ -24,8 +24,8 @@ format, tool-surface shape or authorization source changes.
 
 - **任务耦合证据的 repair 维度。** 计划可用 `verification.task.mode: "repair"` 声明质量修复维度；默认仍为 `efficiency`，未声明时行为与旧版完全相同。
 - **按声明维度派生重复性。** `measure()` 按计划声明的维度判定任务耦合证据的重复性：同时存在 probe 时，由 probe 的重复性共同判定；只有任务证据时，repair 由 `qualityBenefit`（baseline 全错、candidate 全对）与至少 3 次运行蕴含，不要求轮次下降。efficiency 路径判定不变。
-- **条件质量门禁与结论。** 当 `observation.taskBenefit.qualityBenefit === true` 时，晋升门禁追加 `qualityControl`，要求确定性 workload 探针由错转对且 control 稳定；共享结论仅在 repair 收益下携带 `correctDelta`。`qualityBenefit` 与 `correctDelta` 是新增可选输入，不是破坏性变更；未声明 `mode` 时，既有 repair-relevant 证据投影逐字节不变，计划声明 `mode` 时才携带该字段。
-- **负结果边界。** repair 场景的 baseline 全对时会如实记为 “did not reproduce”；`docs/evidence/task-repair-0.2.24-20261202-insufficient.json` 是 0.2.24 的既有先例，不代表 0.2.25 的自我进化结果。
+- **条件质量门禁与结论。** 当 `observation.taskBenefit.qualityBenefit === true` 时，晋升门禁追加 `qualityControl`，要求确定性 workload 探针由错转对且 control 稳定；共享结论仅在 repair 收益下携带 `correctDelta`。新增的可选输入只有 `verification.task.mode`；`qualityBenefit` 与 `correctDelta` 由内核按测量事实派生并写出，不能由 artifact 事后声明，因此是纯增量、不是破坏性变更；未声明 `mode` 时，既有 repair-relevant 证据投影逐字节不变，计划声明 `mode` 时才携带该字段。
+- **负结果边界。** repair 场景的 baseline 全对时会如实记为 “did not reproduce”，不产生收益证据。`docs/evidence/task-repair-0.2.24-20261202-insufficient.json` 是另一条负结果路径的既有记录：那一次保留的 repair 会话未满足 repair 正确性契约（`E_ACCEPTANCE_SESSION_NOT_COMPLIANT`），因此没有进入门禁判定；它既不是 “did not reproduce” 的端到端取证，也不代表 0.2.25 的自我进化结果。
 - **验证。** 全量测试 2,698 项 / 2,696 通过 / 0 失败 / 2 跳过（`NODE_OPTIONS=--max-old-space-size=4096 npm test`）。八个宿主（0.2.0-rc.2、0.2.1-alpha.1、0.2.1-rc.2、0.2.2-rc.1 至 0.2.2-rc.5，后五者 `--no-hmr --experience-evolution`）针对 0.2.25 固定 tarball 重新验收：三个旧宿主各 21/21，五个 rc 宿主各 25/25，`doctor-final` 均为 `healthy`、退出码 0；逐宿主记录见 `docs/evidence/dsh-*.json`，`RELEASE.md` 第 1、4.1 节给出固定点与证据路径。
 
 ## 0.2.24 — 稳定版
