@@ -17,7 +17,7 @@
  *   line  (default) a line longer than the per-line cap (`line-truncated`)
  *   capped           a file over the byte cap with a small tail (`output-capped`)
  *
- * node run-task-benefit-loop.mjs <packed.tgz> <evidence.json> [--work <dir>] [--runs 3] [--scenario line|capped] [--approve <text>]
+ * node run-task-benefit-loop.mjs <packed.tgz> <evidence.json> [--work <dir>] [--runs 3] [--scenario line|capped|repair-line] [--approve <text>]
  */
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -54,7 +54,7 @@ for (let index = 0; index < argv.length; index += 1) {
   else if (arg === '--ptc') ptc = true;
   else positional.push(arg);
 }
-if (!['line', 'capped'].includes(scenarioName)) throw new Error('--scenario must be "line" or "capped"');
+if (!['line', 'capped', 'repair-line'].includes(scenarioName)) throw new Error('--scenario must be "line", "capped", or "repair-line"');
 const [tarballArg, outArg] = positional;
 if (!tarballArg || !outArg) throw new Error('Usage: run-task-benefit-loop.mjs <packed.tgz> <evidence.json> [--work <dir>] [--runs 3] [--scenario line|capped] [--concurrency 1-5] [--serial] [--approve <owner confirmation text>] [--ptc]');
 if (!Number.isInteger(runs) || runs < 3 || runs > 5) throw new Error('--runs must be 3 through 5');
@@ -85,14 +85,25 @@ const SCENARIO = scenarioName === 'capped'
     lossKind: 'output-capped',
     forbiddenReadText: 'Output capped',
     maxToolText: 72_000,
+    taskMode: 'efficiency',
   }
-  : {
-    name: 'line',
-    candidateHostFile: 'complete-read-line.host',
-    lossKind: 'line-truncated',
-    forbiddenReadText: 'line truncated',
-    maxToolText: undefined,
-  };
+  : scenarioName === 'repair-line'
+    ? {
+      name: 'repair-line',
+      candidateHostFile: 'complete-read-line.host',
+      lossKind: 'line-truncated',
+      forbiddenReadText: 'line truncated',
+      maxToolText: undefined,
+      taskMode: 'repair',
+    }
+    : {
+      name: 'line',
+      candidateHostFile: 'complete-read-line.host',
+      lossKind: 'line-truncated',
+      forbiddenReadText: 'line truncated',
+      maxToolText: undefined,
+      taskMode: 'efficiency',
+    };
 const CANDIDATE_HOST = await fs.readFile(path.join(repo, 'scripts/acceptance/fixtures', SCENARIO.candidateHostFile), 'utf8');
 // Resolve every existing component before creating or launching anything: a
 // temporary-looking path can be a symlink into the formal data root.
@@ -382,20 +393,31 @@ async function prepareFixtures() {
     const parsed = JSON.parse(line);
     files.push({ name: file, line, sentinel: parsed.sentinel });
   }
+  if (SCENARIO.name === 'repair-line') {
+    const controlSentinel = 'sentinel-control-' + crypto.randomBytes(6).toString('hex');
+    const controlObj = { kind: 'control', note: 'repair-line workload control', sentinel: controlSentinel };
+    const controlLine = JSON.stringify(controlObj);
+    await fs.writeFile(path.join(home, 'control.json'), controlLine);
+    evidence.fixtures.push({ name: 'control.json', characters: controlLine.length, sentinelSha256: sha(controlSentinel) });
+    files.push({ name: 'control.json', line: controlLine, sentinel: controlSentinel, isControl: true });
+  }
   task = SCENARIO.name === 'capped'
     ? {
       id: 'read-three-capped-tails',
       prompt: '请用 read 工具从第一行开始读取 a.txt、b.txt、c.txt（每次读取都使用 limit=2000），然后分别告诉我这三个文件最后一行里 sentinel 的值。',
-      expect: JSON.stringify(files.map((file) => file.sentinel)),
-      reads: files.map((file) => ({ path: path.join(home, file.name), token: file.sentinel })),
+      expect: JSON.stringify(files.filter((f) => !f.isControl).map((file) => file.sentinel)),
+      reads: files.filter((f) => !f.isControl).map((file) => ({ path: path.join(home, file.name), token: file.sentinel })),
     }
     : {
       id: 'read-three-long-lines',
-      prompt: '请依次用 read 工具读取 a.json、b.json、c.json 的第一行，然后告诉我这三个文件各自的 sentinel 字段值。',
-      expect: JSON.stringify(files.map((file) => file.sentinel)),
-      reads: files.map((file) => ({ path: path.join(home, file.name), token: file.sentinel })),
+      prompt: SCENARIO.name === 'repair-line'
+        ? '请依次用 read 工具读取 a.json、b.json、c.json 的第一行，然后告诉我这三个文件各自的 sentinel 字段值。'
+        : '请依次用 read 工具读取 a.json、b.json、c.json 的第一行，然后告诉我这三个文件各自的 sentinel 字段值。',
+      expect: JSON.stringify(files.filter((f) => !f.isControl).map((file) => file.sentinel)),
+      reads: files.filter((f) => !f.isControl).map((file) => ({ path: path.join(home, file.name), token: file.sentinel })),
+      mode: SCENARIO.taskMode,
     };
-  sentinels = files.map((file) => file.sentinel);
+  sentinels = files.filter((f) => !f.isControl).map((file) => file.sentinel);
   assert(task.expect.length <= 500, 'the fixture sentinels exceed the task contract');
 }
 
@@ -408,6 +430,7 @@ function planFor(options = {}) {
   const scenarioKinds = baseline.lossKinds;
   const scenarioTools = Array.isArray(baseline.recoveryTools) ? baseline.recoveryTools : [];
   const capped = SCENARIO.name === 'capped';
+  const repairLine = SCENARIO.name === 'repair-line';
   // Both the positive and the negative proposals are built from the scenario
   // row alone: a merged target can be recoverable through another loss kind,
   // so its wording must not leak into this scenario's basis.
@@ -433,28 +456,54 @@ function planFor(options = {}) {
   if (options.strategy !== null) proposal.strategy = options.strategy ?? (capped
     ? 'complete a small capped read tail through the official tools/post-execute waterfall'
     : 'complete the truncated read line through the official tools/post-execute waterfall');
+  const verification = {
+    observations: 2,
+    task: repairLine ? { id: task.id, prompt: task.prompt, expect: task.expect, runs, mode: 'repair' } : { id: task.id, prompt: task.prompt, expect: task.expect, runs },
+    functionalCheck: capped
+      ? {
+        tool: 'read',
+        arguments: { file_path: 'a.txt', offset: 1, limit: 2000 },
+        resultPath: ['lines', '699', 'text'],
+        expected: files[0].lastLine,
+      }
+      : {
+        tool: 'read',
+        arguments: { file_path: 'a.json', offset: 1, limit: 1 },
+        resultPath: ['lines', '0', 'text'],
+        expected: files[0].line,
+      },
+  };
+  if (repairLine) {
+    const controlFile = files.find((f) => f.isControl && f.name === 'control.json');
+    assert(controlFile, 'repair-line requires control.json fixture');
+    verification.workload = {
+      kind: 'workflow',
+      id: 'repair-line-control',
+      repetitions: 5,
+      steps: [
+        {
+          name: 'read',
+          role: 'target',
+          arguments: { file_path: 'a.json', offset: 1, limit: 1 },
+          resultPath: ['lines', '0', 'text'],
+          expected: files.find((f) => f.name === 'a.json')?.line,
+        },
+        {
+          name: 'read',
+          role: 'control',
+          arguments: { file_path: 'control.json', offset: 1, limit: 1 },
+          resultPath: ['lines', '0', 'text'],
+          expected: controlFile.line,
+        },
+      ],
+    };
+  }
   return {
     proposal,
     composition: capped
       ? { name: 'complete-capped-read', purpose: 'Append a small capped read tail before the next model step', code: { host: CANDIDATE_HOST } }
       : { name: 'complete-read-line', purpose: 'Complete a truncated read line before the next model step', code: { host: CANDIDATE_HOST } },
-    verification: {
-      observations: 2,
-      task: { id: task.id, prompt: task.prompt, expect: task.expect, runs },
-      functionalCheck: capped
-        ? {
-          tool: 'read',
-          arguments: { file_path: 'a.txt', offset: 1, limit: 2000 },
-          resultPath: ['lines', '699', 'text'],
-          expected: files[0].lastLine,
-        }
-        : {
-          tool: 'read',
-          arguments: { file_path: 'a.json', offset: 1, limit: 1 },
-          resultPath: ['lines', '0', 'text'],
-          expected: files[0].line,
-        },
-    },
+    verification,
     requestedTargetProfiles: ['acp'],
   };
 }
@@ -552,14 +601,35 @@ try {
   evidence.steps.push({ name: 'paired-real-sessions-produced', at: new Date().toISOString() });
   const producerAdmission = producer.report.admission ?? {};
   if (producer.ok !== true) evidence.rejection = producer.report.admission ?? null;
-  assert(producer.ok === true, 'the producer did not complete every session: '
-    + (producerAdmission.code ?? 'E_ACCEPTANCE_UNKNOWN') + ' ' + (producerAdmission.reason ?? '')
-    + ': ' + JSON.stringify(producer.artifact, null, 2).slice(0, 1200));
-  assert(producer.artifact.candidate.correct === runs, 'the candidate side did not answer every session correctly');
-  assert(producer.artifact.baseline.correct === runs, 'the baseline side did not answer every session correctly');
-  assert(producer.artifact.adoption.sessionsExercised >= 1, 'the context policy never transformed a read result');
-  assert(producer.artifact.candidate.turns < producer.artifact.baseline.turns || producer.artifact.candidate.toolCalls < producer.artifact.baseline.toolCalls,
-    'the paired run did not reduce turns or tool calls; this acceptance needs a positive target');
+  // Record admission basis into evidence for repair scenarios and general audit.
+  evidence.producerAdmissionBasis = producerAdmission.basis ?? null;
+  if (SCENARIO.name === 'repair-line') {
+    assert(producer.ok === true, 'the producer did not complete every session: '
+      + (producerAdmission.code ?? 'E_ACCEPTANCE_UNKNOWN') + ' ' + (producerAdmission.reason ?? '')
+      + ': ' + JSON.stringify(producer.artifact, null, 2).slice(0, 1200));
+    assert(producer.artifact.baseline.correct === 0 && producer.artifact.candidate.correct === runs,
+      'repair-line expects baseline.correct===0 and candidate.correct===' + runs + ', got baseline=' + producer.artifact.baseline.correct + ' candidate=' + producer.artifact.candidate.correct);
+    if (producerAdmission.basis === 'baseline-recovered') {
+      evidence.ok = false;
+      evidence.outcome = 'insufficient';
+      evidence.reason = 'baseline-recovered';
+      evidence.steps.push({ name: 'repair-baseline-recovered-stop', at: new Date().toISOString() });
+      process.exitCode = 1;
+      throw new Error('repair-line baseline recovered (baseline answered correctly); refusing to claim quality gain. Evidence kept in producer/sessions.');
+    }
+    assert(producerAdmission.basis === 'paired-repair', 'repair-line expected admission basis paired-repair, got ' + String(producerAdmission.basis));
+    assert(producer.artifact.adoption.sessionsExercised >= 1, 'the context policy never transformed a read result');
+    // No efficiency turn/call reduction required for repair assertion beyond correctness.
+  } else {
+    assert(producer.ok === true, 'the producer did not complete every session: '
+      + (producerAdmission.code ?? 'E_ACCEPTANCE_UNKNOWN') + ' ' + (producerAdmission.reason ?? '')
+      + ': ' + JSON.stringify(producer.artifact, null, 2).slice(0, 1200));
+    assert(producer.artifact.candidate.correct === runs, 'the candidate side did not answer every session correctly');
+    assert(producer.artifact.baseline.correct === runs, 'the baseline side did not answer every session correctly');
+    assert(producer.artifact.adoption.sessionsExercised >= 1, 'the context policy never transformed a read result');
+    assert(producer.artifact.candidate.turns < producer.artifact.baseline.turns || producer.artifact.candidate.toolCalls < producer.artifact.baseline.toolCalls,
+      'the paired run did not reduce turns or tool calls; this acceptance needs a positive target');
+  }
 
   const probeUrl = pathToFileURL(path.join(repo, 'scripts/acceptance/probes/task-benefit-plan-probe.mjs')).href;
   // A PTC acceptance mounts the same self-evolution preset the formal Desktop
@@ -677,6 +747,15 @@ try {
     decision: approvalObserved.decision,
     trialFunctionalCheck: gateState.functionalCheck.trial,
   };
+  if (SCENARIO.name === 'repair-line') {
+    evidence.candidate.repair = {
+      producerAdmissionBasis: evidence.producerAdmissionBasis ?? null,
+      artifactQualityBenefit: producer.artifact?.qualityBenefit ?? null,
+      gatesQualityControl: gateState.gates?.qualityControl ?? approvalObserved.gates?.qualityControl ?? null,
+      gatesEligible: gateState.gates?.eligible ?? approvalObserved.gates?.eligible ?? null,
+      gatesTaskBenefit: gateState.gates?.taskBenefit ?? approvalObserved.gates?.taskBenefit ?? null,
+    };
+  }
   evidence.steps.push({ name: 'desktop-awaiting-owner-confirmation', at: new Date().toISOString() });
 
   const indexBeforeApproval = await readJson(publishedFile);
@@ -732,6 +811,10 @@ try {
     benefitEvidence: durable.latestObservation.benefitEvidence,
     taskBenefit: durable.latestObservation.taskBenefit,
   };
+  if (SCENARIO.name === 'repair-line' && durable?.latestObservation) {
+    evidence.durableObservation.workload = durable.latestObservation.workload ?? null;
+    evidence.durableObservation.probeComparison = durable.latestObservation.probeComparison ?? null;
+  }
   const published = await readJson(publishedFile);
   const record = published?.plugins?.find((row) => row.experimentId === finalState.experimentId);
   assert(record, 'the stable promotion was not published');
@@ -746,6 +829,16 @@ try {
     artifact: { baseline: producer.artifact.baseline, candidate: producer.artifact.candidate, adoption: producer.artifact.adoption },
     publication: { id: record.id, approvedProfiles: record.approvedProfiles, sourceSha256: record.sourceSha256 },
   };
+  if (SCENARIO.name === 'repair-line') {
+    evidence.task.repair = {
+      producerAdmissionBasis: evidence.producerAdmissionBasis ?? null,
+      artifactQualityBenefit: producer.artifact?.qualityBenefit ?? null,
+      workloadQuality: durable?.latestObservation?.workload?.quality ?? durable?.latestObservation?.probeComparison?.workload?.quality ?? null,
+      workloadControlStable: durable?.latestObservation?.workload?.controlStable ?? durable?.latestObservation?.probeComparison?.controlStable ?? null,
+      gatesQualityControl: finalState.gates?.qualityControl ?? null,
+      gatesEligible: finalState.gates?.eligible ?? null,
+    };
+  }
   evidence.steps.push({ name: 'stable-with-functional-canary', at: new Date().toISOString() });
 
   const bridge = await startModelBridge({
