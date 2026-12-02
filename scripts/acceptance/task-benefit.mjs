@@ -70,6 +70,9 @@ export function normalizeTask(task) {
   if (!expect || expect.length > MAX_EXPECT) throw new Error(`task.expect must be 1-${MAX_EXPECT} characters`);
   const tokens = parseExpectTokens(expect);
   if (tokens.length === 0) throw new Error('task.expect declares no expected value');
+  const declaredMode = task.mode;
+  const mode = declaredMode === undefined ? 'efficiency' : declaredMode;
+  if (mode !== 'efficiency' && mode !== 'repair') throw new Error('task.mode must be "efficiency" or "repair"');
   // Optional per-path binding: when a task declares which value belongs to
   // which file, `exercised` requires that file's own first read to carry it.
   // The artifact still hashes only prompt/expect, so this cannot widen what a
@@ -90,7 +93,10 @@ export function normalizeTask(task) {
       throw new Error('task.reads must map every expected token to a path');
     }
   }
-  return { id, prompt, expect, tokens, reads };
+  // Repair evidence is attributed to the candidate only when the baseline read
+  // the task files; without a read binding there is no per-file attribution.
+  if (mode === 'repair' && reads.length === 0) throw new Error('a repair task must declare task.reads');
+  return { id, prompt, expect, tokens, reads, mode };
 }
 
 /**
@@ -877,6 +883,124 @@ export function aggregateSessions(sessions) {
 }
 
 /**
+ * Run-level admission for a paired task run. Pure: no I/O, no clock.
+ *
+ * Repair mode inverts the baseline correctness contract: every baseline row
+ * must have read the task files and answered incorrectly, while every candidate
+ * row must have read them and answered correctly. A baseline that was already
+ * fully correct means the declared repair did not reproduce; admission passes
+ * with `basis: 'baseline-recovered'` and the kernel records no benefit.
+ */
+export function admitTaskSessions({ mode, baseline, candidate, attemptLog }) {
+  const unread = { baseline: 0, candidate: 0 };
+  for (const entry of Array.isArray(attemptLog) ? attemptLog : []) {
+    if (entry?.voidReason === 'answered-without-task-reads') unread[entry.side] += 1;
+  }
+  const candidateOnlyUnread = unread.candidate > 0 && unread.baseline === 0;
+  if (candidateOnlyUnread) {
+    return {
+      ok: false,
+      code: 'E_ACCEPTANCE_CANDIDATE_UNREAD_ANSWER',
+      reason: 'only the candidate side answered without the task reads; the candidate may suppress the model read, so the run is rejected',
+      unread,
+      basis: null,
+    };
+  }
+  const rows = { baseline: Array.isArray(baseline) ? baseline : [], candidate: Array.isArray(candidate) ? candidate : [] };
+  if (mode === 'repair') {
+    // `every` is vacuously true on an empty side, and an empty measurement is
+    // not a repair: both sides must carry the rows the run actually produced.
+    if (rows.baseline.length === 0 || rows.candidate.length === 0) {
+      return {
+        ok: false,
+        code: 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT',
+        reason: 'a repair measurement needs at least one retained session on each side',
+        unread,
+        basis: null,
+      };
+    }
+    const candidateCompliant = (row) => row?.ok === true && row?.correct === true && row?.taskReadsComplete === true;
+    const baselineReproduced = (row) => row?.ok === true && row?.correct === false && row?.taskReadsComplete === true;
+    const baselineRecovered = (row) => row?.ok === true && row?.correct === true && row?.taskReadsComplete === true;
+    if (rows.baseline.length > 0 && rows.baseline.every(baselineRecovered) && rows.candidate.every(candidateCompliant)) {
+      return { ok: true, code: null, reason: null, unread, basis: 'baseline-recovered' };
+    }
+    if (rows.baseline.every(baselineReproduced) && rows.candidate.every(candidateCompliant)) {
+      return { ok: true, code: null, reason: null, unread, basis: 'paired-repair' };
+    }
+    const readIncomplete = [...rows.baseline, ...rows.candidate].some((row) => row?.taskReadsComplete !== true);
+    return {
+      ok: false,
+      code: 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT',
+      reason: readIncomplete
+        ? 'a retained repair session did not complete the task reads required for attribution'
+        : 'a retained repair session did not satisfy the repair correctness contract',
+      unread,
+      basis: null,
+    };
+  }
+  const compliant = (row) => row?.ok === true && row?.correct === true
+    && (row?.taskReadsComplete === null || row?.taskReadsComplete === true);
+  if ([...rows.baseline, ...rows.candidate].every(compliant)) {
+    return { ok: true, code: null, reason: null, unread, basis: 'paired-correct' };
+  }
+  return {
+    ok: false,
+    code: 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT',
+    reason: 'a retained session did not read the task files and answer correctly',
+    unread,
+    basis: null,
+  };
+}
+
+/**
+ * Classify a repair run that did not produce a measurable repair.
+ *
+ * A baseline that answered correctly in every retained session did not
+ * reproduce the failure the plan declared. That is a negative result — the run
+ * happened and is bound to this candidate — not an acceptance failure, and the
+ * operator must see the difference. The second condition covers the run the
+ * pilot actually produced: every baseline answer was correct, but one session
+ * reported `ok: false`, so admission refused it before it could report
+ * `baseline-recovered`. Recording that as `insufficient` keeps the reason
+ * visible instead of surfacing a bare non-compliance code.
+ *
+ * A candidate the harness could not measure (a suppressed read, a lost turn) is
+ * a mechanism failure and keeps its own refusal code: calling it "the repair did
+ * not reproduce" would hide the defect behind the right answer of another
+ * session.
+ */
+export function classifyRepairRun({ artifact, admission, sessions } = {}) {
+  const baseline = artifact?.baseline;
+  if (!baseline || !Number.isInteger(baseline.sessions) || baseline.sessions < 1) {
+    return { insufficient: false, reason: null };
+  }
+  const rows = (list) => (Array.isArray(list) ? list : []);
+  // A candidate that the harness could not measure (a suppressed read, a lost
+  // turn) is a mechanism failure, not a negative quality result: reporting it as
+  // "the repair did not reproduce" would hide the defect behind the right answer
+  // of some other session. Only a cleanly measured run may be called recovered.
+  const candidateMeasured = rows(sessions?.candidate).every((row) => row?.ok === true
+    && row?.correct === true && row?.taskReadsComplete === true);
+  const baselineAnswered = rows(sessions?.baseline).every((row) => row?.correct === true
+    && row?.taskReadsComplete === true);
+  if (admission?.basis === 'baseline-recovered') {
+    return candidateMeasured ? { insufficient: true, reason: 'baseline-recovered' } : { insufficient: false, reason: null };
+  }
+  // The shipped pilot shape: admission refuses the run because one baseline
+  // session reported `ok: false`, while every baseline answer (and every
+  // candidate session) was complete. Only that specific refusal is a recovered
+  // baseline; any other non-compliance keeps its own acceptance-failure label.
+  if (admission?.code === 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT'
+    && baseline.correct === baseline.sessions
+    && (rows(sessions?.baseline).length === 0 || baselineAnswered)
+    && (rows(sessions?.candidate).length === 0 || candidateMeasured)) {
+    return { insufficient: true, reason: 'baseline-recovered' };
+  }
+  return { insufficient: false, reason: null };
+}
+
+/**
  * Build the artifact the kernel validates. `taskId` is the Desktop task
  * identity; `candidateHost` is the exact Host source the Trial will mount.
  */
@@ -888,7 +1012,7 @@ export function buildTaskBenefitArtifact({ taskId, task, candidateHost, model, h
     kind: 'paired-real-session',
     complete: true,
     taskId,
-    task: { id: task.id, promptSha256: sha256(task.prompt), expectSha256: sha256(task.expect) },
+    task: { id: task.id, promptSha256: sha256(task.prompt), expectSha256: sha256(task.expect), mode: task.mode },
     candidateHostSha256: sha256(candidateHost),
     model,
     host: { dsh: host.dsh, cordis: host.cordis },
@@ -1427,7 +1551,7 @@ export function assertReadBinding(improvement, task) {
 export async function produceTaskBenefit(options = {}) {
   const home = assertIsolatedHome(options.home);
   const work = await assertIsolatedTarget(options.work ?? path.join(home, 'task-benefit-work'), home, 'work directory');
-  const task = normalizeTask(options.task);
+  const task = normalizeTask(options.mode === undefined ? options.task : { ...(options.task ?? {}), mode: options.mode });
   const improvement = options.improvement ?? 'context-policy';
   assertReadBinding(improvement, task);
   const taskId = options.taskId;
@@ -1633,21 +1757,13 @@ export async function produceTaskBenefit(options = {}) {
   // Run-level admission, after every wave. Voided unread answers say which side
   // suppressed the model read; the retained rows are the measurement. A
   // candidate-only suppression is never treated as noise, even if its own retry
-  // did read the files. Everything else stands or falls on all retained rows
-  // having read per the task and answered correctly.
-  const unread = { baseline: 0, candidate: 0 };
-  for (const entry of attemptLog) {
-    if (entry.voidReason === 'answered-without-task-reads') unread[entry.side] += 1;
-  }
-  const candidateOnlyUnread = unread.candidate > 0 && unread.baseline === 0;
-  const compliant = (row) => row.ok === true && row.correct === true
-    && (row.taskReadsComplete === null || row.taskReadsComplete === true);
-  const retainedRows = [...sessions.baseline, ...sessions.candidate];
-  const admission = candidateOnlyUnread
-    ? { ok: false, code: 'E_ACCEPTANCE_CANDIDATE_UNREAD_ANSWER', reason: 'only the candidate side answered without the task reads; the candidate may suppress the model read, so the run is rejected', unread }
-    : retainedRows.every(compliant)
-      ? { ok: true, code: null, reason: null, unread }
-      : { ok: false, code: 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT', reason: 'a retained session did not read the task files and answer correctly', unread };
+  // did read the files. Repair mode inverts the baseline correctness contract.
+  const admission = admitTaskSessions({
+    mode: task.mode,
+    baseline: sessions.baseline,
+    candidate: sessions.candidate,
+    attemptLog,
+  });
   const complete = admission.ok;
   const artifact = buildTaskBenefitArtifact({
     taskId,

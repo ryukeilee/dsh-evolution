@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 import { onTeardown, tempDir } from './fixtures/temp-dir.mjs';
-import { createDesktopTaskHost, losslessCanonicalText } from '../lib/desktop-task-host.js';
+import { assertTaskEvidenceModeBinding, createDesktopTaskHost, losslessCanonicalText } from '../lib/desktop-task-host.js';
 import { normalizeCanaryVerification } from '../lib/canary-verification.js';
 import { isVerificationCall } from '../lib/verification-call.js';
 import {
@@ -1906,4 +1906,25 @@ test('a context policy that stops taking effect during canary rolls the promotio
   assert.equal(kernel.state.reverts, 0, 'the kernel rollback owns a canary regression; a second revert must not run');
   const failedObservation = kernel.calls.filter((call) => call.name === 'evolution_canary_observe').at(-1);
   assert.equal(failedObservation.args.metricRegression, true);
+});
+
+test('E9: task evidence mode binding rejects repair/efficiency mismatches and accepts matching repair', () => {
+  const repairDeclared = { mode: 'repair' };
+
+  // A repair plan cannot be substantiated by an efficiency artifact.
+  assert.throws(
+    () => assertTaskEvidenceModeBinding(repairDeclared, { task: { mode: 'efficiency' } }),
+    (error) => error?.code === 'E_DESKTOP_TASK_EVIDENCE_MISMATCH' && /mode/.test(error.message),
+  );
+
+  // An artifact without a mode describes the default efficiency contract.
+  assert.throws(
+    () => assertTaskEvidenceModeBinding(repairDeclared, { task: {} }),
+    (error) => error?.code === 'E_DESKTOP_TASK_EVIDENCE_MISMATCH' && /mode/.test(error.message),
+  );
+
+  // Matching repair evidence passes the mode binding.
+  assert.doesNotThrow(
+    () => assertTaskEvidenceModeBinding(repairDeclared, { task: { mode: 'repair' } }),
+  );
 });

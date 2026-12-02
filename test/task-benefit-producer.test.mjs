@@ -12,6 +12,8 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
+  admitTaskSessions,
+  classifyRepairRun,
   aggregateSessions,
   answerMatches,
   assertIsolatedHome,
@@ -2012,4 +2014,214 @@ test('the preview wrapper mounts the exact Host body through an ESM plugin', asy
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+function repairRows({ baselineCorrect = false, baselineReadComplete = true, candidateCorrect = true, candidateReadComplete = true, count = 3 } = {}) {
+  const baseline = Array.from({ length: count }, () => ({
+    ok: true, correct: baselineCorrect, taskReadsComplete: baselineReadComplete,
+  }));
+  const candidate = Array.from({ length: count }, () => ({
+    ok: true, correct: candidateCorrect, taskReadsComplete: candidateReadComplete,
+  }));
+  return { baseline, candidate };
+}
+
+function repairTask() {
+  return normalizeTask({
+    id: 'read-long-line',
+    prompt: 'read a.json and report the sentinel',
+    expect: 'sentinel-a',
+    mode: 'repair',
+    reads: [{ path: '/tmp/a.json', token: 'sentinel-a' }],
+  });
+}
+
+/** Admission over explicit rows, so the classification tests do not restate it. */
+function suppressedCandidateAdmission(rows) {
+  return admitTaskSessions({
+    mode: 'repair',
+    baseline: rows.baseline.map((row) => ({ ...row })),
+    candidate: rows.candidate.map((row) => ({ ...row })),
+    attemptLog: [{ side: 'candidate', repetition: 1, attempt: 1, voided: true, voidReason: 'answered-without-task-reads' }],
+  });
+}
+
+function repairArtifactFromRows(rows, { task = repairTask(), runs = 3 } = {}) {
+  const host = 'return { name: "complete-line", inject: ["tools"], apply() {} };';
+  const toSession = (row, side) => ({
+    ...sessionRow({ side, turns: 8, toolCalls: 5, tokens: 20000, durationMs: 20000 }),
+    correct: row.correct,
+    taskReadsComplete: row.taskReadsComplete,
+    ok: row.ok,
+  });
+  return buildTaskBenefitArtifact({
+    taskId: 'task-repair',
+    task,
+    candidateHost: host,
+    model: 'opencode-go/deepseek-v4.1-flash',
+    host: { dsh: '0.2.2-rc.3', cordis: '4.1.0' },
+    runs,
+    baseline: rows.baseline.map((row) => toSession(row, 'baseline')),
+    candidate: rows.candidate.map((row) => toSession(row, 'candidate')),
+    adoption: { sessionsUsingCandidate: 0, sessionsExercised: runs },
+  });
+}
+
+test('E10 repair admission accepts baseline wrong/read-complete and candidate correct/read-complete', () => {
+  const rows = repairRows();
+  const admission = admitTaskSessions({ mode: 'repair', ...rows, attemptLog: [] });
+  assert.equal(admission.ok, true);
+  assert.equal(admission.code, null);
+  const artifact = repairArtifactFromRows(rows);
+  const binding = { hostSha256: artifact.candidateHostSha256, taskId: 'task-repair', improvement: 'context-policy', applicability: { dsh: '0.2.2-rc.3', cordis: '4.1.0' } };
+  const verdict = validateTaskBenefit(artifact, binding);
+  assert.equal(verdict.ok, true, verdict.issues.join('; '));
+  assert.equal(verdict.benefit, true);
+  assert.equal(verdict.artifact.qualityBenefit, true);
+});
+
+test('E10 repair admission rejects a baseline row that did not complete the task reads', () => {
+  const rows = repairRows();
+  rows.baseline[1] = { ok: true, correct: false, taskReadsComplete: false };
+  const admission = admitTaskSessions({ mode: 'repair', ...rows, attemptLog: [] });
+  assert.equal(admission.ok, false);
+  assert.match(admission.reason, /read|task reads/i);
+});
+
+test('E10 repair admission rejects a candidate row that answered incorrectly', () => {
+  const rows = repairRows();
+  rows.candidate[2] = { ok: true, correct: false, taskReadsComplete: true };
+  const admission = admitTaskSessions({ mode: 'repair', ...rows, attemptLog: [] });
+  assert.equal(admission.ok, false);
+  assert.equal(admission.code, 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT');
+});
+
+test('E10 repair admission treats a fully correct baseline as baseline-recovered', () => {
+  const rows = repairRows({ baselineCorrect: true });
+  const admission = admitTaskSessions({ mode: 'repair', ...rows, attemptLog: [] });
+  assert.equal(admission.ok, true);
+  assert.equal(admission.basis, 'baseline-recovered');
+  const artifact = repairArtifactFromRows(rows);
+  const binding = { hostSha256: artifact.candidateHostSha256, taskId: 'task-repair', improvement: 'context-policy', applicability: { dsh: '0.2.2-rc.3', cordis: '4.1.0' } };
+  const verdict = validateTaskBenefit(artifact, binding);
+  assert.equal(verdict.ok, true, verdict.issues.join('; '));
+  assert.equal(verdict.benefit, false);
+});
+
+test('a repair admission cannot be satisfied by an empty side', () => {
+  // `every` is vacuously true on `[]`, so a run that lost a whole side would
+  // otherwise be admitted as a complete repair.
+  const rows = repairRows();
+  for (const shape of [
+    { baseline: [], candidate: [] },
+    { baseline: rows.baseline, candidate: [] },
+    { baseline: [], candidate: rows.candidate },
+  ]) {
+    const admission = admitTaskSessions({ mode: 'repair', ...shape, attemptLog: [] });
+    assert.equal(admission.ok, false, JSON.stringify(shape).slice(0, 80));
+    assert.equal(admission.basis, null);
+    assert.match(admission.reason, /at least one retained session on each side/);
+  }
+});
+
+test('a repair run that did not reproduce is classified as insufficient evidence', () => {
+  // The shipped pilot: every baseline answer was correct, but one session also
+  // reported `ok: false`, so admission refused it instead of reporting
+  // `baseline-recovered`. The classification must still name the negative
+  // result, or the operator sees a bare compliance failure.
+  const recovered = repairArtifactFromRows(repairRows({ baselineCorrect: true }));
+  const cleanAdmission = { basis: 'baseline-recovered' };
+  assert.deepEqual(classifyRepairRun({ artifact: recovered, admission: cleanAdmission }), { insufficient: true, reason: 'baseline-recovered' });
+  assert.deepEqual(
+    classifyRepairRun({ artifact: recovered, admission: { ok: false, code: 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT', basis: null } }),
+    { insufficient: true, reason: 'baseline-recovered' },
+  );
+  // Without a refusal that this classification can attribute to the baseline,
+  // the run keeps whatever label it already has.
+  assert.deepEqual(
+    classifyRepairRun({ artifact: recovered, admission: { ok: false, code: 'E_ACCEPTANCE_TRANSPORT_FAILED', basis: null } }),
+    { insufficient: false, reason: null },
+  );
+
+  // A reproduced repair is not insufficient, and a candidate that answered
+  // incorrectly is an acceptance failure, not a negative quality result.
+  const reproduced = repairArtifactFromRows(repairRows());
+  assert.deepEqual(classifyRepairRun({ artifact: reproduced, admission: { basis: 'paired-repair' } }), { insufficient: false, reason: null });
+  const failedCandidate = repairArtifactFromRows(repairRows({ candidateCorrect: false }));
+  assert.deepEqual(classifyRepairRun({ artifact: failedCandidate, admission: { ok: false, basis: null } }), { insufficient: false, reason: null });
+  assert.deepEqual(classifyRepairRun({}), { insufficient: false, reason: null });
+
+  // A candidate the harness could not measure is a mechanism failure, not a
+  // negative result: the run must keep its own code instead of being filed as
+  // "the repair did not reproduce".
+  const suppressedRows = { baseline: repairRows({ baselineCorrect: true }).baseline, candidate: repairRows().candidate };
+  const suppressed = suppressedCandidateAdmission(suppressedRows);
+  assert.equal(suppressed.ok, false);
+  assert.equal(suppressed.code, 'E_ACCEPTANCE_CANDIDATE_UNREAD_ANSWER');
+  assert.deepEqual(
+    classifyRepairRun({ artifact: repairArtifactFromRows(suppressedRows), admission: suppressed, sessions: suppressedRows }),
+    { insufficient: false, reason: null },
+  );
+  const unmeasuredCandidate = repairRows({ baselineCorrect: true });
+  unmeasuredCandidate.candidate[1] = { ok: true, correct: true, taskReadsComplete: false };
+  assert.deepEqual(
+    classifyRepairRun({
+      artifact: repairArtifactFromRows(unmeasuredCandidate),
+      admission: { ok: false, code: 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT', basis: null },
+      sessions: unmeasuredCandidate,
+    }),
+    { insufficient: false, reason: null },
+  );
+  // The shipped pilot stays a negative result: every candidate session was
+  // measured, and every baseline answer was correct and complete.
+  const pilot = repairRows({ baselineCorrect: true });
+  pilot.baseline[0] = { ...pilot.baseline[0], ok: false };
+  assert.deepEqual(
+    classifyRepairRun({
+      artifact: repairArtifactFromRows(pilot),
+      admission: { ok: false, code: 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT', basis: null },
+      sessions: pilot,
+    }),
+    { insufficient: true, reason: 'baseline-recovered' },
+  );
+});
+
+test('E10 efficiency admission keeps the paired-correct contract', () => {
+  const rows = {
+    baseline: [
+      { ok: true, correct: true, taskReadsComplete: true },
+      { ok: true, correct: true, taskReadsComplete: null },
+      { ok: true, correct: true, taskReadsComplete: true },
+    ],
+    candidate: [
+      { ok: true, correct: true, taskReadsComplete: true },
+      { ok: true, correct: true, taskReadsComplete: true },
+      { ok: true, correct: true, taskReadsComplete: true },
+    ],
+  };
+  const admission = admitTaskSessions({ mode: 'efficiency', ...rows, attemptLog: [] });
+  assert.equal(admission.ok, true);
+  assert.equal(admission.basis, 'paired-correct');
+  const rejected = admitTaskSessions({
+    mode: 'efficiency',
+    baseline: rows.baseline,
+    candidate: [{ ok: true, correct: false, taskReadsComplete: true }, rows.candidate[1], rows.candidate[2]],
+    attemptLog: [],
+  });
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.code, 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT');
+});
+
+test('E10 normalizeTask validates repair mode and requires reads', () => {
+  assert.throws(() => normalizeTask({ id: 'ok', prompt: 'p', expect: 'e', mode: 'speed' }), /task\.mode/);
+  assert.throws(() => normalizeTask({ id: 'ok', prompt: 'p', expect: 'e', mode: 'repair' }), /task\.reads/);
+  const task = normalizeTask({
+    id: 'ok',
+    prompt: 'p',
+    expect: 'e',
+    mode: 'repair',
+    reads: [{ path: '/tmp/a.txt', token: 'e' }],
+  });
+  assert.equal(task.mode, 'repair');
+  assert.equal(task.reads.length, 1);
 });

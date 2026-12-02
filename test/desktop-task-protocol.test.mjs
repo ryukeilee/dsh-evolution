@@ -285,3 +285,111 @@ test('optional proposal strategy and rootCause are accepted with bounds', () => 
     proposal.evidence = 'unexpected';
   })).ok, false);
 });
+
+test('E8: repair mode is declared on the plan and only relaxes context-policy workload rules', () => {
+  function contextPolicyRequest() {
+    const host = 'return { name: "ctx", inject: ["tools"], apply() {} };';
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      protocol: PROTOCOL_VERSION,
+      taskId: mintTaskId(),
+      createdAt: new Date().toISOString(),
+      requester: { profile: 'acp' },
+      plan: {
+        proposal: {
+          why: 'w', target: 'plugin:ctx', impactScope: ['s'], successMetrics: ['m'],
+          improvement: 'context-policy', benefitModel: { kind: 'workflow' },
+        },
+        composition: { name: 'ctx', purpose: 'p', code: { host } },
+        verification: {
+          observations: 2,
+          task: { id: 't1', prompt: 'do thing', expect: 'ok', runs: 3 },
+          functionalCheck: { tool: 'read', arguments: { path: '/tmp/x' }, expected: 'ok' },
+        },
+        requestedTargetProfiles: ['acp'],
+      },
+    };
+  }
+
+  // repair + context-policy + workload (target without candidateName, has control,
+  // functionalCheck, task.runs) is accepted.
+  {
+    const req = contextPolicyRequest();
+    req.plan.verification.task.mode = 'repair';
+    req.plan.verification.task.runs = 5;
+    req.plan.verification.workload = {
+      kind: 'workflow',
+      id: 'wf-1',
+      repetitions: 5,
+      steps: [
+        { name: 'read', role: 'target', arguments: { path: '/tmp/x' }, expected: 'ok' },
+        { name: 'glob', role: 'control', arguments: { pattern: '*.ts' }, expected: ['a.ts'] },
+      ],
+    };
+    const result = validateTaskRequest(req);
+    assert.equal(result.ok, true, result.issues?.join(', '));
+  }
+
+  // repair missing workload is rejected.
+  {
+    const req = contextPolicyRequest();
+    req.plan.verification.task.mode = 'repair';
+    const result = validateTaskRequest(req);
+    assert.equal(result.ok, false);
+    assert.ok(result.issues.some((i) => i.includes('workload')));
+  }
+
+  // mode: 'speed' is rejected.
+  {
+    const req = contextPolicyRequest();
+    req.plan.verification.task.mode = 'speed';
+    const result = validateTaskRequest(req);
+    assert.equal(result.ok, false);
+    assert.ok(result.issues.some((i) => i.includes('mode')));
+  }
+
+  // repair with repetitions !== 5 is rejected.
+  {
+    const req = contextPolicyRequest();
+    req.plan.verification.task.mode = 'repair';
+    req.plan.verification.workload = {
+      kind: 'workflow', id: 'wf-1', repetitions: 4,
+      steps: [{ name: 'read', role: 'target', arguments: { path: '/tmp/x' }, expected: 'ok' }],
+    };
+    const result = validateTaskRequest(req);
+    assert.equal(result.ok, false);
+    assert.ok(result.issues.some((i) => i.includes('five workload repetitions')));
+  }
+
+  // efficiency + context-policy + workload is still rejected.
+  {
+    const req = contextPolicyRequest();
+    req.plan.verification.task.mode = 'efficiency';
+    req.plan.verification.workload = {
+      kind: 'workflow', id: 'wf-1', repetitions: 5,
+      steps: [{ name: 'read', role: 'target', arguments: { path: '/tmp/x' }, expected: 'ok' }],
+    };
+    const result = validateTaskRequest(req);
+    assert.equal(result.ok, false);
+    assert.ok(result.issues.some((i) => i.includes('task evidence, not a paired tool workload')));
+  }
+
+  // repair + tool + target.candidateName mismatch is still rejected.
+  {
+    const req = validRequest();
+    req.plan.verification.task = { id: 't1', prompt: 'p', expect: 'e', runs: 5, mode: 'repair' };
+    req.plan.verification.workload = {
+      kind: 'workflow', id: 'wf-1', repetitions: 5,
+      steps: [{
+        name: req.plan.verification.targetTool,
+        candidateName: 'wrong_candidate',
+        role: 'target',
+        arguments: { text: 'abc' },
+        expected: { characters: 3, lines: 1 },
+      }],
+    };
+    const result = validateTaskRequest(req);
+    assert.equal(result.ok, false);
+    assert.ok(result.issues.some((i) => i.includes('candidateName must match verification.targetTool')));
+  }
+});
