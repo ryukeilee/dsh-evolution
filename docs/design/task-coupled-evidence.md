@@ -107,9 +107,10 @@ profile 相同）。artifact 里的 `tokenBasis` 记录这一点，校验器忽�
 契约违规（两侧都必须答对）；若允许把它重读为收益，一次模型抖动就会变成一次晋升，也无法区分
 “候选修好了”与“基线这次没答出来”。同理，声明的 repair 若没有在 baseline 上复现出失败，结论是
 **没有收益**（`the declared repair did not reproduce in the baseline`），而不是无效证据：那次运行
-仍然真实发生并绑定到本候选，只是没有证明任何东西。producer 的 run-level admission 把这一情形记为
-`insufficient`（`admission.basis: baseline-recovered`，或基线每个会话都答对但有个别会话
-`ok: false`），验收 runner 据此停止且不进入审批，而不是把它报成一次 harness 失败。宿主在
+仍然真实发生并绑定到本候选，只是没有证明任何东西。producer 的 run-level admission 只给出
+`baseline-recovered` 或具体的不可归因拒绝码；把「基线未复现」记成 `insufficient` 的是验收 runner
+（`classifyRepairRun`），而且只在候选每个会话都被完整测量、`ok: false` 落在基线侧时成立——候选侧没被
+测量出来的运行保留自己的拒绝码。验收 runner 据此停止且不进入审批，而不是把它报成一次 harness 失败。宿主在
 `evolution_measure` 之前核对的也是同一件事——artifact 声明的维度必须等于计划声明的维度（缺省都按
 `efficiency`），不一致即 `E_DESKTOP_TASK_EVIDENCE_MISMATCH`。内核只读 artifact 里的 mode：这条绑定
 由任务宿主在测量前执行，与“会话数字同样由调用方提供”处于同一信任级别（见 §5）。
@@ -204,8 +205,9 @@ repair 还有一处它自己特有的边界：在允许 shell 或 `grep` 的 pro
 
 - repair 维度尚无真实模型取证：本文只描述它的契约，没有任何 repair 结论由实际运行支撑。
   `docs/evidence/task-repair-0.2.24-20261202-insufficient.json` 是唯一一次真实 repair 取证（基线未复现）；
-  它由 `insufficient` 标签存在之前的 runner 写出，所以文件体里的 `error.category` 仍是当时的
-  `acceptance-failure`，而它与 `producer.admission` 一起描述的就是本文这一条负结论。
+  它的 `error.category` 仍是 `acceptance-failure`，因为当时 runner 的 `insufficient` 分支排在
+  `producer.ok` 断言之后，pilot 先撞上断言（该顺序已修正）。文件字节保持原样，它与
+  `producer.admission` 一起描述的就是本文这一条负结论。
 - 三个或五个会话仍不构成统计置信区间；它证明的是“在这组真实任务上可重复的成本方向”，不是长期使用率。
 - token 差异包含 provider 提示缓存命中状态；producer 记录的是真实账单，不是因果分解。
 - `functionalCheck` 只能检查可观察的输出变换；纯 prompt 注入型 context policy 若无法用只读工具

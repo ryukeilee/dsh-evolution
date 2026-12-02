@@ -260,6 +260,9 @@ test('repair pilot: a recovered baseline is insufficient evidence, not an accept
   const reproduceAssertAt = source.indexOf('repair-line expects baseline.correct===0');
   assert.ok(classifyAt > 0 && reproduceAssertAt > classifyAt, 'the insufficient branch must be reachable before the assertion');
   assert.match(source, /evidence\.outcome = 'insufficient'/);
+  // The retained rows are what separates a recovered baseline from an
+  // unmeasured candidate; dropping this argument silently widens the label.
+  assert.match(source, /classifyRepairRun\(\{[^}]*sessions: producer\.report\.sessions/);
 });
 
 test('repair pilot: a control-less workload cannot satisfy the quality gate alone', () => {
