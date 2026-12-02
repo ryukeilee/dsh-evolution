@@ -15,12 +15,13 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { admitTaskSessions, buildTaskBenefitArtifact } from '../scripts/acceptance/task-benefit.mjs';
+import { admitTaskSessions, buildTaskBenefitArtifact, classifyRepairRun } from '../scripts/acceptance/task-benefit.mjs';
 import {
   EvolutionOrchestrator,
   compareWorkflowProbeRuns,
   conclusionMetrics,
   normalizeProbeScenario,
+  promotionGates,
   validateTaskBenefit,
 } from '../lib/orchestrator.js';
 import { execFor, orchestratorContext, promotionPaths, unitPromotionRuntime } from './orchestrator-durability-fixtures.mjs';
@@ -239,10 +240,71 @@ test('repair pilot: a baseline row that never read the task files is refused', (
   assert.match(admission.reason, /did not complete the task reads required for attribution/);
 });
 
-test('repair pilot: the loop runner declares the repair scenario it needs', async () => {
+test('repair pilot: a recovered baseline is insufficient evidence, not an acceptance failure', async () => {
+  const runs = 5;
+  // The shipped pilot shape: every baseline answer was correct, but one session
+  // reported `ok: false`, so admission refused the run before it could report
+  // `baseline-recovered`.
+  const baseline = Array.from({ length: runs }, () => sessionRow({ correct: true }));
+  baseline[0].ok = false;
+  const candidate = Array.from({ length: runs }, () => sessionRow({ correct: true }));
+  const admission = admitTaskSessions({ mode: 'repair', baseline, candidate, attemptLog: [] });
+  assert.equal(admission.ok, false);
+  assert.equal(admission.basis, null);
+  const artifact = repairArtifact({ taskId: 'task-recovered', baseline, candidate, runs });
+  assert.deepEqual(classifyRepairRun({ artifact, admission }), { insufficient: true, reason: 'baseline-recovered' });
+  // The runner must consume that classification before its reproduction
+  // assertions, and must label the file it writes as `insufficient`.
   const source = await fs.readFile(new URL('../scripts/acceptance/run-task-benefit-loop.mjs', import.meta.url), 'utf8');
-  assert.match(source, /'repair-line'/, 'the scenario must be selectable');
-  assert.match(source, /repetitions: 5/, 'a repair workload needs the full repetition budget');
-  assert.match(source, /mode: 'repair'/, 'the plan must declare the repair mode');
-  assert.match(source, /baseline-recovered/, 'a recovered baseline must be recorded, not promoted');
+  const classifyAt = source.indexOf('classifyRepairRun({ artifact: producer.artifact');
+  const reproduceAssertAt = source.indexOf('repair-line expects baseline.correct===0');
+  assert.ok(classifyAt > 0 && reproduceAssertAt > classifyAt, 'the insufficient branch must be reachable before the assertion');
+  assert.match(source, /evidence\.outcome = 'insufficient'/);
+});
+
+test('repair pilot: a control-less workload cannot satisfy the quality gate alone', () => {
+  // `compareWorkflowProbeRuns` treats an empty control set as stable, so
+  // `qualityControl` can be true on a probe the comparator calls insufficient.
+  // The gate name is therefore not a promotion credential on its own: the
+  // proposal-level gates still refuse it.
+  const runs = 5;
+  const scenario = normalizeProbeScenario({
+    kind: 'workflow',
+    id: 'repair-line-no-control',
+    repetitions: runs,
+    steps: [{ name: 'read', role: 'target', arguments: { file_path: 'a.json', offset: 1, limit: 1 }, expected: '{"sentinel":"s1"}' }],
+  });
+  const baselineSamples = probeSamples(scenario, { targetSucceeds: false });
+  const candidateSamples = probeSamples(scenario, { targetSucceeds: true });
+  const comparison = compareWorkflowProbeRuns(
+    { samples: baselineSamples },
+    { samples: candidateSamples, reference: { samples: baselineSamples } },
+    scenario,
+  );
+  assert.equal(comparison.workload.quality, true);
+  assert.equal(comparison.workload.sufficient, false);
+  assert.equal(comparison.controlStable, true);
+  const before = { sessions: runs, correct: 0, failures: 0, turns: 2, toolCalls: 1, tokens: 100, durationMs: 10 };
+  const after = { sessions: runs, correct: runs, failures: 0, turns: 2, toolCalls: 1, tokens: 100, durationMs: 10 };
+  const gates = promotionGates({
+    runtimeRecovered: true,
+    proposal: { improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
+    latestObservation: {
+      // measure() replaces solvesProblem with the probe verdict, which is false
+      // for an insufficient pair.
+      solvesProblem: comparison.benefit,
+      repeatable: true,
+      regressionPassed: true,
+      reversible: true,
+      cleanupEvidence: 'disposed',
+      orphanResources: ['none'],
+      evidenceKind: 'task-coupled',
+      taskBenefit: { benefit: true, qualityBenefit: true, regression: false, mechanismRan: true, baseline: before, candidate: after },
+      probe: { comparison: { benefitKind: comparison.benefitKind, controlStable: comparison.controlStable, workload: comparison.workload } },
+    },
+  });
+  assert.equal(gates.qualityControl, true);
+  assert.equal(gates.taskBenefit, true);
+  assert.equal(gates.realBenefit, false);
+  assert.equal(gates.eligible, false);
 });

@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   admitTaskSessions,
+  classifyRepairRun,
   aggregateSessions,
   answerMatches,
   assertIsolatedHome,
@@ -2095,6 +2096,41 @@ test('E10 repair admission treats a fully correct baseline as baseline-recovered
   const verdict = validateTaskBenefit(artifact, binding);
   assert.equal(verdict.ok, true, verdict.issues.join('; '));
   assert.equal(verdict.benefit, false);
+});
+
+test('a repair admission cannot be satisfied by an empty side', () => {
+  // `every` is vacuously true on `[]`, so a run that lost a whole side would
+  // otherwise be admitted as a complete repair.
+  const rows = repairRows();
+  for (const shape of [
+    { baseline: [], candidate: [] },
+    { baseline: rows.baseline, candidate: [] },
+    { baseline: [], candidate: rows.candidate },
+  ]) {
+    const admission = admitTaskSessions({ mode: 'repair', ...shape, attemptLog: [] });
+    assert.equal(admission.ok, false, JSON.stringify(shape).slice(0, 80));
+    assert.equal(admission.basis, null);
+    assert.match(admission.reason, /at least one retained session on each side/);
+  }
+});
+
+test('a repair run that did not reproduce is classified as insufficient evidence', () => {
+  // The shipped pilot: every baseline answer was correct, but one session also
+  // reported `ok: false`, so admission refused it instead of reporting
+  // `baseline-recovered`. The classification must still name the negative
+  // result, or the operator sees a bare compliance failure.
+  const recovered = repairArtifactFromRows(repairRows({ baselineCorrect: true }));
+  const cleanAdmission = { basis: 'baseline-recovered' };
+  assert.deepEqual(classifyRepairRun({ artifact: recovered, admission: cleanAdmission }), { insufficient: true, reason: 'baseline-recovered' });
+  assert.deepEqual(classifyRepairRun({ artifact: recovered, admission: { ok: false, basis: null } }), { insufficient: true, reason: 'baseline-recovered' });
+
+  // A reproduced repair is not insufficient, and a candidate that answered
+  // incorrectly is an acceptance failure, not a negative quality result.
+  const reproduced = repairArtifactFromRows(repairRows());
+  assert.deepEqual(classifyRepairRun({ artifact: reproduced, admission: { basis: 'paired-repair' } }), { insufficient: false, reason: null });
+  const failedCandidate = repairArtifactFromRows(repairRows({ candidateCorrect: false }));
+  assert.deepEqual(classifyRepairRun({ artifact: failedCandidate, admission: { ok: false, basis: null } }), { insufficient: false, reason: null });
+  assert.deepEqual(classifyRepairRun({}), { insufficient: false, reason: null });
 });
 
 test('E10 efficiency admission keeps the paired-correct contract', () => {

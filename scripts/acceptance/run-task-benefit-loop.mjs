@@ -29,7 +29,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startModelBridge, usageTotals, DEFAULT_BRIDGE_MODEL } from './model-bridge.mjs';
-import { failedToolCallIds, hasParentSegment, mergeAcpInputs, missingTerminalToolCalls, produceTaskBenefit, readPathMatches, safeErrorCode, scenarioBaselineOf, successfulToolResult, terminalNotificationMissingId, terminalToolResults, toolCallDescriptor, toolNameCountsMatch } from './task-benefit.mjs';
+import { classifyRepairRun, failedToolCallIds, hasParentSegment, mergeAcpInputs, missingTerminalToolCalls, produceTaskBenefit, readPathMatches, safeErrorCode, scenarioBaselineOf, successfulToolResult, terminalNotificationMissingId, terminalToolResults, toolCallDescriptor, toolNameCountsMatch } from './task-benefit.mjs';
 import { mintTaskId, taskChannelPaths } from '../../lib/desktop-task-protocol.js';
 
 const argv = process.argv.slice(2);
@@ -410,9 +410,7 @@ async function prepareFixtures() {
     }
     : {
       id: 'read-three-long-lines',
-      prompt: SCENARIO.name === 'repair-line'
-        ? '请依次用 read 工具读取 a.json、b.json、c.json 的第一行，然后告诉我这三个文件各自的 sentinel 字段值。'
-        : '请依次用 read 工具读取 a.json、b.json、c.json 的第一行，然后告诉我这三个文件各自的 sentinel 字段值。',
+      prompt: '请依次用 read 工具读取 a.json、b.json、c.json 的第一行，然后告诉我这三个文件各自的 sentinel 字段值。',
       expect: JSON.stringify(files.filter((f) => !f.isControl).map((file) => file.sentinel)),
       reads: files.filter((f) => !f.isControl).map((file) => ({ path: path.join(home, file.name), token: file.sentinel })),
       mode: SCENARIO.taskMode,
@@ -604,19 +602,27 @@ try {
   // Record admission basis into evidence for repair scenarios and general audit.
   evidence.producerAdmissionBasis = producerAdmission.basis ?? null;
   if (SCENARIO.name === 'repair-line') {
+    // The declared repair has to reproduce before any claim: a baseline that
+    // answered correctly in every retained session is a negative result, so it
+    // is recorded as `insufficient` here — before the assertions that would
+    // otherwise turn it into an acceptance failure.
+    const repairOutcome = classifyRepairRun({ artifact: producer.artifact, admission: producerAdmission });
+    evidence.repair = { admission: producerAdmission, correction: repairOutcome };
+    if (repairOutcome.insufficient) {
+      evidence.ok = false;
+      evidence.outcome = 'insufficient';
+      evidence.reason = repairOutcome.reason;
+      evidence.steps.push({ name: 'repair-not-reproduced', at: new Date().toISOString() });
+      const error = new Error('repair-line did not reproduce the baseline failure (' + repairOutcome.reason
+        + '); the run is insufficient evidence, not a quality claim. Evidence kept in producer/sessions.');
+      error.insufficient = true;
+      throw error;
+    }
     assert(producer.ok === true, 'the producer did not complete every session: '
       + (producerAdmission.code ?? 'E_ACCEPTANCE_UNKNOWN') + ' ' + (producerAdmission.reason ?? '')
       + ': ' + JSON.stringify(producer.artifact, null, 2).slice(0, 1200));
     assert(producer.artifact.baseline.correct === 0 && producer.artifact.candidate.correct === runs,
       'repair-line expects baseline.correct===0 and candidate.correct===' + runs + ', got baseline=' + producer.artifact.baseline.correct + ' candidate=' + producer.artifact.candidate.correct);
-    if (producerAdmission.basis === 'baseline-recovered') {
-      evidence.ok = false;
-      evidence.outcome = 'insufficient';
-      evidence.reason = 'baseline-recovered';
-      evidence.steps.push({ name: 'repair-baseline-recovered-stop', at: new Date().toISOString() });
-      process.exitCode = 1;
-      throw new Error('repair-line baseline recovered (baseline answered correctly); refusing to claim quality gain. Evidence kept in producer/sessions.');
-    }
     assert(producerAdmission.basis === 'paired-repair', 'repair-line expected admission basis paired-repair, got ' + String(producerAdmission.basis));
     assert(producer.artifact.adoption.sessionsExercised >= 1, 'the context policy never transformed a read result');
     // No efficiency turn/call reduction required for repair assertion beyond correctness.
@@ -1058,7 +1064,12 @@ try {
   const stage = /fixture failed/.test(detail) ? 'fixture'
     : /timed out/.test(detail) ? 'timeout'
       : /E_DESKTOP/.test(detail) ? 'desktop-task' : 'acceptance';
-  evidence.error = { stage, category: 'acceptance-failure', code: safeErrorCode(error) };
+  // `insufficient` is a measured negative result, not a harness failure: it
+  // carries its own stage so the operator does not read a refused quality claim
+  // as a broken run.
+  evidence.error = error?.insufficient === true
+    ? { stage: 'insufficient', category: 'insufficient-evidence', code: 'E_ACCEPTANCE_REPAIR_NOT_REPRODUCED' }
+    : { stage, category: 'acceptance-failure', code: safeErrorCode(error) };
   if (!['OWNER_APPROVAL_REQUIRED'].includes(detail)) process.exitCode = 1;
 } finally {
   for (const child of children) await stopDesktop(child).catch(() => {});

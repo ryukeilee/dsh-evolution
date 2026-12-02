@@ -908,6 +908,17 @@ export function admitTaskSessions({ mode, baseline, candidate, attemptLog }) {
   }
   const rows = { baseline: Array.isArray(baseline) ? baseline : [], candidate: Array.isArray(candidate) ? candidate : [] };
   if (mode === 'repair') {
+    // `every` is vacuously true on an empty side, and an empty measurement is
+    // not a repair: both sides must carry the rows the run actually produced.
+    if (rows.baseline.length === 0 || rows.candidate.length === 0) {
+      return {
+        ok: false,
+        code: 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT',
+        reason: 'a repair measurement needs at least one retained session on each side',
+        unread,
+        basis: null,
+      };
+    }
     const candidateCompliant = (row) => row?.ok === true && row?.correct === true && row?.taskReadsComplete === true;
     const baselineReproduced = (row) => row?.ok === true && row?.correct === false && row?.taskReadsComplete === true;
     const baselineRecovered = (row) => row?.ok === true && row?.correct === true && row?.taskReadsComplete === true;
@@ -940,6 +951,29 @@ export function admitTaskSessions({ mode, baseline, candidate, attemptLog }) {
     unread,
     basis: null,
   };
+}
+
+/**
+ * Classify a repair run that did not produce a measurable repair.
+ *
+ * A baseline that answered correctly in every retained session did not
+ * reproduce the failure the plan declared. That is a negative result — the run
+ * happened and is bound to this candidate — not an acceptance failure, and the
+ * operator must see the difference. The second condition covers the run the
+ * pilot actually produced: every baseline answer was correct, but one session
+ * reported `ok: false`, so admission refused it before it could report
+ * `baseline-recovered`. Recording that as `insufficient` keeps the reason
+ * visible instead of surfacing a bare non-compliance code.
+ */
+export function classifyRepairRun({ artifact, admission } = {}) {
+  const baseline = artifact?.baseline;
+  if (!baseline || !Number.isInteger(baseline.sessions) || baseline.sessions < 1) {
+    return { insufficient: false, reason: null };
+  }
+  if (admission?.basis === 'baseline-recovered' || baseline.correct === baseline.sessions) {
+    return { insufficient: true, reason: 'baseline-recovered' };
+  }
+  return { insufficient: false, reason: null };
 }
 
 /**

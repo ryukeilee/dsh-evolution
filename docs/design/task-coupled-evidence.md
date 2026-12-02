@@ -50,7 +50,8 @@
 - 绑定：`candidateHostSha256` 必须等于 Trial 记录的 `record.composition.hostSha256`；
   `host.dsh`/`host.cordis` 必须等于当前宿主；`taskId` 必须等于本次 Desktop 任务。
 - 没有声明维度的历史 artifact 保持原有字节，所有读取方都按 `efficiency` 解析；`qualityBenefit`
-  只出现在 repair artifact 上。
+  只出现在 repair artifact 上。producer 新产出的 artifact 一律自带 `task.mode`（`efficiency` 也写），
+  所以新旧 artifact 在形状上不同、在判定上相同。
 
 `tokens` 是模型账单，不是 DSH 原生计量：producer 把每个决策轮的
 `input + output + cache.read` 相加（`model-bridge.mjs` 转发给 `opencode run`，模型与生产 ACP
@@ -106,9 +107,12 @@ profile 相同）。artifact 里的 `tokenBasis` 记录这一点，校验器忽�
 契约违规（两侧都必须答对）；若允许把它重读为收益，一次模型抖动就会变成一次晋升，也无法区分
 “候选修好了”与“基线这次没答出来”。同理，声明的 repair 若没有在 baseline 上复现出失败，结论是
 **没有收益**（`the declared repair did not reproduce in the baseline`），而不是无效证据：那次运行
-仍然真实发生并绑定到本候选，只是没有证明任何东西。宿主在 `evolution_measure` 之前核对的也是同一件
-事——artifact 声明的维度必须等于计划声明的维度（缺省都按 `efficiency`），不一致即
-`E_DESKTOP_TASK_EVIDENCE_MISMATCH`。
+仍然真实发生并绑定到本候选，只是没有证明任何东西。producer 的 run-level admission 把这一情形记为
+`insufficient`（`admission.basis: baseline-recovered`，或基线每个会话都答对但有个别会话
+`ok: false`），验收 runner 据此停止且不进入审批，而不是把它报成一次 harness 失败。宿主在
+`evolution_measure` 之前核对的也是同一件事——artifact 声明的维度必须等于计划声明的维度（缺省都按
+`efficiency`），不一致即 `E_DESKTOP_TASK_EVIDENCE_MISMATCH`。内核只读 artifact 里的 mode：这条绑定
+由任务宿主在测量前执行，与“会话数字同样由调用方提供”处于同一信任级别（见 §5）。
 
 repair 计划因此还受两条额外约束，它们决定“候选是否真的被要求回答一次”：必须声明
 `verification.workload`（确定性 workload probe 是 repair 的第二层证据，见下）且 `repetitions`
@@ -117,7 +121,9 @@ repair 计划因此还受两条额外约束，它们决定“候选是否真的�
 
 repair 的收益只建在正确性上，所以门禁在八项无条件证据与既有 `workflowBenefit` / `taskBenefit`
 之外，还要求确定性 probe 的 workload 目标步从错到正（`workload.quality`）且全部 control 步稳定
-（`controlStable`）。这是由声明的维度触发的条件门禁 `qualityControl`，`efficiency` 证据的门禁
+（`controlStable`）。这两项不是充分的晋升凭据：`qualityControl` 可以在比较器判定证据不足
+（`workload.sufficient: false`，例如没有 control 步）时仍为真，真正挡住晋升的是 `realBenefit`
+依赖的 probe `benefit`，后者要求足够的重复、多个 case 与稳定的 control。这是由声明的维度触发的条件门禁 `qualityControl`，`efficiency` 证据的门禁
 标识与判定逐项不变。repair 结论因此还带上正确性 delta，效率结论的键集与字节不变。canary 与
 `functionalCheck` 的复验、所有者显式确认、probe 的安全策略与成本
 预算（failures 不增、tokens ≤ `max(baseline*1.05, baseline+2000)`、durationMs ≤
