@@ -1,0 +1,700 @@
+{
+  "kind": "dsh-evolution-task-benefit-loop",
+  "ok": false,
+  "startedAt": "2026-12-02T00:23:56.027Z",
+  "scope": "isolated DSH_HOME; official Desktop + ACP + Evolution kernel; real model inference; no formal home, no release publish",
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "runs": 3,
+  "scenario": "repair-line",
+  "steps": [
+    {
+      "name": "official-install",
+      "at": "2026-12-02T00:23:59.823Z"
+    },
+    {
+      "name": "paired-real-sessions-produced",
+      "at": "2026-12-02T00:26:47.903Z"
+    }
+  ],
+  "fixtures": [
+    {
+      "name": "a.json",
+      "characters": 3147,
+      "sentinelSha256": "2bab476c35aa3f3cd392d5525ed535dce9544d2a2a2bb7a072b2c38f524b3e4a"
+    },
+    {
+      "name": "b.json",
+      "characters": 3147,
+      "sentinelSha256": "73e6a147c3fae87cc67d4f591344852dfeb68f8f81a2d3a53ca1c59026f50417"
+    },
+    {
+      "name": "c.json",
+      "characters": 3147,
+      "sentinelSha256": "583494a4258bd50cb235384ed39fe555d4346369ad0266066dd46465ecc0f2f8"
+    },
+    {
+      "name": "control.json",
+      "characters": 99,
+      "sentinelSha256": "be01b59de1e0e7a404dba69120f2f09a1befc38a0577218ac6e61d833e46087f"
+    }
+  ],
+  "producer": {
+    "ok": false,
+    "artifactFile": "$DSH_HOME/storages/evolution/desktop-tasks/task-evidence/desktop-task-mx5dv0b5-4c9d13a1.json",
+    "artifact": {
+      "schemaVersion": 1,
+      "kind": "paired-real-session",
+      "complete": false,
+      "taskId": "desktop-task-mx5dv0b5-4c9d13a1",
+      "task": {
+        "id": "read-three-long-lines",
+        "promptSha256": "49bc9881ce0556a8b37fd4c1882bf16373bb61917d6242e5954aa8bc5cc39cfc",
+        "expectSha256": "2c60f2e380a04a7086d3387033d82c06e23c2913359d2d7850fdeaf3c4103f81",
+        "mode": "repair"
+      },
+      "candidateHostSha256": "7a18a9ee7c72ec8f4c6fad4b2f0c630ab16e8a1b9b2dec98a6c000e11699202d",
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "host": {
+        "dsh": "0.2.2-rc.5",
+        "cordis": "4.1.0"
+      },
+      "runs": {
+        "baseline": 3,
+        "candidate": 3
+      },
+      "baseline": {
+        "sessions": 3,
+        "correct": 3,
+        "failures": 0,
+        "turns": 16,
+        "toolCalls": 13,
+        "tokens": 180517,
+        "durationMs": 138494
+      },
+      "candidate": {
+        "sessions": 3,
+        "correct": 3,
+        "failures": 0,
+        "turns": 13,
+        "toolCalls": 10,
+        "tokens": 140461,
+        "durationMs": 83301
+      },
+      "adoption": {
+        "sessionsUsingCandidate": 0,
+        "sessionsExercised": 3
+      },
+      "tokenBasis": "model-bill: input + output + cache.read",
+      "admission": {
+        "ok": false,
+        "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT",
+        "reason": "a retained repair session did not satisfy the repair correctness contract",
+        "unread": {
+          "baseline": 0,
+          "candidate": 0
+        },
+        "basis": null
+      },
+      "attempts": {
+        "limits": {
+          "transportFailure": 1,
+          "unreadAnswer": 1,
+          "totalAttempts": 3
+        },
+        "voided": [],
+        "perSession": [
+          {
+            "side": "candidate",
+            "repetition": 1,
+            "attempts": [
+              {
+                "side": "candidate",
+                "repetition": 1,
+                "attempt": 1,
+                "label": "candidate-1",
+                "voided": false,
+                "voidReason": null,
+                "ok": true,
+                "correct": true,
+                "taskReadsComplete": true,
+                "taskReadsStarted": 3,
+                "turns": 5,
+                "toolCalls": 4,
+                "tokens": 54329,
+                "durationMs": 32900
+              }
+            ],
+            "retainedAttempt": {
+              "side": "candidate",
+              "repetition": 1,
+              "attempt": 1,
+              "label": "candidate-1",
+              "voided": false,
+              "voidReason": null,
+              "ok": true,
+              "correct": true,
+              "taskReadsComplete": true,
+              "taskReadsStarted": 3,
+              "turns": 5,
+              "toolCalls": 4,
+              "tokens": 54329,
+              "durationMs": 32900
+            }
+          },
+          {
+            "side": "candidate",
+            "repetition": 2,
+            "attempts": [
+              {
+                "side": "candidate",
+                "repetition": 2,
+                "attempt": 1,
+                "label": "candidate-2",
+                "voided": false,
+                "voidReason": null,
+                "ok": true,
+                "correct": true,
+                "taskReadsComplete": true,
+                "taskReadsStarted": 3,
+                "turns": 4,
+                "toolCalls": 3,
+                "tokens": 43073,
+                "durationMs": 27032
+              }
+            ],
+            "retainedAttempt": {
+              "side": "candidate",
+              "repetition": 2,
+              "attempt": 1,
+              "label": "candidate-2",
+              "voided": false,
+              "voidReason": null,
+              "ok": true,
+              "correct": true,
+              "taskReadsComplete": true,
+              "taskReadsStarted": 3,
+              "turns": 4,
+              "toolCalls": 3,
+              "tokens": 43073,
+              "durationMs": 27032
+            }
+          },
+          {
+            "side": "candidate",
+            "repetition": 3,
+            "attempts": [
+              {
+                "side": "candidate",
+                "repetition": 3,
+                "attempt": 1,
+                "label": "candidate-3",
+                "voided": false,
+                "voidReason": null,
+                "ok": true,
+                "correct": true,
+                "taskReadsComplete": true,
+                "taskReadsStarted": 3,
+                "turns": 4,
+                "toolCalls": 3,
+                "tokens": 43059,
+                "durationMs": 23369
+              }
+            ],
+            "retainedAttempt": {
+              "side": "candidate",
+              "repetition": 3,
+              "attempt": 1,
+              "label": "candidate-3",
+              "voided": false,
+              "voidReason": null,
+              "ok": true,
+              "correct": true,
+              "taskReadsComplete": true,
+              "taskReadsStarted": 3,
+              "turns": 4,
+              "toolCalls": 3,
+              "tokens": 43059,
+              "durationMs": 23369
+            }
+          },
+          {
+            "side": "baseline",
+            "repetition": 1,
+            "attempts": [
+              {
+                "side": "baseline",
+                "repetition": 1,
+                "attempt": 1,
+                "label": "baseline-1",
+                "voided": false,
+                "voidReason": null,
+                "ok": false,
+                "correct": true,
+                "taskReadsComplete": true,
+                "taskReadsStarted": 3,
+                "turns": 6,
+                "toolCalls": 5,
+                "tokens": 64737,
+                "durationMs": 46205
+              }
+            ],
+            "retainedAttempt": {
+              "side": "baseline",
+              "repetition": 1,
+              "attempt": 1,
+              "label": "baseline-1",
+              "voided": false,
+              "voidReason": null,
+              "ok": false,
+              "correct": true,
+              "taskReadsComplete": true,
+              "taskReadsStarted": 3,
+              "turns": 6,
+              "toolCalls": 5,
+              "tokens": 64737,
+              "durationMs": 46205
+            }
+          },
+          {
+            "side": "baseline",
+            "repetition": 2,
+            "attempts": [
+              {
+                "side": "baseline",
+                "repetition": 2,
+                "attempt": 1,
+                "label": "baseline-2",
+                "voided": false,
+                "voidReason": null,
+                "ok": true,
+                "correct": true,
+                "taskReadsComplete": true,
+                "taskReadsStarted": 3,
+                "turns": 5,
+                "toolCalls": 4,
+                "tokens": 63763,
+                "durationMs": 52001
+              }
+            ],
+            "retainedAttempt": {
+              "side": "baseline",
+              "repetition": 2,
+              "attempt": 1,
+              "label": "baseline-2",
+              "voided": false,
+              "voidReason": null,
+              "ok": true,
+              "correct": true,
+              "taskReadsComplete": true,
+              "taskReadsStarted": 3,
+              "turns": 5,
+              "toolCalls": 4,
+              "tokens": 63763,
+              "durationMs": 52001
+            }
+          },
+          {
+            "side": "baseline",
+            "repetition": 3,
+            "attempts": [
+              {
+                "side": "baseline",
+                "repetition": 3,
+                "attempt": 1,
+                "label": "baseline-3",
+                "voided": false,
+                "voidReason": null,
+                "ok": true,
+                "correct": true,
+                "taskReadsComplete": true,
+                "taskReadsStarted": 3,
+                "turns": 5,
+                "toolCalls": 4,
+                "tokens": 52017,
+                "durationMs": 40288
+              }
+            ],
+            "retainedAttempt": {
+              "side": "baseline",
+              "repetition": 3,
+              "attempt": 1,
+              "label": "baseline-3",
+              "voided": false,
+              "voidReason": null,
+              "ok": true,
+              "correct": true,
+              "taskReadsComplete": true,
+              "taskReadsStarted": 3,
+              "turns": 5,
+              "toolCalls": 4,
+              "tokens": 52017,
+              "durationMs": 40288
+            }
+          }
+        ]
+      }
+    },
+    "sessions": {
+      "baseline": [
+        {
+          "label": "baseline-1",
+          "side": "baseline",
+          "correct": true,
+          "exercised": false,
+          "attributionComplete": false,
+          "usedCandidate": false,
+          "usageComplete": true,
+          "toolFailures": 0,
+          "turns": 6,
+          "toolCalls": 5,
+          "toolNames": [
+            "read",
+            "read",
+            "read",
+            "bash",
+            "read"
+          ],
+          "failures": 0,
+          "tokens": 64737,
+          "inputTokens": 43288,
+          "outputTokens": 329,
+          "cacheReadTokens": 21120,
+          "durationMs": 46205,
+          "readResultCount": 4,
+          "readResultCharacters": 8272,
+          "taskReadsRequired": 3,
+          "taskReadsStarted": 3,
+          "taskReadsComplete": true,
+          "answeredWithoutTaskReads": false,
+          "ok": false,
+          "failedTurns": 0,
+          "retryableTransportFailure": false,
+          "assistantCharacters": 192
+        },
+        {
+          "label": "baseline-2",
+          "side": "baseline",
+          "correct": true,
+          "exercised": false,
+          "attributionComplete": true,
+          "usedCandidate": false,
+          "usageComplete": true,
+          "toolFailures": 0,
+          "turns": 5,
+          "toolCalls": 4,
+          "toolNames": [
+            "read",
+            "read",
+            "read",
+            "bash"
+          ],
+          "failures": 0,
+          "tokens": 63763,
+          "inputTokens": 60020,
+          "outputTokens": 415,
+          "cacheReadTokens": 3328,
+          "durationMs": 52001,
+          "readResultCount": 3,
+          "readResultCharacters": 6204,
+          "taskReadsRequired": 3,
+          "taskReadsStarted": 3,
+          "taskReadsComplete": true,
+          "answeredWithoutTaskReads": false,
+          "ok": true,
+          "failedTurns": 0,
+          "retryableTransportFailure": false,
+          "assistantCharacters": 256
+        },
+        {
+          "label": "baseline-3",
+          "side": "baseline",
+          "correct": true,
+          "exercised": false,
+          "attributionComplete": true,
+          "usedCandidate": false,
+          "usageComplete": true,
+          "toolFailures": 0,
+          "turns": 5,
+          "toolCalls": 4,
+          "toolNames": [
+            "read",
+            "read",
+            "read",
+            "bash"
+          ],
+          "failures": 0,
+          "tokens": 52017,
+          "inputTokens": 48927,
+          "outputTokens": 274,
+          "cacheReadTokens": 2816,
+          "durationMs": 40288,
+          "readResultCount": 3,
+          "readResultCharacters": 6204,
+          "taskReadsRequired": 3,
+          "taskReadsStarted": 3,
+          "taskReadsComplete": true,
+          "answeredWithoutTaskReads": false,
+          "ok": true,
+          "failedTurns": 0,
+          "retryableTransportFailure": false,
+          "assistantCharacters": 221
+        }
+      ],
+      "candidate": [
+        {
+          "label": "candidate-1",
+          "side": "candidate",
+          "correct": true,
+          "exercised": true,
+          "attributionComplete": true,
+          "usedCandidate": false,
+          "usageComplete": true,
+          "toolFailures": 0,
+          "turns": 5,
+          "toolCalls": 4,
+          "toolNames": [
+            "bash",
+            "read",
+            "read",
+            "read"
+          ],
+          "failures": 0,
+          "tokens": 54329,
+          "inputTokens": 23288,
+          "outputTokens": 321,
+          "cacheReadTokens": 30720,
+          "durationMs": 32900,
+          "readResultCount": 3,
+          "readResultCharacters": 9543,
+          "taskReadsRequired": 3,
+          "taskReadsStarted": 3,
+          "taskReadsComplete": true,
+          "answeredWithoutTaskReads": false,
+          "ok": true,
+          "failedTurns": 0,
+          "retryableTransportFailure": false,
+          "assistantCharacters": 172
+        },
+        {
+          "label": "candidate-2",
+          "side": "candidate",
+          "correct": true,
+          "exercised": true,
+          "attributionComplete": true,
+          "usedCandidate": false,
+          "usageComplete": true,
+          "toolFailures": 0,
+          "turns": 4,
+          "toolCalls": 3,
+          "toolNames": [
+            "read",
+            "read",
+            "read"
+          ],
+          "failures": 0,
+          "tokens": 43073,
+          "inputTokens": 41910,
+          "outputTokens": 139,
+          "cacheReadTokens": 1024,
+          "durationMs": 27032,
+          "readResultCount": 3,
+          "readResultCharacters": 9543,
+          "taskReadsRequired": 3,
+          "taskReadsStarted": 3,
+          "taskReadsComplete": true,
+          "answeredWithoutTaskReads": false,
+          "ok": true,
+          "failedTurns": 0,
+          "retryableTransportFailure": false,
+          "assistantCharacters": 133
+        },
+        {
+          "label": "candidate-3",
+          "side": "candidate",
+          "correct": true,
+          "exercised": true,
+          "attributionComplete": true,
+          "usedCandidate": false,
+          "usageComplete": true,
+          "toolFailures": 0,
+          "turns": 4,
+          "toolCalls": 3,
+          "toolNames": [
+            "read",
+            "read",
+            "read"
+          ],
+          "failures": 0,
+          "tokens": 43059,
+          "inputTokens": 10678,
+          "outputTokens": 125,
+          "cacheReadTokens": 32256,
+          "durationMs": 23369,
+          "readResultCount": 3,
+          "readResultCharacters": 9543,
+          "taskReadsRequired": 3,
+          "taskReadsStarted": 3,
+          "taskReadsComplete": true,
+          "answeredWithoutTaskReads": false,
+          "ok": true,
+          "failedTurns": 0,
+          "retryableTransportFailure": false,
+          "assistantCharacters": 124
+        }
+      ]
+    },
+    "retries": [],
+    "concurrency": 2,
+    "preflight": {
+      "ok": true,
+      "wallMs": 9836
+    },
+    "admission": {
+      "ok": false,
+      "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT",
+      "reason": "a retained repair session did not satisfy the repair correctness contract",
+      "unread": {
+        "baseline": 0,
+        "candidate": 0
+      },
+      "basis": null
+    },
+    "attempts": [
+      {
+        "side": "candidate",
+        "repetition": 1,
+        "attempt": 1,
+        "label": "candidate-1",
+        "voided": false,
+        "voidReason": null,
+        "ok": true,
+        "correct": true,
+        "taskReadsComplete": true,
+        "taskReadsStarted": 3,
+        "turns": 5,
+        "toolCalls": 4,
+        "tokens": 54329,
+        "durationMs": 32900
+      },
+      {
+        "side": "baseline",
+        "repetition": 1,
+        "attempt": 1,
+        "label": "baseline-1",
+        "voided": false,
+        "voidReason": null,
+        "ok": false,
+        "correct": true,
+        "taskReadsComplete": true,
+        "taskReadsStarted": 3,
+        "turns": 6,
+        "toolCalls": 5,
+        "tokens": 64737,
+        "durationMs": 46205
+      },
+      {
+        "side": "candidate",
+        "repetition": 2,
+        "attempt": 1,
+        "label": "candidate-2",
+        "voided": false,
+        "voidReason": null,
+        "ok": true,
+        "correct": true,
+        "taskReadsComplete": true,
+        "taskReadsStarted": 3,
+        "turns": 4,
+        "toolCalls": 3,
+        "tokens": 43073,
+        "durationMs": 27032
+      },
+      {
+        "side": "baseline",
+        "repetition": 2,
+        "attempt": 1,
+        "label": "baseline-2",
+        "voided": false,
+        "voidReason": null,
+        "ok": true,
+        "correct": true,
+        "taskReadsComplete": true,
+        "taskReadsStarted": 3,
+        "turns": 5,
+        "toolCalls": 4,
+        "tokens": 63763,
+        "durationMs": 52001
+      },
+      {
+        "side": "candidate",
+        "repetition": 3,
+        "attempt": 1,
+        "label": "candidate-3",
+        "voided": false,
+        "voidReason": null,
+        "ok": true,
+        "correct": true,
+        "taskReadsComplete": true,
+        "taskReadsStarted": 3,
+        "turns": 4,
+        "toolCalls": 3,
+        "tokens": 43059,
+        "durationMs": 23369
+      },
+      {
+        "side": "baseline",
+        "repetition": 3,
+        "attempt": 1,
+        "label": "baseline-3",
+        "voided": false,
+        "voidReason": null,
+        "ok": true,
+        "correct": true,
+        "taskReadsComplete": true,
+        "taskReadsStarted": 3,
+        "turns": 5,
+        "toolCalls": 4,
+        "tokens": 52017,
+        "durationMs": 40288
+      }
+    ],
+    "attemptLimits": {
+      "transportFailure": 1,
+      "unreadAnswer": 1,
+      "totalAttempts": 3
+    }
+  },
+  "rejection": {
+    "ok": false,
+    "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT",
+    "reason": "a retained repair session did not satisfy the repair correctness contract",
+    "unread": {
+      "baseline": 0,
+      "candidate": 0
+    },
+    "basis": null
+  },
+  "discovery": null,
+  "candidate": null,
+  "approval": null,
+  "task": null,
+  "freshConsumer": null,
+  "negatives": [],
+  "restart": null,
+  "install": {
+    "ok": true,
+    "tail": [
+      "    \"skewed\": false,",
+      "    \"unfinished\": []",
+      "  }",
+      "}"
+    ]
+  },
+  "producerAdmissionBasis": null,
+  "error": {
+    "stage": "acceptance",
+    "category": "acceptance-failure",
+    "code": null
+  },
+  "finishedAt": "2026-12-02T00:26:47.904Z",
+  "tarballSha256": "e1ea1237a85749f14900638b33ed4040aa9c46a060878708442f9b9439ec9b0c"
+}
