@@ -18,6 +18,16 @@ words `install` / `publish` (for example test file names) are allowed again,
 while real writes and irreversible operations stay denied. No host, persistence
 format, tool-surface shape or authorization source changes.
 
+## 0.2.25 — 稳定版
+
+0.2.24 的稳定后继。相对 0.2.24 固定产物，分发内容只改 `lib/orchestrator.js`、`lib/desktop-task-host.js`、`lib/desktop-task-protocol.js`，加上版本号与随包文档（`CHANGELOG.md`、`README.md`、`RELEASE.md`、`COMPATIBILITY.md`）；`package.json#files` 白名单条目数仍为 74。持久化 schema 与 schema 版本、工具名与参数结构（仍为 12 个工具）、授权来源、八项无条件晋升门禁的数量与标识、Host-only 晋升、Cordis 信任根、`engines`、`peerDependencies`（八个精确宿主）均未改变。
+
+- **任务耦合证据的 repair 维度。** 计划可用 `verification.task.mode: "repair"` 声明质量修复维度；默认仍为 `efficiency`，未声明时行为与旧版完全相同。
+- **按声明维度派生重复性。** `measure()` 按计划声明的维度判定任务耦合证据的重复性：同时存在 probe 时，由 probe 的重复性共同判定；只有任务证据时，repair 由 `qualityBenefit`（baseline 全错、candidate 全对）与至少 3 次运行蕴含，不要求轮次下降。efficiency 路径判定不变。
+- **条件质量门禁与结论。** 当 `observation.taskBenefit.qualityBenefit === true` 时，晋升门禁追加 `qualityControl`，要求确定性 workload 探针由错转对且 control 稳定；共享结论仅在 repair 收益下携带 `correctDelta`。`qualityBenefit` 与 `correctDelta` 是新增可选输入，不是破坏性变更；未声明 `mode` 时，既有 repair-relevant 证据投影逐字节不变，计划声明 `mode` 时才携带该字段。
+- **负结果边界。** repair 场景的 baseline 全对时会如实记为 “did not reproduce”；`docs/evidence/task-repair-0.2.24-20261202-insufficient.json` 是 0.2.24 的既有先例，不代表 0.2.25 的自我进化结果。
+- **验证。** 全量测试 2,698 项 / 2,696 通过 / 0 失败 / 2 跳过（`NODE_OPTIONS=--max-old-space-size=4096 npm test`）。八个宿主（0.2.0-rc.2、0.2.1-alpha.1、0.2.1-rc.2、0.2.2-rc.1 至 0.2.2-rc.5，后五者 `--no-hmr --experience-evolution`）针对 0.2.25 固定 tarball 重新验收：三个旧宿主各 21/21，五个 rc 宿主各 25/25，`doctor-final` 均为 `healthy`、退出码 0；逐宿主记录见 `docs/evidence/dsh-*.json`，`RELEASE.md` 第 1、4.1 节给出固定点与证据路径。
+
 ## 0.2.24 — 稳定版
 
 `0.2.23` 的稳定后继：收口 `0.2.22` 之后积累的开放式审查修复（PR #117–#133）。相对 `0.2.23` 固定产物，分发内容改 `lib/capability-usage.js`、`lib/desktop-task-client.js`、`lib/desktop-task-host.js`、`lib/diagnostics.js`、`lib/domain-storage.js`、`lib/event-log-checkpoint.js`、`lib/guard.js`、`lib/index.js`、`lib/orchestrator.js`、`lib/promoted-sharing.js`、`lib/registration.js`、`lib/self-evolution-review.js`、`docs/audit/replay/capability-usage.mjs`、`scripts/doctor.mjs`、`scripts/import-evolution-data.mjs`、`scripts/migrate-experience-store.mjs`、`scripts/setup-experience.mjs`、`scripts/shared-plugins.mjs`，并把 `package.json#files` 中重复的一条白名单条目（`docs/audit/replay/capability-usage.mjs`）去重——条目数仍为 74，加上版本号与随包文档（`README.md`、`COMPATIBILITY.md`、`CHANGELOG.md`、`RELEASE.md`）。持久化 schema 与 schema 版本、工具名与参数结构、授权来源、Host-only 晋升、Cordis 信任根、`engines` 与 `peerDependencies`（八个宿主）均未改变，`0.2.19` 的 floor 降级边界不变；八项晋升门禁的数量与标识未变，但 `noOrphans` 判定收紧（见下）。
