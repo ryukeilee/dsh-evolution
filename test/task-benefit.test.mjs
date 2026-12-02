@@ -15,12 +15,13 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   EvolutionOrchestrator,
+  TASK_BENEFIT_MODES,
   conclusionMetrics,
   normalizeImprovement,
   promotionGates,
   validateTaskBenefit,
 } from '../lib/orchestrator.js';
-import { validateTaskRequest } from '../lib/desktop-task-protocol.js';
+import { TASK_MODES, validateTaskRequest } from '../lib/desktop-task-protocol.js';
 import {
   HOST_CODE, execFor, orchestratorContext, promotionPaths, unitPromotionRuntime,
 } from './orchestrator-durability-fixtures.mjs';
@@ -201,6 +202,13 @@ test('legacy tool experiments keep their gate shape', () => {
   assert.equal(Object.hasOwn(gates, 'workflowBenefit'), false);
   assert.equal(Object.hasOwn(gates, 'taskBenefit'), false);
   assert.equal(gates.eligible, true);
+});
+
+test('the kernel and the plan agree on the repair mode vocabulary', () => {
+  // Two modules read the same declaration. A third dimension added to one list
+  // would otherwise be a silently different contract on the other side.
+  assert.deepEqual([...TASK_BENEFIT_MODES], [...TASK_MODES]);
+  assert.deepEqual([...TASK_MODES], ['efficiency', 'repair']);
 });
 
 test('the improvement form is a bounded two-value declaration', () => {

@@ -203,6 +203,9 @@ repair 还有一处它自己特有的边界：在允许 shell 或 `grep` 的 pro
 ## 7. 仍然未知
 
 - repair 维度尚无真实模型取证：本文只描述它的契约，没有任何 repair 结论由实际运行支撑。
+  `docs/evidence/task-repair-0.2.24-20261202-insufficient.json` 是唯一一次真实 repair 取证（基线未复现）；
+  它由 `insufficient` 标签存在之前的 runner 写出，所以文件体里的 `error.category` 仍是当时的
+  `acceptance-failure`，而它与 `producer.admission` 一起描述的就是本文这一条负结论。
 - 三个或五个会话仍不构成统计置信区间；它证明的是“在这组真实任务上可重复的成本方向”，不是长期使用率。
 - token 差异包含 provider 提示缓存命中状态；producer 记录的是真实账单，不是因果分解。
 - `functionalCheck` 只能检查可观察的输出变换；纯 prompt 注入型 context policy 若无法用只读工具

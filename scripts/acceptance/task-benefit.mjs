@@ -964,13 +964,37 @@ export function admitTaskSessions({ mode, baseline, candidate, attemptLog }) {
  * reported `ok: false`, so admission refused it before it could report
  * `baseline-recovered`. Recording that as `insufficient` keeps the reason
  * visible instead of surfacing a bare non-compliance code.
+ *
+ * A candidate the harness could not measure (a suppressed read, a lost turn) is
+ * a mechanism failure and keeps its own refusal code: calling it "the repair did
+ * not reproduce" would hide the defect behind the right answer of another
+ * session.
  */
-export function classifyRepairRun({ artifact, admission } = {}) {
+export function classifyRepairRun({ artifact, admission, sessions } = {}) {
   const baseline = artifact?.baseline;
   if (!baseline || !Number.isInteger(baseline.sessions) || baseline.sessions < 1) {
     return { insufficient: false, reason: null };
   }
-  if (admission?.basis === 'baseline-recovered' || baseline.correct === baseline.sessions) {
+  const rows = (list) => (Array.isArray(list) ? list : []);
+  // A candidate that the harness could not measure (a suppressed read, a lost
+  // turn) is a mechanism failure, not a negative quality result: reporting it as
+  // "the repair did not reproduce" would hide the defect behind the right answer
+  // of some other session. Only a cleanly measured run may be called recovered.
+  const candidateMeasured = rows(sessions?.candidate).every((row) => row?.ok === true
+    && row?.correct === true && row?.taskReadsComplete === true);
+  const baselineAnswered = rows(sessions?.baseline).every((row) => row?.correct === true
+    && row?.taskReadsComplete === true);
+  if (admission?.basis === 'baseline-recovered') {
+    return candidateMeasured ? { insufficient: true, reason: 'baseline-recovered' } : { insufficient: false, reason: null };
+  }
+  // The shipped pilot shape: admission refuses the run because one baseline
+  // session reported `ok: false`, while every baseline answer (and every
+  // candidate session) was complete. Only that specific refusal is a recovered
+  // baseline; any other non-compliance keeps its own acceptance-failure label.
+  if (admission?.code === 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT'
+    && baseline.correct === baseline.sessions
+    && (rows(sessions?.baseline).length === 0 || baselineAnswered)
+    && (rows(sessions?.candidate).length === 0 || candidateMeasured)) {
     return { insufficient: true, reason: 'baseline-recovered' };
   }
   return { insufficient: false, reason: null };

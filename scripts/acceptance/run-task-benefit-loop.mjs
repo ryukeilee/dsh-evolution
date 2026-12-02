@@ -606,7 +606,7 @@ try {
     // answered correctly in every retained session is a negative result, so it
     // is recorded as `insufficient` here — before the assertions that would
     // otherwise turn it into an acceptance failure.
-    const repairOutcome = classifyRepairRun({ artifact: producer.artifact, admission: producerAdmission });
+    const repairOutcome = classifyRepairRun({ artifact: producer.artifact, admission: producerAdmission, sessions: producer.report.sessions });
     evidence.repair = { admission: producerAdmission, correction: repairOutcome };
     if (repairOutcome.insufficient) {
       evidence.ok = false;

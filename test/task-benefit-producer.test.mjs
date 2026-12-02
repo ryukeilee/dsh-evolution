@@ -2036,6 +2036,16 @@ function repairTask() {
   });
 }
 
+/** Admission over explicit rows, so the classification tests do not restate it. */
+function suppressedCandidateAdmission(rows) {
+  return admitTaskSessions({
+    mode: 'repair',
+    baseline: rows.baseline.map((row) => ({ ...row })),
+    candidate: rows.candidate.map((row) => ({ ...row })),
+    attemptLog: [{ side: 'candidate', repetition: 1, attempt: 1, voided: true, voidReason: 'answered-without-task-reads' }],
+  });
+}
+
 function repairArtifactFromRows(rows, { task = repairTask(), runs = 3 } = {}) {
   const host = 'return { name: "complete-line", inject: ["tools"], apply() {} };';
   const toSession = (row, side) => ({
@@ -2122,7 +2132,16 @@ test('a repair run that did not reproduce is classified as insufficient evidence
   const recovered = repairArtifactFromRows(repairRows({ baselineCorrect: true }));
   const cleanAdmission = { basis: 'baseline-recovered' };
   assert.deepEqual(classifyRepairRun({ artifact: recovered, admission: cleanAdmission }), { insufficient: true, reason: 'baseline-recovered' });
-  assert.deepEqual(classifyRepairRun({ artifact: recovered, admission: { ok: false, basis: null } }), { insufficient: true, reason: 'baseline-recovered' });
+  assert.deepEqual(
+    classifyRepairRun({ artifact: recovered, admission: { ok: false, code: 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT', basis: null } }),
+    { insufficient: true, reason: 'baseline-recovered' },
+  );
+  // Without a refusal that this classification can attribute to the baseline,
+  // the run keeps whatever label it already has.
+  assert.deepEqual(
+    classifyRepairRun({ artifact: recovered, admission: { ok: false, code: 'E_ACCEPTANCE_TRANSPORT_FAILED', basis: null } }),
+    { insufficient: false, reason: null },
+  );
 
   // A reproduced repair is not insufficient, and a candidate that answered
   // incorrectly is an acceptance failure, not a negative quality result.
@@ -2131,6 +2150,40 @@ test('a repair run that did not reproduce is classified as insufficient evidence
   const failedCandidate = repairArtifactFromRows(repairRows({ candidateCorrect: false }));
   assert.deepEqual(classifyRepairRun({ artifact: failedCandidate, admission: { ok: false, basis: null } }), { insufficient: false, reason: null });
   assert.deepEqual(classifyRepairRun({}), { insufficient: false, reason: null });
+
+  // A candidate the harness could not measure is a mechanism failure, not a
+  // negative result: the run must keep its own code instead of being filed as
+  // "the repair did not reproduce".
+  const suppressedRows = { baseline: repairRows({ baselineCorrect: true }).baseline, candidate: repairRows().candidate };
+  const suppressed = suppressedCandidateAdmission(suppressedRows);
+  assert.equal(suppressed.ok, false);
+  assert.equal(suppressed.code, 'E_ACCEPTANCE_CANDIDATE_UNREAD_ANSWER');
+  assert.deepEqual(
+    classifyRepairRun({ artifact: repairArtifactFromRows(suppressedRows), admission: suppressed, sessions: suppressedRows }),
+    { insufficient: false, reason: null },
+  );
+  const unmeasuredCandidate = repairRows({ baselineCorrect: true });
+  unmeasuredCandidate.candidate[1] = { ok: true, correct: true, taskReadsComplete: false };
+  assert.deepEqual(
+    classifyRepairRun({
+      artifact: repairArtifactFromRows(unmeasuredCandidate),
+      admission: { ok: false, code: 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT', basis: null },
+      sessions: unmeasuredCandidate,
+    }),
+    { insufficient: false, reason: null },
+  );
+  // The shipped pilot stays a negative result: every candidate session was
+  // measured, and every baseline answer was correct and complete.
+  const pilot = repairRows({ baselineCorrect: true });
+  pilot.baseline[0] = { ...pilot.baseline[0], ok: false };
+  assert.deepEqual(
+    classifyRepairRun({
+      artifact: repairArtifactFromRows(pilot),
+      admission: { ok: false, code: 'E_ACCEPTANCE_SESSION_NOT_COMPLIANT', basis: null },
+      sessions: pilot,
+    }),
+    { insufficient: true, reason: 'baseline-recovered' },
+  );
 });
 
 test('E10 efficiency admission keeps the paired-correct contract', () => {
