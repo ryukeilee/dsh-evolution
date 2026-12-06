@@ -9,7 +9,7 @@
 | 基线 | `091e463a6704cf29660029b5f18a1adbd6cf7784`（`perf/r17-reclaim-single-pass` 的起点） |
 | 环境 | Node `v26.14.0`、`darwin/arm64`、8 逻辑 CPU；每次运行前后 `load average` 约 1.9–2.0（同机另有轻量进程） |
 | 夹具 | 全部由 `signEventBridgeEnvelope()` 在 `mkdtemp` 临时目录生成；未触碰正式 `DSH_HOME`、正式经验库、`event-bridge.key` 或用户数据；未改官方 DSH 源码 |
-| 原始数值 | `docs/performance/r17-reclaim-single-pass.json`（逐轮/逐样本，衍生自本轮 6 个 `axis-steady-history` 输出与 `r13-log-prune` 输出） |
+| 原始数值 | 基准脚本自己输出的 JSON（`docs/performance/**.json` 按仓库约定不入库）；本文表格是本轮 6 个 `axis-steady-history` 输出与 `r13-log-prune` 输出的逐轮汇总 |
 
 ## 结论
 
@@ -145,7 +145,7 @@ node --max-old-space-size=4096 scripts/benchmarks/axis-steady-history.mjs --out 
 # 小档 reclaim
 node --max-old-space-size=4096 scripts/benchmarks/axis-steady-history.mjs --child --n 2000 --retain 1
 
-# 函数级 A/B（原始输出写临时路径；本仓库固定的 `r17-reclaim-single-pass.json` 是它的衍生汇总）
+# 函数级 A/B（脚本的 `--out` JSON 按仓库约定不入库，写到仓库外）
 node --max-old-space-size=4096 scripts/benchmarks/r13-log-prune.mjs \
   --base 091e463 --sizes 2000,20000,100000 --rounds 3 --samples 3 \
   --out /tmp/r17-bench/r17-prune.json
