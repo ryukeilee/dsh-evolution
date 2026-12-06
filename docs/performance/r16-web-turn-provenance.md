@@ -49,6 +49,8 @@
 
 **不可混算**：任何在 `26.14.0_2` 环境里新做的检查或冒烟都与上表的历史计时数据不是同一环境，不得合并进同一组中位数或差值的计算，也不得据此重算历史结论。
 
+**回合内请求数也不同**：上表样本是每回合 3 次模型请求；今天同一命令复现会观测到每回合 **4 次**（基础 bundle 的 `session-title-first-prompt-llm` 为第一个 prompt 发的标题请求落在回合窗口内）。因此今天这份冒烟的请求数不构成对历史样本的证据，也只是功能检查，不进入任何中位数。
+
 ## 新运行的自证字段
 
 `scripts/benchmarks/r16-web-turn.mjs` 现在：
@@ -91,7 +93,7 @@ node --max-old-space-size=4096 scripts/benchmarks/r16-web-turn.mjs --verify-samp
     "measurementRunner": "scripts/benchmarks/r16-web-turn.mjs"
   },
   "currentEnvironment": {
-    "note": "Recorded after the Homebrew maintenance. It describes the machine NOW and is not evidence about the historical samples above.",
+    "note": "Recorded after the Homebrew maintenance. It describes the machine NOW and is not evidence about the historical samples above. Reproducing the benchmark now also yields 4 model requests per turn instead of the historical 3, because the base-bundle session-title-first-prompt-llm title request lands inside the turn window.",
     "node": {
       "version": "v26.14.0",
       "kegRevision": "26.14.0_2",
