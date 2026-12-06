@@ -433,9 +433,160 @@ test('consumeVerified refuses anything that was not authenticated for this key',
   const foreign = verifyEventBridgeEnvelope(JSON.parse(JSON.stringify(signEventBridgeEnvelope(event, { key: otherKey, writer: WRITER, sequence: 1 }))), otherKey);
   assert.ok(foreign);
   assert.throws(() => index.consumeVerified(foreign), TypeError);
+  // Content that is not frozen is refused as well: the projection may only read
+  // what the MAC covered. `genuine` came from the two-argument path, which stays
+  // writable by design, so it can never be projected as authenticated evidence.
+  assert.equal(Object.isFrozen(genuine), false);
+  assert.throws(() => index.consumeVerified(genuine), TypeError);
+  // Freezing a copy does not make it authenticated content either.
+  const frozenCopy = Object.freeze({ event: Object.freeze(structuredClone(event)), writer: WRITER, sequence: 1 });
+  assert.throws(() => index.consumeVerified(frozenCopy), TypeError,
+    'a hand-frozen record carries no credential');
   // The rows `planLogPrune()` hands out are accepted, and only those.
   const { buffer, applied } = fixture(4, { keep: 1 });
   const plan = planLogPrune({ buffer, key: KEY, writer: WRITER, applied, retainRecords: 1,
     onVerified: (verified) => assert.equal(index.consumeVerified(verified).experimentId, 'r13') });
   assert.equal(plan.prunable.length, 3);
+});
+
+// --- the receipt's content is immutable ---------------------------------------
+//
+// `verifyEventBridgeEnvelope(envelope, key, true)` mints a credential the
+// evidence index accepts without verifying again, so the projection has to read
+// the same content the MAC covered. The row and its `event` subtree are the
+// objects the caller handed in, so the receipt is only defensible if they can no
+// longer be written to. These tests pin the invariant positively: authenticated
+// content is frozen everywhere, the projection still reads the authenticated
+// values, and content that cannot be frozen never yields a receipt.
+
+/** A row touching every branch `applyRow()` and `project()` read from. */
+function richEvent() {
+  return {
+    eventId: 'evt-rich',
+    experimentId: 'exp-rich',
+    eventType: 'promotion-succeeded',
+    measurement: { latency: 12, sideEffects: ['none'], nested: { depth: 2 } },
+    evidence: { runtimeRecovered: true, gates: { workflowBenefit: true } },
+    promotion: { pluginName: 'plugin:r', promotionTimestamp: '2026-01-02T00:00:00.000Z' },
+    canary: { observations: [{ step: 1, runtimeRecovered: true }], healthObservationWindow: 2 },
+    audit: { at: '2026-01-01T00:00:00.000Z' },
+  };
+}
+
+/** Every object and array reachable from `root`, the row itself excluded. */
+function reachableObjects(root) {
+  const found = [];
+  const pending = [root];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (value === null || typeof value !== 'object') continue;
+    found.push(value);
+    for (const key of Object.keys(value)) pending.push(value[key]);
+  }
+  return found;
+}
+
+test('a receipt freezes the row and its whole event tree, and the projection reads the authenticated content', () => {
+  const event = richEvent();
+  const envelope = JSON.parse(JSON.stringify(signEventBridgeEnvelope(event, { key: KEY, writer: WRITER, sequence: 1 })));
+  const row = verifyEventBridgeEnvelope(envelope, KEY, true);
+  assert.ok(row, 'the fixture must authenticate');
+  // Every layer is frozen: the row, its event, and each nested object and array.
+  assert.equal(Object.isFrozen(row), true);
+  const nodes = reachableObjects(row);
+  assert.deepEqual(nodes.map((node) => Object.isFrozen(node)), nodes.map(() => true),
+    'every object and array reachable from the receipt must be frozen');
+  assert.ok(nodes.includes(row.event.measurement), 'the walk must reach the measurement subtree');
+  assert.ok(nodes.includes(row.event.canary.observations), 'the walk must reach the canary observation array');
+  assert.ok(nodes.includes(row.event.audit) && nodes.includes(row.event.promotion) && nodes.includes(row.event.evidence),
+    'the walk must reach audit, promotion and evidence');
+
+  // Writes are refused in modules (strict mode) instead of silently disappearing.
+  const writes = [
+    () => { row.writer = 'another-writer'; },
+    () => { row.sequence = 99; },
+    () => { row.event = {}; },
+    () => { row.event.eventType = 'canary-passed'; },
+    () => { row.event.experimentId = 'exp-other'; },
+    () => { row.event.measurement.latency = 999; },
+    () => { row.event.measurement.nested.depth = 5; },
+    () => { row.event.measurement.sideEffects.push('forged'); },
+    () => { row.event.evidence.runtimeRecovered = false; },
+    () => { row.event.evidence.gates.workflowBenefit = false; },
+    () => { row.event.promotion.pluginName = 'plugin:forged'; },
+    () => { row.event.canary.healthObservationWindow = 9; },
+    () => { row.event.canary.observations[0].step = 7; },
+    () => { row.event.canary.observations.push({ step: 2 }); },
+    () => { row.event.audit.at = '2027-01-01T00:00:00.000Z'; },
+    () => { delete row.event.measurement.latency; },
+  ];
+  for (const write of writes) assert.throws(write, TypeError, 'a receipt must not be writable');
+
+  // Nothing above changed the content, and the projection reads exactly it.
+  assert.equal(JSON.stringify(row.event), JSON.stringify(event));
+  const index = createEventBridgeEvidenceIndex({ key: KEY, trustedWriters: [WRITER] });
+  assert.deepEqual(index.consumeVerified(row), { experimentId: 'exp-rich', eventType: 'promotion-succeeded' });
+  const evidence = index.project('exp-rich');
+  assert.equal(evidence.capturedAt, '2026-01-01T00:00:00.000Z');
+  assert.equal(evidence.latestObservation.latency, 12);
+  assert.equal(evidence.runtimeRecovered, true);
+  assert.equal(evidence.gateEvidence.gates.workflowBenefit, true);
+  assert.equal(evidence.durable.pluginName, 'plugin:r');
+  // The canary branch is projected from its own receipt, also frozen.
+  const canaryEnvelope = JSON.parse(JSON.stringify(signEventBridgeEnvelope({
+    eventId: 'evt-rich-canary',
+    experimentId: 'exp-rich',
+    eventType: 'canary-passed',
+    canary: { observations: [{ step: 1, runtimeRecovered: true }], healthObservationWindow: 2 },
+  }, { key: KEY, writer: WRITER, sequence: 2 })));
+  const canaryRow = verifyEventBridgeEnvelope(canaryEnvelope, KEY, true);
+  assert.ok(canaryRow);
+  assert.deepEqual(index.consumeVerified(canaryRow), { experimentId: 'exp-rich', eventType: 'canary-passed' });
+  const withCanary = index.project('exp-rich');
+  assert.equal(withCanary.canary.healthObservationWindow, 2);
+  assert.deepEqual(withCanary.canary.observations, [{ step: 1, runtimeRecovered: true }]);
+});
+
+test('the two-argument verification still leaves the caller envelope writable', () => {
+  const event = richEvent();
+  const envelope = signEventBridgeEnvelope(event, { key: KEY, writer: WRITER, sequence: 1 });
+  const row = verifyEventBridgeEnvelope(envelope, KEY);
+  assert.ok(row);
+  // The historical contract is untouched: no freeze anywhere, on the row or on
+  // the caller's envelope.
+  assert.equal(Object.isFrozen(row), false);
+  assert.equal(Object.isFrozen(row.event), false);
+  assert.deepEqual(reachableObjects(envelope).map((node) => Object.isFrozen(node)),
+    reachableObjects(envelope).map(() => false));
+  // Which means both are still writable after verification.
+  row.writer = 'rewritten';
+  row.event.measurement.latency = 13;
+  envelope.event.audit.at = '2026-02-02T00:00:00.000Z';
+  assert.equal(row.writer, 'rewritten');
+  assert.equal(envelope.event.measurement.latency, 13);
+  assert.equal(row.event.audit.at, '2026-02-02T00:00:00.000Z');
+});
+
+test('content that cannot be made immutable gets no receipt', () => {
+  // A class instance is not JSON data: its fields stay writable after the
+  // verification, so there is nothing to project as authenticated evidence.
+  class BridgeEvent {
+    constructor() { Object.assign(this, richEvent()); }
+  }
+  const instance = new BridgeEvent();
+  const envelope = signEventBridgeEnvelope(instance, { key: KEY, writer: WRITER, sequence: 1 });
+  const legacy = verifyEventBridgeEnvelope(envelope, KEY);
+  assert.ok(legacy, 'the two-argument path still authenticates a non-plain event');
+  assert.equal(legacy.event, instance, 'and still hands back the caller\'s own object');
+  assert.equal(Object.isFrozen(instance), false);
+  assert.equal(verifyEventBridgeEnvelope(envelope, KEY, true), null,
+    'a receipt is refused for content a freeze cannot cover');
+
+  // A proxy that cannot be made non-extensible makes the freeze itself fail, and
+  // a failed freeze must not leave a credential behind.
+  const proxied = new Proxy(richEvent(), { preventExtensions: () => true });
+  const proxyEnvelope = signEventBridgeEnvelope(proxied, { key: KEY, writer: WRITER, sequence: 1 });
+  assert.ok(verifyEventBridgeEnvelope(proxyEnvelope, KEY), 'the legacy path is unaffected by the freeze');
+  assert.equal(verifyEventBridgeEnvelope(proxyEnvelope, KEY, true), null);
+  assert.equal(Object.isFrozen(proxied), false);
 });
