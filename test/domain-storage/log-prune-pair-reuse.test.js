@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createEventBridgeEvidenceIndex, signEventBridgeEnvelope, verifyEventBridgeEnvelope } from '../../lib/orchestrator.js';
+import { authenticateEventBridgeLine, createEventBridgeEvidenceIndex, signEventBridgeEnvelope, verifyEventBridgeEnvelope } from '../../lib/orchestrator.js';
 import { planLogPrune } from '../../lib/event-log-checkpoint.js';
 import crypto from 'node:crypto';
 
@@ -24,22 +24,25 @@ const SOURCE = fs.readFileSync(new URL('../../lib/event-log-checkpoint.js', impo
 const POST = `  const maxBoundary = Math.max(0, ranges.length - keep);
   const absorbedPairs = [];
   // The receipt is what lets \`onVerified\`'s consumer accept these rows without
-  // verifying them again; it is only worth minting when someone will use it.
+  // verifying them again; it is only worth minting when someone will use it. The
+  // rows come out of \`authenticateEventBridgeLine()\`, which parses the line itself
+  // and freezes that parse product before minting, so what the projection reads is
+  // the content the MAC covered.
   const receipt = Boolean(onVerified);
   let absorbed = 0;
   for (let index = 0; index < ranges.length; index += 1) {
     const range = ranges[index];
     const line = buffer.subarray(range.start, range.end - 1).toString('utf8');
     if (!line.trim()) { absorbed += 1; continue; }
-    let envelope;
-    try { envelope = JSON.parse(line); } catch { break; }
-    const verified = verifyEventBridgeEnvelope(envelope, key, receipt);
-    if (!verified || verified.writer !== writer) break;
+    const authenticated = authenticateEventBridgeLine(line, key, { receipt });
+    if (!authenticated) break;
+    const { verified, mac } = authenticated;
+    if (verified.writer !== writer) break;
     const eventId = verified.event?.eventId;
     if (typeof eventId !== 'string' || !Object.hasOwn(applied, eventId)) break;
-    if (applied[eventId] !== envelope.mac) break;
+    if (applied[eventId] !== mac) break;
     if (index < maxBoundary) {
-      absorbedPairs[index] = { eventId, mac: envelope.mac };
+      absorbedPairs[index] = { eventId, mac };
       if (onVerified) onVerified(verified);
     }
     absorbed += 1;
@@ -78,8 +81,8 @@ const PRE = `  let absorbed = 0;
 
 // A broken candidate: the reused pair carries a stale eventId. If the
 // differential below cannot see this, its equality assertion is vacuous.
-const MUTATED = POST.replace('absorbedPairs[index] = { eventId, mac: envelope.mac }',
-  "absorbedPairs[index] = { eventId: 'corrupted-' + index, mac: envelope.mac }");
+const MUTATED = POST.replace('absorbedPairs[index] = { eventId, mac };',
+  "absorbedPairs[index] = { eventId: 'corrupted-' + index, mac };");
 
 function count(text, fragment) {
   let n = 0;
@@ -449,15 +452,51 @@ test('consumeVerified refuses anything that was not authenticated for this key',
   assert.equal(plan.prunable.length, 3);
 });
 
+test('the plan is byte-identical with and without onVerified, and costs the same passes', () => {
+  const nativeParse = JSON.parse;
+  const nativeHmac = crypto.createHmac;
+  const countPasses = (call) => {
+    let parses = 0;
+    let hmacs = 0;
+    JSON.parse = (...args) => { parses += 1; return nativeParse(...args); };
+    crypto.createHmac = (...args) => { hmacs += 1; return nativeHmac(...args); };
+    try { const plan = call(); return { plan, parses, hmacs }; }
+    finally { JSON.parse = nativeParse; crypto.createHmac = nativeHmac; }
+  };
+  for (const sample of CASES) {
+    const { buffer, applied } = fixture(sample.count, sample);
+    const identity = { dev: '1', ino: '2' };
+    const args = { buffer, key: KEY, writer: WRITER, applied, retainRecords: sample.keep, identity };
+    const offered = [];
+    const withCallback = countPasses(() => planLogPrune({ ...args, onVerified: (verified) => offered.push(verified) }));
+    const withoutCallback = countPasses(() => planLogPrune(args));
+    assert.ok(withCallback.plan, `${sample.name}: fixture must prune something`);
+    assert.equal(JSON.stringify(withCallback.plan), JSON.stringify(withoutCallback.plan),
+      `${sample.name}: offering rows must not move a single planned byte`);
+    assert.equal(withCallback.parses, withoutCallback.parses,
+      `${sample.name}: the same number of lines is parsed either way`);
+    assert.equal(withCallback.hmacs, withoutCallback.hmacs,
+      `${sample.name}: the same number of verifications runs either way`);
+    assert.equal(offered.length, withoutCallback.plan.prunable.length,
+      `${sample.name}: the callback sees exactly the discarded records`);
+    // The offered rows are receipts of the plan's own records, in file order.
+    assert.deepEqual(offered.map((row) => row.event.eventId),
+      withoutCallback.plan.prunable.map((pair) => pair.eventId));
+    const index = createEventBridgeEvidenceIndex({ key: KEY, trustedWriters: [WRITER] });
+    for (const row of offered) index.consumeVerified(row);
+  }
+});
+
 // --- the receipt's content is immutable ---------------------------------------
 //
-// `verifyEventBridgeEnvelope(envelope, key, true)` mints a credential the
-// evidence index accepts without verifying again, so the projection has to read
-// the same content the MAC covered. The row and its `event` subtree are the
-// objects the caller handed in, so the receipt is only defensible if they can no
-// longer be written to. These tests pin the invariant positively: authenticated
-// content is frozen everywhere, the projection still reads the authenticated
-// values, and content that cannot be frozen never yields a receipt.
+// `authenticateEventBridgeLine(line, key, { receipt: true })` mints a credential
+// the evidence index accepts without verifying again, so the projection has to
+// read the same content the MAC covered. The credential is minted over that
+// function's own `JSON.parse` product, which it freezes before the credential
+// exists, so the caller never holds the projected content. These tests pin the
+// invariant positively: the receipt is frozen everywhere, the projection still
+// reads the authenticated values, and the deterministic entry refuses anything
+// that is not log text.
 
 /** A row touching every branch `applyRow()` and `project()` read from. */
 function richEvent() {
@@ -489,8 +528,11 @@ function reachableObjects(root) {
 test('a receipt freezes the row and its whole event tree, and the projection reads the authenticated content', () => {
   const event = richEvent();
   const envelope = JSON.parse(JSON.stringify(signEventBridgeEnvelope(event, { key: KEY, writer: WRITER, sequence: 1 })));
-  const row = verifyEventBridgeEnvelope(envelope, KEY, true);
-  assert.ok(row, 'the fixture must authenticate');
+  const authenticated = authenticateEventBridgeLine(JSON.stringify(envelope), KEY, { receipt: true });
+  assert.ok(authenticated, 'the fixture must authenticate');
+  assert.equal(authenticated.mac, envelope.mac, 'the receipt reports the line\'s own MAC');
+  const row = authenticated.verified;
+  assert.notEqual(row.event, event, 'the receipt covers the parsed line, not the caller\'s object');
   // Every layer is frozen: the row, its event, and each nested object and array.
   assert.equal(Object.isFrozen(row), true);
   const nodes = reachableObjects(row);
@@ -539,15 +581,15 @@ test('a receipt freezes the row and its whole event tree, and the projection rea
     eventType: 'canary-passed',
     canary: { observations: [{ step: 1, runtimeRecovered: true }], healthObservationWindow: 2 },
   }, { key: KEY, writer: WRITER, sequence: 2 })));
-  const canaryRow = verifyEventBridgeEnvelope(canaryEnvelope, KEY, true);
+  const canaryRow = authenticateEventBridgeLine(JSON.stringify(canaryEnvelope), KEY, { receipt: true });
   assert.ok(canaryRow);
-  assert.deepEqual(index.consumeVerified(canaryRow), { experimentId: 'exp-rich', eventType: 'canary-passed' });
+  assert.deepEqual(index.consumeVerified(canaryRow.verified), { experimentId: 'exp-rich', eventType: 'canary-passed' });
   const withCanary = index.project('exp-rich');
   assert.equal(withCanary.canary.healthObservationWindow, 2);
   assert.deepEqual(withCanary.canary.observations, [{ step: 1, runtimeRecovered: true }]);
 });
 
-test('the two-argument verification still leaves the caller envelope writable', () => {
+test('the two-argument verification authenticates without minting a receipt', () => {
   const event = richEvent();
   const envelope = signEventBridgeEnvelope(event, { key: KEY, writer: WRITER, sequence: 1 });
   const row = verifyEventBridgeEnvelope(envelope, KEY);
@@ -565,28 +607,65 @@ test('the two-argument verification still leaves the caller envelope writable', 
   assert.equal(row.writer, 'rewritten');
   assert.equal(envelope.event.measurement.latency, 13);
   assert.equal(row.event.audit.at, '2026-02-02T00:00:00.000Z');
+  // And the receipt the evidence index accepts cannot come from here: a plain
+  // verification is a read, not a credential.
+  const index = createEventBridgeEvidenceIndex({ key: KEY, trustedWriters: [WRITER] });
+  assert.throws(() => index.consumeVerified(row), TypeError,
+    'the public verification path must not produce trustworthy evidence');
 });
 
-test('content that cannot be made immutable gets no receipt', () => {
-  // A class instance is not JSON data: its fields stay writable after the
-  // verification, so there is nothing to project as authenticated evidence.
-  class BridgeEvent {
-    constructor() { Object.assign(this, richEvent()); }
+test('authenticateEventBridgeLine authenticates one line and refuses everything else', () => {
+  const index = createEventBridgeEvidenceIndex({ key: KEY, trustedWriters: [WRITER] });
+  const event = richEvent();
+  const envelope = signEventBridgeEnvelope(event, { key: KEY, writer: WRITER, sequence: 3 });
+  const line = JSON.stringify(envelope);
+  // Text that does not parse, or parses to something that is not an envelope.
+  for (const text of ['', 'not json', '{"schema":2}', '[1,2,3]', 'null', line.slice(0, -8)]) {
+    assert.equal(authenticateEventBridgeLine(text, KEY), null, `${JSON.stringify(text)} must not authenticate`);
+    assert.equal(authenticateEventBridgeLine(text, KEY, { receipt: true }), null);
   }
-  const instance = new BridgeEvent();
-  const envelope = signEventBridgeEnvelope(instance, { key: KEY, writer: WRITER, sequence: 1 });
-  const legacy = verifyEventBridgeEnvelope(envelope, KEY);
-  assert.ok(legacy, 'the two-argument path still authenticates a non-plain event');
-  assert.equal(legacy.event, instance, 'and still hands back the caller\'s own object');
-  assert.equal(Object.isFrozen(instance), false);
-  assert.equal(verifyEventBridgeEnvelope(envelope, KEY, true), null,
-    'a receipt is refused for content a freeze cannot cover');
+  // Text under a key that did not sign it.
+  assert.equal(authenticateEventBridgeLine(line, 'c'.repeat(64)), null);
+  assert.equal(authenticateEventBridgeLine(line, 'short'), null);
+  // The successful answer carries the row and the MAC of the same parse.
+  const plain = authenticateEventBridgeLine(line, KEY);
+  assert.deepEqual(Object.keys(plain).sort(), ['mac', 'verified']);
+  assert.equal(plain.mac, envelope.mac);
+  assert.deepEqual(plain.verified,
+    { event: JSON.parse(line).event, writer: WRITER, sequence: 3 });
+  // Without `receipt` nothing is frozen and no credential exists.
+  assert.equal(Object.isFrozen(plain.verified), false);
+  assert.equal(Object.isFrozen(plain.verified.event), false);
+  assert.throws(() => index.consumeVerified(plain.verified), TypeError,
+    'only the receipt form is projectable evidence');
+  // A receipt reports the same MAC and is accepted by the index.
+  const receipted = authenticateEventBridgeLine(line, KEY, { receipt: true });
+  assert.equal(receipted.mac, envelope.mac);
+  assert.deepEqual(index.consumeVerified(receipted.verified),
+    { experimentId: 'exp-rich', eventType: 'promotion-succeeded' });
+  // The projected content is the authenticated one; the caller's copy of the
+  // event is neither shared with it nor able to move it afterwards.
+  assert.notEqual(receipted.verified.event, event);
+  event.measurement.latency = 9999;
+  event.canary.observations.push({ step: 7 });
+  const evidence = index.project('exp-rich');
+  assert.equal(evidence.latestObservation.latency, 12);
+  assert.equal(evidence.durable.pluginName, 'plugin:r');
+  assert.equal(evidence.runtimeRecovered, true);
+});
 
-  // A proxy that cannot be made non-extensible makes the freeze itself fail, and
-  // a failed freeze must not leave a credential behind.
-  const proxied = new Proxy(richEvent(), { preventExtensions: () => true });
-  const proxyEnvelope = signEventBridgeEnvelope(proxied, { key: KEY, writer: WRITER, sequence: 1 });
-  assert.ok(verifyEventBridgeEnvelope(proxyEnvelope, KEY), 'the legacy path is unaffected by the freeze');
-  assert.equal(verifyEventBridgeEnvelope(proxyEnvelope, KEY, true), null);
-  assert.equal(Object.isFrozen(proxied), false);
+test('the trusted entry takes log text, so it cannot be handed a caller-owned object graph', () => {
+  const event = richEvent();
+  const envelope = signEventBridgeEnvelope(event, { key: KEY, writer: WRITER, sequence: 1 });
+  // An envelope object is not a line: the entry parses its own bytes or nothing.
+  assert.equal(authenticateEventBridgeLine(envelope, KEY, { receipt: true }), null);
+  assert.equal(authenticateEventBridgeLine(envelope, KEY), null);
+  // The receipt it does mint is a separate parse product, so writing to the
+  // caller's objects afterwards leaves the authenticated content intact.
+  const receipted = authenticateEventBridgeLine(JSON.stringify(envelope), KEY, { receipt: true });
+  assert.ok(receipted);
+  event.measurement.latency = 999;
+  event.canary.observations.push({ step: 7 });
+  assert.equal(receipted.verified.event.measurement.latency, 12);
+  assert.deepEqual(receipted.verified.event.canary.observations, [{ step: 1, runtimeRecovered: true }]);
 });
