@@ -30,6 +30,7 @@
  * the home it is given: every variant boots a copy.
  */
 import { fork, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -39,12 +40,280 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROBE = path.join(HERE, 'probes', 'web-turn-probe.mjs');
 const PINNED_HOST = '0.2.2-rc.5';
+const PINNED_BUNDLE = '0.2.25';
 const PROVIDER = 'deepseek-official';
 const MODEL = 'deepseek-flash';
 // Basenames that mean another build or maintenance job is competing for the
 // machine. Only the executable name is read (`comm`), never a full command
 // line, so no other process's arguments are inspected.
 const NOISY = new Set(['du', 'pnpm', 'brew', 'install', 'node-gyp', 'make', 'cc', 'ld', 'codesign', 'rsync', 'xcodebuild']);
+
+// ---------------------------------------------------------------------------
+// Fail-closed guards.
+//
+// Every one of these is a pure function of its arguments so `--self-check`
+// exercises the real decision procedure instead of a parallel copy. None of them
+// prints a resolved target: a symlink that leaves its tree must be named by its
+// own in-tree path, never by the absolute path it escapes to.
+
+const sha256File = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const sha256Text = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
+const isInside = (child, parent) => child === parent || child.startsWith(`${parent}${path.sep}`);
+
+/**
+ * Resolve a path whose tail may not exist yet, so an output directory created
+ * later cannot be a symlink that smuggles the write elsewhere.
+ */
+function realpathLoose(target) {
+  const missing = [];
+  let current = path.resolve(target);
+  for (;;) {
+    try {
+      const real = fs.realpathSync(current);
+      return missing.length === 0 ? real : path.join(real, ...missing.reverse());
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      const parent = path.dirname(current);
+      if (parent === current) throw error;
+      missing.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+/**
+ * Walk `root` without following links. Every symbolic link must resolve inside
+ * the tree's own real root; a link is never traversed, so a directory link
+ * cannot walk the scanner out of the tree.
+ */
+function inspectTree(root) {
+  const rootReal = fs.realpathSync(root);
+  const problems = [];
+  let links = 0;
+  const walk = (dir, rel) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, entry.name);
+      const relPath = rel === '' ? entry.name : `${rel}/${entry.name}`;
+      if (entry.isSymbolicLink()) {
+        links += 1;
+        const raw = fs.readlinkSync(abs);
+        let target = null;
+        try { target = fs.realpathSync(abs); } catch { target = null; }
+        if (target === null) problems.push({ path: relPath, reason: 'broken-link' });
+        else if (!isInside(target, rootReal)) {
+          problems.push({ path: relPath, reason: path.isAbsolute(raw) ? 'escape-absolute' : 'escape-relative' });
+        }
+        continue;
+      }
+      if (entry.isDirectory()) walk(abs, relPath);
+    }
+  };
+  walk(rootReal, '');
+  return { rootReal, links, problems };
+}
+
+function assertTree(root, label) {
+  const { rootReal, links, problems } = inspectTree(root);
+  if (problems.length > 0) {
+    const listed = problems.slice(0, 3).map((item) => `${item.path} (${item.reason})`).join(', ');
+    throw new Error(`${label} failed its symlink containment check: ${problems.length} problem(s), e.g. ${listed}`);
+  }
+  return { rootReal, links };
+}
+
+function assertIsolatedRoots({ homeReal, formalHomeReal }) {
+  if (homeReal === formalHomeReal) throw new Error('refusing the formal DSH_HOME; pass an isolated home');
+  if (isInside(homeReal, formalHomeReal)) throw new Error('refusing a directory inside the formal DSH_HOME; pass an isolated home');
+  if (isInside(formalHomeReal, homeReal)) throw new Error('refusing a directory that contains the formal DSH_HOME; pass an isolated home');
+}
+
+function assertOutputOutside(targetReal, formalHomeReal, label) {
+  if (isInside(targetReal, formalHomeReal)) throw new Error(`refusing to write ${label} inside the formal DSH_HOME`);
+}
+
+function assertPinnedVersions({ host, bundle }) {
+  if (host !== PINNED_HOST) throw new Error(`host ${host} is not the pinned ${PINNED_HOST}; a second host needs its own baseline, never a mixed one`);
+  if (bundle !== PINNED_BUNDLE) throw new Error(`bundle ${bundle} is not the pinned ${PINNED_BUNDLE}; a second bundle needs its own baseline, never a mixed one`);
+}
+
+/**
+ * Compare one recorded digest against the bytes on disk. Read-only by design: a
+ * drifted sample is reported, never rewritten.
+ */
+function checkArtifactDigest({ file, sha256, samples }) {
+  if (!fs.existsSync(file)) return { file, ok: false, problem: 'missing' };
+  const actual = sha256File(file);
+  const rows = fs.readFileSync(file, 'utf8').trim().split('\n').filter((line) => line !== '').length;
+  if (actual !== sha256) return { file, ok: false, problem: `sha256 ${actual} != recorded ${sha256}` };
+  if (samples !== undefined && rows !== samples) return { file, ok: false, problem: `${rows} rows != recorded ${samples}` };
+  return { file, ok: true, rows };
+}
+
+/**
+ * `--self-check`: exercise every fail-closed guard against synthetic trees under
+ * one throwaway directory. No real home, no real profile, no private path is
+ * named or consulted, and nothing here can be used to bypass a real guard.
+ */
+function selfCheck() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'r16-web-turn-selfcheck-'));
+  const results = [];
+  const ok = (name, fn) => {
+    try { fn(); results.push({ name, ok: true }); }
+    catch (error) { results.push({ name, ok: false, error: String(error?.message || error) }); }
+  };
+  const rejects = (name, fn, pattern) => ok(name, () => {
+    try { fn(); } catch (error) {
+      const message = String(error?.message || error);
+      if (pattern !== undefined && !pattern.test(message)) throw new Error(`rejected with an unexpected message: ${message}`);
+      return;
+    }
+    throw new Error('the guard accepted input it must reject');
+  });
+  try {
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'payload.txt'), 'outside the tree\n');
+
+    const good = path.join(root, 'good');
+    fs.mkdirSync(path.join(good, 'nested', 'deeper'), { recursive: true });
+    fs.writeFileSync(path.join(good, 'nested', 'deeper', 'file.txt'), 'inside\n');
+    fs.symlinkSync(path.join('nested', 'deeper', 'file.txt'), path.join(good, 'relative-inside'));
+    fs.symlinkSync(path.join(good, 'nested', 'deeper', 'file.txt'), path.join(good, 'absolute-inside'));
+    ok('tree: in-tree relative and absolute links pass', () => {
+      const report = assertTree(good, 'synthetic tree');
+      if (report.links !== 2) throw new Error(`expected 2 links, saw ${report.links}`);
+    });
+
+    const escapeRelative = path.join(root, 'escape-relative');
+    fs.mkdirSync(path.join(escapeRelative, 'nested'), { recursive: true });
+    fs.symlinkSync(path.join('..', '..', 'outside', 'payload.txt'), path.join(escapeRelative, 'nested', 'out'));
+    rejects('tree: relative escape is rejected', () => assertTree(escapeRelative, 'synthetic tree'), /escape-relative/);
+
+    const escapeAbsolute = path.join(root, 'escape-absolute');
+    fs.mkdirSync(escapeAbsolute);
+    fs.symlinkSync(path.join(outside, 'payload.txt'), path.join(escapeAbsolute, 'out'));
+    rejects('tree: absolute escape is rejected', () => assertTree(escapeAbsolute, 'synthetic tree'), /escape-absolute/);
+
+    const broken = path.join(root, 'broken');
+    fs.mkdirSync(broken);
+    fs.symlinkSync(path.join('nested', 'gone.txt'), path.join(broken, 'dangling'));
+    rejects('tree: broken link is rejected', () => assertTree(broken, 'synthetic tree'), /broken-link/);
+
+    // The error must name the offending in-tree path only, never the absolute
+    // target it escapes to.
+    ok('tree: rejection does not print the out-of-tree target', () => {
+      try { assertTree(escapeAbsolute, 'synthetic tree'); } catch (error) {
+        if (String(error.message).includes(fs.realpathSync(outside))) throw new Error('the message leaked the out-of-tree target');
+        return;
+      }
+      throw new Error('the guard accepted input it must reject');
+    });
+
+    const formal = path.join(root, 'formal-home');
+    fs.mkdirSync(path.join(formal, 'storages'), { recursive: true });
+    rejects('roots: the formal home itself is rejected',
+      () => assertIsolatedRoots({ homeReal: fs.realpathSync(formal), formalHomeReal: fs.realpathSync(formal) }), /formal DSH_HOME/);
+    rejects('roots: a directory inside the formal home is rejected',
+      () => assertIsolatedRoots({ homeReal: fs.realpathSync(path.join(formal, 'storages')), formalHomeReal: fs.realpathSync(formal) }), /inside the formal/);
+    rejects('roots: a parent of the formal home is rejected',
+      () => assertIsolatedRoots({ homeReal: fs.realpathSync(root), formalHomeReal: fs.realpathSync(formal) }), /contains the formal/);
+    ok('roots: an unrelated sibling directory is accepted',
+      () => assertIsolatedRoots({ homeReal: fs.realpathSync(outside), formalHomeReal: fs.realpathSync(formal) }));
+
+    rejects('outputs: a path inside the formal home is rejected',
+      () => assertOutputOutside(fs.realpathSync(path.join(formal, 'storages')), fs.realpathSync(formal), '--out'), /inside the formal/);
+    ok('outputs: a path outside the formal home is accepted',
+      () => assertOutputOutside(fs.realpathSync(outside), fs.realpathSync(formal), '--out'));
+
+    ok('pins: the pinned host and bundle are accepted',
+      () => assertPinnedVersions({ host: PINNED_HOST, bundle: PINNED_BUNDLE }));
+    rejects('pins: a different host is rejected',
+      () => assertPinnedVersions({ host: '0.0.0-other', bundle: PINNED_BUNDLE }), /not the pinned/);
+    rejects('pins: a different bundle is rejected',
+      () => assertPinnedVersions({ host: PINNED_HOST, bundle: '0.0.0-other' }), /not the pinned/);
+
+    ok('paths: a path below an unresolved tail resolves through its real ancestor', () => {
+      const real = path.join(root, 'real-dir');
+      fs.mkdirSync(real);
+      const link = path.join(root, 'linked-dir');
+      fs.symlinkSync(real, link);
+      const resolved = realpathLoose(path.join(link, 'not-yet', 'file.jsonl'));
+      if (!isInside(resolved, fs.realpathSync(real)) || !resolved.endsWith(path.join('not-yet', 'file.jsonl'))) {
+        throw new Error('the unresolved tail was not re-appended through the real ancestor');
+      }
+    });
+
+    ok('provenance: a digest catches a one-byte drift', () => {
+      const sample = path.join(root, 'sample.jsonl');
+      fs.writeFileSync(sample, '{"a":1}\n{"a":2}\n');
+      const recorded = sha256File(sample);
+      if (!checkArtifactDigest({ file: sample, sha256: recorded, samples: 2 }).ok) throw new Error('a clean file did not verify');
+      fs.appendFileSync(sample, '{"a":3}\n');
+      if (checkArtifactDigest({ file: sample, sha256: recorded, samples: 2 }).ok) throw new Error('a drifted file still verified');
+    });
+
+    ok('provenance: the summary digest is reproducible with the field cleared', () => {
+      const payload = { provenance: { artifacts: { summary: { sha256: null } } }, value: 1 };
+      const digest = sha256Text(`${JSON.stringify(payload, null, 2)}\n`);
+      payload.provenance.artifacts.summary.sha256 = digest;
+      const written = `${JSON.stringify(payload, null, 2)}\n`;
+      const reread = JSON.parse(written);
+      reread.provenance.artifacts.summary.sha256 = null;
+      if (sha256Text(`${JSON.stringify(reread, null, 2)}\n`) !== digest) throw new Error('the summary digest did not reproduce');
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  const failed = results.filter((row) => !row.ok);
+  process.stdout.write(`${JSON.stringify({ selfCheck: { mode: 'synthetic-only', tempRoot: 'mkdtemp', checks: results.length, failed: failed.length, results } }, null, 2)}\n`);
+  if (failed.length > 0) process.stderr.write(`${failed.length} self-check(s) failed\n`);
+  return failed.length;
+}
+
+/**
+ * `--verify-samples`: recompute the recorded digests of the committed raw samples.
+ * Read-only; a drifted or missing sample exits non-zero and is never rewritten.
+ */
+function verifyProvenance(recordArgument) {
+  const repoRoot = path.resolve(HERE, '..', '..');
+  const record = recordArgument ?? path.join(repoRoot, 'docs', 'performance', 'r16-web-turn-provenance.md');
+  const display = path.relative(repoRoot, record);
+  const label = display.startsWith('..') ? path.basename(record) : display;
+  if (!fs.existsSync(record)) {
+    process.stderr.write(`no provenance record at ${label}\n`);
+    return 1;
+  }
+  const text = fs.readFileSync(record, 'utf8');
+  const block = text.match(/```json\n([\s\S]*?)\n```/);
+  if (!block) {
+    process.stderr.write('the provenance record has no ```json manifest block\n');
+    return 1;
+  }
+  let manifest;
+  try { manifest = JSON.parse(block[1]); } catch (error) {
+    process.stderr.write(`the provenance manifest is not valid JSON: ${error.message}\n`);
+    return 1;
+  }
+  const rows = (manifest.artifacts ?? []).map((artifact) => {
+    const file = path.resolve(repoRoot, artifact.path);
+    const verdict = checkArtifactDigest({ file, sha256: artifact.sha256, samples: artifact.samples });
+    // A summary artifact prints a digest it computed with its own field cleared;
+    // reproduce that, then re-hash the file as written.
+    if (verdict.ok && artifact.summarySha256 !== undefined) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const published = parsed?.provenance?.artifacts?.summary?.sha256 ?? null;
+      parsed.provenance.artifacts.summary.sha256 = null;
+      if (sha256Text(`${JSON.stringify(parsed, null, 2)}\n`) !== published) {
+        return { path: artifact.path, ok: false, problem: 'the embedded summary digest does not reproduce' };
+      }
+    }
+    return { path: artifact.path, ok: verdict.ok, problem: verdict.problem ?? null, rows: verdict.rows ?? null };
+  });
+  const failed = rows.filter((row) => !row.ok);
+  process.stdout.write(`${JSON.stringify({ verifySamples: { record: label, checked: rows.length, failed: failed.length, rows } }, null, 2)}\n`);
+  if (failed.length > 0) process.stderr.write(`${failed.length} sample file(s) drifted from the provenance record\n`);
+  return failed.length;
+}
 
 function parseArgs(argv) {
   const options = { rounds: 8, turnsPerBoot: 5, loadLimit: 2.5, attempts: 4, turnShape: 'full', keep: false };
@@ -66,6 +335,10 @@ function parseArgs(argv) {
     else if (arg === '--variants') options.variants = value().split(',').map((name) => name.trim()).filter(Boolean);
     else if (arg === '--out') options.out = path.resolve(value());
     else if (arg === '--jsonl') options.jsonl = path.resolve(value());
+    else if (arg === '--provenance') options.provenance = path.resolve(value());
+    else if (arg === '--validate-home') options.validateHome = true;
+    else if (arg === '--self-check') options.selfCheck = true;
+    else if (arg === '--verify-samples') options.verifySamples = true;
     else if (arg === '--keep') options.keep = true;
     else if (arg === '--help' || arg === '-h') options.help = true;
     else throw new Error(`unknown argument: ${arg}`);
@@ -74,8 +347,37 @@ function parseArgs(argv) {
 }
 
 const options = parseArgs(process.argv.slice(2));
+// `--self-check` and `--verify-samples` are read-only modes: no runtime, no home,
+// no host process. They run before anything else can touch a real path.
+if (options.selfCheck) {
+  const failed = selfCheck();
+  process.exit(failed === 0 ? 0 : 1);
+}
+if (options.verifySamples) {
+  const failed = verifyProvenance(options.provenance);
+  process.exit(failed === 0 ? 0 : 1);
+}
+// Read-only: apply the same isolation and containment guards a run would apply to
+// a prepared home, without copying, booting or writing anything.
+if (options.validateHome) {
+  if (!options.home) {
+    process.stderr.write('--validate-home requires --home <DSH_HOME>\n');
+    process.exit(2);
+  }
+  try {
+    const formalHomeReal = realpathLoose(path.join(os.homedir(), '.dsh'));
+    const homeReal = realpathLoose(options.home);
+    assertIsolatedRoots({ homeReal, formalHomeReal });
+    const report = assertTree(homeReal, 'the given home');
+    process.stdout.write(`${JSON.stringify({ validateHome: { ok: true, symlinksChecked: report.links, problems: [] } }, null, 2)}\n`);
+    process.exit(0);
+  } catch (error) {
+    process.stdout.write(`${JSON.stringify({ validateHome: { ok: false, error: String(error?.message || error) } }, null, 2)}\n`);
+    process.exit(1);
+  }
+}
 if (options.help || !options.runtime || !options.home) {
-  process.stdout.write('node scripts/benchmarks/r16-web-turn.mjs --runtime <dir> --home <DSH_HOME> [--rounds 8] [--turns-per-boot 5] [--load-limit 2.5] [--attempts 4] [--turn-shape full] [--variants evolution,host-only] [--out file] [--jsonl file] [--keep]\n');
+  process.stdout.write('node scripts/benchmarks/r16-web-turn.mjs --runtime <dir> --home <DSH_HOME> [--rounds 8] [--turns-per-boot 5] [--load-limit 2.5] [--attempts 4] [--turn-shape full] [--variants evolution,host-only] [--out file] [--jsonl file] [--keep]\n       node scripts/benchmarks/r16-web-turn.mjs --validate-home --home <DSH_HOME>\n       node scripts/benchmarks/r16-web-turn.mjs --self-check\n       node scripts/benchmarks/r16-web-turn.mjs --verify-samples [--provenance docs/performance/r16-web-turn-provenance.md]\n');
   process.exit(options.help ? 0 : 2);
 }
 if (!Number.isSafeInteger(options.rounds) || options.rounds < 1) throw new Error('--rounds must be an integer >= 1');
@@ -96,22 +398,32 @@ if (SHAPES[options.turnShape] === undefined) throw new Error(`--turn-shape must 
 const ACTIONS = SHAPES[options.turnShape];
 
 // A benchmark that touched the formal home would both report unreal numbers and
-// disturb a live install.
-const formalHome = path.join(os.homedir(), '.dsh');
-if (options.home === formalHome || options.home.startsWith(`${formalHome}${path.sep}`)) {
-  throw new Error(`refusing the formal DSH_HOME (${formalHome}); pass an isolated home`);
-}
+// disturb a live install. Every input is resolved first, so a symlink cannot make
+// an isolated-looking path name a directory it is not.
+const formalHomeReal = realpathLoose(path.join(os.homedir(), '.dsh'));
+const homeReal = realpathLoose(options.home);
+const runtimeReal = realpathLoose(options.runtime);
+assertIsolatedRoots({ homeReal, formalHomeReal });
+// Output paths are checked through their parent directory: the file itself does
+// not exist yet and `fs.mkdirSync` would follow a link in that directory.
+if (options.out) assertOutputOutside(realpathLoose(path.dirname(options.out)), formalHomeReal, '--out');
+if (options.jsonl) assertOutputOutside(realpathLoose(path.dirname(options.jsonl)), formalHomeReal, '--jsonl');
 
-const cli = path.join(options.runtime, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
+const cli = path.join(runtimeReal, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
 if (!fs.existsSync(cli)) throw new Error(`${options.runtime} does not contain @deepseek-ai/dsh/lib/bin.js`);
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
-const hostVersion = readJson(path.join(options.runtime, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')).version;
-if (hostVersion !== PINNED_HOST) throw new Error(`host ${hostVersion} is not the pinned ${PINNED_HOST}; a second host needs its own baseline, never a mixed one`);
-const bundleVersion = readJson(path.join(options.home, 'profiles', 'web', 'node_modules', 'dsh-evolution', 'package.json')).version;
-const baseManifest = readJson(path.join(options.home, 'profiles', 'web', 'package.json'));
+const hostVersion = readJson(path.join(runtimeReal, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')).version;
+const bundleVersion = readJson(path.join(homeReal, 'profiles', 'web', 'node_modules', 'dsh-evolution', 'package.json')).version;
+// Host and bundle are pinned together: either one drifting invalidates the
+// comparison, so neither is read and merely reported.
+assertPinnedVersions({ host: hostVersion, bundle: bundleVersion });
+const baseManifest = readJson(path.join(homeReal, 'profiles', 'web', 'package.json'));
 if (!(baseManifest.dsh?.profile?.bundles || []).includes('dsh-evolution')) {
   throw new Error('the given home does not select dsh-evolution in its web profile');
 }
+// The source tree is validated before anything is copied or booted: a link that
+// leaves it would make every "isolated" clone point back at shared state.
+const sourceTree = assertTree(homeReal, 'the given home');
 
 function loadSnapshot() {
   const noisy = [];
@@ -217,6 +529,7 @@ function createStub(paths) {
 // Variant preparation.
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-evolution-webturn-'));
+const workReal = fs.realpathSync(work);
 const sessionDir = path.join(work, 'session');
 fs.mkdirSync(sessionDir, { recursive: true });
 const fixturePath = path.join(sessionDir, 'fixture.txt');
@@ -230,7 +543,17 @@ const ALL_VARIANTS = [
 ];
 const variants = options.variants === undefined ? ALL_VARIANTS : ALL_VARIANTS.filter((variant) => options.variants.includes(variant.name));
 if (variants.length === 0) throw new Error(`--variants selected nothing; known: ${ALL_VARIANTS.map((variant) => variant.name).join(', ')}`);
-for (const variant of variants) fs.cpSync(options.home, variant.copy, { recursive: true, verbatimSymlinks: true });
+for (const variant of variants) fs.cpSync(sourceTree.rootReal, variant.copy, { recursive: true, verbatimSymlinks: true });
+// Each clone is validated again after the copy, and its root must be inside this
+// run's temporary work directory. `verbatimSymlinks` is what makes the second
+// check load-bearing: an absolute link keeps pointing at the source it was
+// copied from, which is outside the clone.
+for (const variant of variants) {
+  const clone = assertTree(variant.copy, `clone ${variant.name}`);
+  if (!isInside(clone.rootReal, workReal)) {
+    throw new Error(`clone ${variant.name} is outside this run's work directory`);
+  }
+}
 // Only the bundle selection changes: the package stays installed, so the diff is
 // the bundle's own startup, subscription and tool registration work.
 const hostOnlyManifest = path.join(work, 'home-host-only', 'profiles', 'web', 'package.json');
@@ -445,7 +768,9 @@ for (let round = 0; round < options.rounds; round += 1) {
       const { samples, sessionId, discarded } = await driveTurns(handle, variant);
       discardedWindows += discarded;
       boots.push({ round, variant: variant.name, bootMs: handle.state.readyMs, identity: handle.state.identity, sessionId, samples: samples.length, discarded, load1: windowBefore.load1 });
-      for (const sample of samples) records.push({ round, boot: sequence, ...sample });
+      // Every new sample carries the three version facts, so a committed raw
+      // file can prove its own environment without a sidecar.
+      for (const sample of samples) records.push({ node: process.version, host: hostVersion, bundle: bundleVersion, round, boot: sequence, ...sample });
       const last = samples.at(-1);
       process.stdout.write(`${JSON.stringify({ round, variant: variant.name, bootMs: Math.round(handle.state.readyMs), warmTurns: samples.length - 1, turnWallMs: Math.round(last.turnWallMs), hostOnlyWallMs: Math.round(last.hostOnlyWallMs), cpuMs: Math.round(last.cpuMs), rssMiB: Math.round(last.rssAfterMiB), stubSteps: last.stubSteps, tools: last.toolCallNames, errors: last.toolErrors })}\n`);
     } catch (error) {
@@ -524,6 +849,19 @@ const summary = {
   node: process.version,
   host: hostVersion,
   bundle: bundleVersion,
+  // Everything needed to re-derive which Node binary and which artifacts this
+  // run belongs to. `summary.sha256` is null while hashing and set afterwards,
+  // which is what makes it verifiable: a checker clears the field and re-hashes.
+  provenance: {
+    node: { version: process.version, execPath: process.execPath, binarySha256: sha256File(fs.realpathSync(process.execPath)) },
+    host: { version: hostVersion },
+    bundle: { version: bundleVersion },
+    sourceHome: { symlinksChecked: sourceTree.links },
+    artifacts: {
+      jsonl: options.jsonl ? { path: options.jsonl, sha256: null, samples: records.length } : null,
+      summary: options.out ? { path: options.out, sha256: null } : null,
+    },
+  },
   platform: `${process.platform}-${process.arch}`,
   provider: PROVIDER,
   model: MODEL,
@@ -571,8 +909,6 @@ summary.attribution = {
   resolvable: Boolean(aaEffect && abEffect) && Math.abs(abEffect.hostOnlyP50Ms) > Math.abs(aaEffect.hostOnlyP50Ms),
 };
 
-process.stdout.write(`${JSON.stringify({ summary }, null, 2)}\n`);
-
 const failures = [
   ...boots.filter((row) => row.error).map((row) => ({ kind: 'boot', ...row })),
   ...problems.map((problem) => ({ kind: 'provenance', problem })),
@@ -584,14 +920,22 @@ const shortfall = variants
   .map((variant) => ({ variant: variant.name, warm: usable.filter((row) => row.variant === variant.name && row.phase === 'warm').length }))
   .filter((row) => row.warm < expectedWarm);
 
+const payload = { ...summary, boots: boots.map(({ stderr, ...rest }) => rest) };
 if (options.jsonl) {
   fs.mkdirSync(path.dirname(options.jsonl), { recursive: true });
   fs.writeFileSync(options.jsonl, `${records.map((row) => JSON.stringify(row)).join('\n')}\n`);
+  payload.provenance.artifacts.jsonl.sha256 = sha256File(options.jsonl);
 }
 if (options.out) {
   fs.mkdirSync(path.dirname(options.out), { recursive: true });
-  fs.writeFileSync(options.out, `${JSON.stringify({ ...summary, boots: boots.map(({ stderr, ...rest }) => rest) }, null, 2)}\n`);
+  // Hash the summary exactly as it will be written, with this one field left
+  // null, then publish the digest. A checker reproduces the same bytes by
+  // clearing the field again.
+  const digest = sha256Text(`${JSON.stringify(payload, null, 2)}\n`);
+  payload.provenance.artifacts.summary.sha256 = digest;
+  fs.writeFileSync(options.out, `${JSON.stringify(payload, null, 2)}\n`);
 }
+process.stdout.write(`${JSON.stringify({ summary, provenance: payload.provenance }, null, 2)}\n`);
 if (!options.keep) fs.rmSync(work, { recursive: true, force: true });
 else process.stdout.write(`work directory kept at ${work}\n`);
 
