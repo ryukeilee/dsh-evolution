@@ -10,8 +10,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { signEventBridgeEnvelope } from '../../lib/orchestrator.js';
+import { createEventBridgeEvidenceIndex, signEventBridgeEnvelope, verifyEventBridgeEnvelope } from '../../lib/orchestrator.js';
 import { planLogPrune } from '../../lib/event-log-checkpoint.js';
+import crypto from 'node:crypto';
 
 const KEY = 'b'.repeat(64);
 const WRITER = 'dsh-evolution-orchestrator';
@@ -22,6 +23,9 @@ const SOURCE = fs.readFileSync(new URL('../../lib/event-log-checkpoint.js', impo
 // silently reconstructing a different implementation.
 const POST = `  const maxBoundary = Math.max(0, ranges.length - keep);
   const absorbedPairs = [];
+  // The receipt is what lets \`onVerified\`'s consumer accept these rows without
+  // verifying them again; it is only worth minting when someone will use it.
+  const receipt = Boolean(onVerified);
   let absorbed = 0;
   for (let index = 0; index < ranges.length; index += 1) {
     const range = ranges[index];
@@ -29,12 +33,15 @@ const POST = `  const maxBoundary = Math.max(0, ranges.length - keep);
     if (!line.trim()) { absorbed += 1; continue; }
     let envelope;
     try { envelope = JSON.parse(line); } catch { break; }
-    const verified = verifyEventBridgeEnvelope(envelope, key);
+    const verified = verifyEventBridgeEnvelope(envelope, key, receipt);
     if (!verified || verified.writer !== writer) break;
     const eventId = verified.event?.eventId;
     if (typeof eventId !== 'string' || !Object.hasOwn(applied, eventId)) break;
     if (applied[eventId] !== envelope.mac) break;
-    if (index < maxBoundary) absorbedPairs[index] = { eventId, mac: envelope.mac };
+    if (index < maxBoundary) {
+      absorbedPairs[index] = { eventId, mac: envelope.mac };
+      if (onVerified) onVerified(verified);
+    }
     absorbed += 1;
   }
   const boundary = Math.min(absorbed, maxBoundary);
@@ -193,4 +200,242 @@ test('key/writer identity is still enforced (no reuse across a writer or key mis
   const tampered = Buffer.from(buffer);
   tampered[tampered.indexOf(0x0a) - 1] ^= 0x01; // change one byte in the first record's MAC
   assert.equal(planLogPrune({ buffer: tampered, key: KEY, writer: WRITER, applied, retainRecords: 1 }), null);
+});
+
+// --- the discarded prefix's evidence projection -------------------------------
+//
+// `planLogPrune()` now hands every authenticated row it is about to discard to
+// `onVerified`, and the reclaim projects those rows through the evidence index
+// instead of re-reading the prefix. The rows offered are exactly the rows the
+// floor discards: the released projection (`consume()` over the prefix bytes,
+// which parsed and verified every line again) must stay byte-identical.
+
+/** The released prefix projection, kept as the differential baseline. */
+function releasedPrefixEntries(prefix, writer) {
+  const index = createEventBridgeEvidenceIndex({ key: KEY, trustedWriters: [writer] });
+  const mentioned = new Set();
+  for (const line of prefix.toString('utf8').split('\n')) {
+    const routed = index.consume(line);
+    if (routed) mentioned.add(routed.experimentId);
+  }
+  const entries = [];
+  for (const experimentId of index.experimentIds()) {
+    if (!mentioned.has(experimentId)) continue;
+    const evidence = index.project(experimentId);
+    if (evidence) entries.push({ experimentId, evidence });
+  }
+  return { entries, experimentIds: index.experimentIds(), mentioned: [...mentioned] };
+}
+
+/** The candidate projection: rows fed in by `planLogPrune()` while it verifies. */
+function plannedPrefixEntries(buffer, { applied, retainRecords, writer = WRITER }) {
+  const index = createEventBridgeEvidenceIndex({ key: KEY, trustedWriters: [writer] });
+  const mentioned = new Set();
+  const received = [];
+  const plan = planLogPrune({ buffer, key: KEY, writer, applied, retainRecords,
+    onVerified(verified) {
+      received.push(verified);
+      const routed = index.consumeVerified(verified);
+      if (routed) mentioned.add(routed.experimentId);
+    } });
+  const entries = [];
+  for (const experimentId of index.experimentIds()) {
+    if (!mentioned.has(experimentId)) continue;
+    const evidence = index.project(experimentId);
+    if (evidence) entries.push({ experimentId, evidence });
+  }
+  return { plan, received, entries, experimentIds: index.experimentIds(), mentioned: [...mentioned] };
+}
+
+/** A signed log covering every routing branch the projection has. */
+function evidenceFixture() {
+  const applied = {};
+  const lines = [];
+  const push = (event, sequence) => {
+    const envelope = signEventBridgeEnvelope(event, { key: KEY, writer: WRITER, sequence });
+    applied[event.eventId] = envelope.mac;
+    lines.push(JSON.stringify(envelope));
+  };
+  push({ eventId: 'evt-0', experimentId: 'exp-a', eventType: 'measurement-completed',
+    measurement: { latency: 12 }, audit: { at: '2026-01-01T00:00:00.000Z' } }, 1);
+  push({ eventId: 'evt-1', experimentId: 'exp-b', eventType: 'promotion-succeeded',
+    evidence: { runtimeRecovered: true, gates: { workflowBenefit: true } },
+    promotion: { pluginName: 'plugin:b', promotionTimestamp: '2026-01-02T00:00:00.000Z' } }, 2);
+  push({ eventId: 'evt-2', experimentId: 'exp-a', eventType: 'canary-passed',
+    canary: { observations: [{ step: 1, runtimeRecovered: true }], healthObservationWindow: 2 } }, 3);
+  // Refused by the projection (empty experiment id) but still an absorbed record.
+  push({ eventId: 'evt-3', experimentId: '', eventType: 'measurement-completed', measurement: { rss: 1 } }, 4);
+  // Refused by the projection (no eventType).
+  push({ eventId: 'evt-4', experimentId: 'exp-c', eventType: 42 }, 5);
+  // A per-writer sequence regression: authenticated and absorbed, refused by the
+  // index. Both paths must agree it carries nothing.
+  push({ eventId: 'evt-5', experimentId: 'exp-b', eventType: 'measurement-completed',
+    measurement: { latency: 99 } }, 2);
+  push({ eventId: 'evt-6', experimentId: 'exp-b', eventType: 'promotion-succeeded',
+    evidence: { runtimeRecovered: false }, measurement: { latency: 3 },
+    promotion: { pluginName: 'plugin:b', promotionTimestamp: '2026-01-03T00:00:00.000Z' } }, 6);
+  // Retained by the plan's boundary, so it must not reach the sidecar.
+  push({ eventId: 'evt-7', experimentId: 'exp-b', eventType: 'canary-passed',
+    canary: { observations: [{ step: 9 }] } }, 7);
+  return { buffer: Buffer.from(lines.join('\n') + '\n', 'utf8'), applied };
+}
+
+test('onVerified is offered exactly the discarded prefix, never a row beyond it', () => {
+  const CASES = [
+    // `absorbed >= maxBoundary`: the callback set must stop at the boundary.
+    { name: 'boundary-below-absorbed', count: 2000, keep: 1200, expected: 800 },
+    { name: 'boundary-below-absorbed-blanks', count: 2000, keep: 1000, blanks: true },
+    // `absorbed < maxBoundary`: the verification pass breaks, and the callback
+    // set must still be the whole discarded prefix and nothing past it.
+    { name: 'absorbed-below-boundary', count: 3000, keep: 1, unabsorbed: 5, expected: 3000 },
+  ];
+  for (const sample of CASES) {
+    const { buffer, applied } = fixture(sample.count, sample);
+    const received = [];
+    const plan = planLogPrune({ buffer, key: KEY, writer: WRITER, applied, retainRecords: sample.keep,
+      onVerified: (verified) => received.push(verified) });
+    assert.ok(plan, `${sample.name}: fixture must prune something`);
+    assert.equal(received.length, plan.prunable.length, `${sample.name}: every pruned record is offered exactly once`);
+    assert.deepEqual(received.map((row) => row.event.eventId), plan.prunable.map((pair) => pair.eventId),
+      `${sample.name}: offered rows are the discarded prefix in file order`);
+    if (sample.expected !== undefined) assert.equal(received.length, sample.expected, `${sample.name}: callback count`);
+    for (const row of received) {
+      assert.equal(row.writer, WRITER);
+      assert.ok(Number.isSafeInteger(row.sequence) && row.sequence >= 1);
+      assert.ok(row.event.eventId.startsWith('evt-'), `${sample.name}: an unabsorbed row was offered`);
+    }
+  }
+});
+
+test('a refused plan offers no row at all', () => {
+  const offered = (args) => {
+    const received = [];
+    const plan = planLogPrune({ ...args, onVerified: (verified) => received.push(verified) });
+    return { plan, received };
+  };
+  const { buffer, applied } = fixture(500, { keep: 1 });
+  // Writer mismatch on the first row: nothing is absorbed, so nothing is offered.
+  assert.deepEqual(offered({ buffer, key: KEY, writer: 'another-writer', applied, retainRecords: 1 }),
+    { plan: null, received: [] });
+  // A tampered MAC in the first record.
+  const tampered = Buffer.from(buffer);
+  tampered[tampered.indexOf(0x0a) - 1] ^= 0x01;
+  assert.deepEqual(offered({ buffer: tampered, key: KEY, writer: WRITER, applied, retainRecords: 1 }),
+    { plan: null, received: [] });
+  // An unparsable first record.
+  const broken = Buffer.from('\u0000 not json\n' + buffer.toString('utf8').split('\n').slice(1).join('\n'));
+  assert.deepEqual(offered({ buffer: broken, key: KEY, writer: WRITER, applied, retainRecords: 1 }),
+    { plan: null, received: [] });
+  // A first row that authenticates but was never absorbed.
+  const unabsorbed = { ...applied };
+  delete unabsorbed['evt-00000000'];
+  assert.deepEqual(offered({ buffer, key: KEY, writer: WRITER, applied: unabsorbed, retainRecords: 1 }),
+    { plan: null, received: [] });
+  // A torn tail refuses the whole plan before any row is offered.
+  const torn = fixture(500, { keep: 1, torn: true });
+  const received = [];
+  assert.throws(() => planLogPrune({ ...torn, key: KEY, writer: WRITER, retainRecords: 1,
+    onVerified: (verified) => received.push(verified) }), (error) => error?.code === 'E_DOMAIN_EVENT_LOG_PARTIAL_TAIL');
+  assert.equal(received.length, 0, 'a refused plan must not have offered rows');
+});
+
+test('a mid-log refusal offers only the prefix it still discards', () => {
+  const { buffer, applied } = fixture(200, { keep: 1 });
+  const tampered = Buffer.from(buffer);
+  // Break the MAC of record 150: records 0..149 are still absorbed and pruned.
+  const lines = tampered.toString('utf8').split('\n');
+  lines[150] = lines[150].replace('"mac":"', '"mac":"0');
+  const broken = Buffer.from(lines.join('\n'), 'utf8');
+  const received = [];
+  const plan = planLogPrune({ buffer: broken, key: KEY, writer: WRITER, applied, retainRecords: 1,
+    onVerified: (verified) => received.push(verified) });
+  assert.ok(plan);
+  assert.equal(plan.prunable.length, 150);
+  assert.equal(received.length, 150);
+  assert.deepEqual(received.map((row) => row.event.eventId), plan.prunable.map((pair) => pair.eventId));
+  assert.ok(!received.some((row) => row.event.eventId === 'evt-00000150'), 'the refused row must not be offered');
+});
+
+test('the offered rows project evidence byte-identically to the released per-line path', () => {
+  const { buffer, applied } = evidenceFixture();
+  const released = (() => {
+    const plan = planLogPrune({ buffer, key: KEY, writer: WRITER, applied, retainRecords: 1 });
+    assert.ok(plan);
+    return releasedPrefixEntries(buffer.subarray(0, plan.prefixBytes), WRITER);
+  })();
+  const candidate = plannedPrefixEntries(buffer, { applied, retainRecords: 1 });
+  assert.ok(candidate.plan);
+  assert.equal(candidate.received.length, candidate.plan.prunable.length);
+  assert.equal(JSON.stringify(candidate.entries), JSON.stringify(released.entries),
+    'the evidence the sidecar receives must be byte-identical');
+  assert.deepEqual(candidate.experimentIds, released.experimentIds);
+  assert.deepEqual(candidate.mentioned, released.mentioned);
+  // The fixture must actually carry evidence, or the comparison is vacuous.
+  assert.deepEqual(candidate.entries.map((entry) => entry.experimentId), ['exp-a', 'exp-b']);
+  assert.equal(candidate.entries[1].evidence.durable.pluginName, 'plugin:b');
+  assert.equal(candidate.entries[1].evidence.latestObservation.latency, 3);
+  assert.equal(candidate.entries[1].evidence.runtimeRecovered, false);
+  // evt-7 is inside the retained tail: its canary observation must not leak into
+  // the evidence the prefix externalizes.
+  assert.equal(candidate.entries[1].evidence.canary, null);
+});
+
+test('the discarded prefix is parsed and verified once, not twice', () => {
+  const { buffer, applied } = fixture(2000, { keep: 1 });
+  const released = () => {
+    const plan = planLogPrune({ buffer, key: KEY, writer: WRITER, applied, retainRecords: 1 });
+    const index = createEventBridgeEvidenceIndex({ key: KEY, trustedWriters: [WRITER] });
+    for (const line of buffer.subarray(0, plan.prefixBytes).toString('utf8').split('\n')) index.consume(line);
+    return plan;
+  };
+  const candidate = () => {
+    const index = createEventBridgeEvidenceIndex({ key: KEY, trustedWriters: [WRITER] });
+    return planLogPrune({ buffer, key: KEY, writer: WRITER, applied, retainRecords: 1,
+      onVerified: (verified) => index.consumeVerified(verified) });
+  };
+  const nativeParse = JSON.parse;
+  const nativeHmac = crypto.createHmac;
+  let parses = 0;
+  let hmacs = 0;
+  try {
+    JSON.parse = (...args) => { parses += 1; return nativeParse(...args); };
+    crypto.createHmac = (...args) => { hmacs += 1; return nativeHmac(...args); };
+    released();
+    const releasedCounts = { parses, hmacs };
+    parses = 0;
+    hmacs = 0;
+    const plan = candidate();
+    const candidateCounts = { parses, hmacs };
+    assert.ok(plan !== null && plan.prunable.length === 1999);
+    assert.equal(releasedCounts.parses - candidateCounts.parses, plan.prunable.length,
+      'one JSON.parse per discarded record must leave the second pass');
+    assert.equal(releasedCounts.hmacs - candidateCounts.hmacs, plan.prunable.length,
+      'one HMAC verification per discarded record must leave the second pass');
+  } finally {
+    JSON.parse = nativeParse;
+    crypto.createHmac = nativeHmac;
+  }
+});
+
+test('consumeVerified refuses anything that was not authenticated for this key', () => {
+  const index = createEventBridgeEvidenceIndex({ key: KEY, trustedWriters: [WRITER] });
+  const event = { eventId: 'evt-x', experimentId: 'exp-x', eventType: 'measurement-completed', measurement: { latency: 1 } };
+  // A hand-written "record" is exactly the bypass this must not allow.
+  assert.throws(() => index.consumeVerified({ event, writer: WRITER, sequence: 1 }), TypeError);
+  const genuine = verifyEventBridgeEnvelope(JSON.parse(JSON.stringify(signEventBridgeEnvelope(event, { key: KEY, writer: WRITER, sequence: 1 }))), KEY);
+  assert.ok(genuine, 'the fixture record must verify');
+  assert.throws(() => index.consumeVerified({ ...genuine }), TypeError,
+    'a copy of a verified record is not a verified record');
+  assert.throws(() => index.consumeVerified(structuredClone(genuine)), TypeError,
+    'a structured clone of a verified record is not a verified record');
+  // A row verified under another key is bound to that key and refused here.
+  const otherKey = 'c'.repeat(64);
+  const foreign = verifyEventBridgeEnvelope(JSON.parse(JSON.stringify(signEventBridgeEnvelope(event, { key: otherKey, writer: WRITER, sequence: 1 }))), otherKey);
+  assert.ok(foreign);
+  assert.throws(() => index.consumeVerified(foreign), TypeError);
+  // The rows `planLogPrune()` hands out are accepted, and only those.
+  const { buffer, applied } = fixture(4, { keep: 1 });
+  const plan = planLogPrune({ buffer, key: KEY, writer: WRITER, applied, retainRecords: 1,
+    onVerified: (verified) => assert.equal(index.consumeVerified(verified).experimentId, 'r13') });
+  assert.equal(plan.prunable.length, 3);
 });

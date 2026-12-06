@@ -10,6 +10,7 @@ import { reverseArchiveScanMemoContinuationRound } from "./archive-scan-memo-con
 import { reverseStagedElementMemoRound } from "./staged-element-memo-baseline.js";
 import { reverseStagedWindowDeferredRound } from "./staged-window-deferred-baseline.js";
 import { reverseLockIdentityCompletionRound } from "./lock-identity-completion-baseline.js";
+import { reverseReclaimPrefixEvidenceRound } from "./reclaim-prefix-evidence-baseline.js";
 import { STAGED_SAVE_CHECK_TEXT } from "./staged-save-check-text.js";
 
 const WORKING_SOURCE = fileURLToPath(new URL("../../lib/domain-storage.js", import.meta.url));
@@ -1376,15 +1377,16 @@ const reversals = [
 
 /** Revert only the retained write-path variant; everything else stays as written. */
 export function reconstructPreMerge(source) {
-  // The archive-lock identity / oversized-completion round is the newest change
-  // to this file, so it is reversed first and every older anchor below sees the
-  // text it was written against.
+  // The reclaim's single-pass prefix evidence round is the newest change to this
+  // file, so it is reversed first and every older anchor below sees the text it
+  // was written against.
   source = reverseInheritedDecisionRound("lib/domain-storage.js",
     reverseArchiveScanMemoContinuationRound("lib/domain-storage.js",
       reverseStagedElementMemoRound("lib/domain-storage.js",
         reverseStagedWindowDeferredRound("lib/domain-storage.js",
           reverseFloorGenerationRound("lib/domain-storage.js",
-            reverseLockIdentityCompletionRound("lib/domain-storage.js", source))))));
+            reverseLockIdentityCompletionRound("lib/domain-storage.js",
+              reverseReclaimPrefixEvidenceRound("lib/domain-storage.js", source)))))));
   for (const [after, before] of reversals) {
     assert.equal(source.split(after).length - 1, 1,
       "domain-storage merged-variant post-change shape must occur exactly once before reconstruction");
