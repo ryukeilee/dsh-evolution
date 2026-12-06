@@ -28,32 +28,36 @@
 
 第二遍的字节范围完全由第一遍决定（`prefixBytes = ranges[boundary - 1].end`，`boundary = min(absorbed, maxBoundary)`），且推送顺序相同，所以第二遍只是在重复第一遍已经完成、且结论更强的认证（第一遍还多验了 ledger MAC）。
 
-## 2. 改动
+## 2. 改动（最终契约）
 
-本轮最终树 `336a9a6` 另增加认证记录冻结：验签全部通过后、写入凭据 WeakMap 之前，冻结返回记录及整个 `event` 子树；这补上了“凭据绑定 key 与对象身份，但不约束内容可变性”的缺口。冻结失败不铸凭据，该行返回 `null`。
-
-- `lib/event-log-checkpoint.js`：`planLogPrune({ ..., onVerified })`。认证循环里，行通过**全部**校验（parse、HMAC、writer、`eventId` 已吸收、MAC 相等）且 `index < maxBoundary` 时调用 `onVerified(verified)`，`verified` 就是 `verifyEventBridgeEnvelope()` 的返回记录（`{ event, writer, sequence }`）。回调集合恒等于被丢弃前缀：
+- `lib/event-log-checkpoint.js`：`planLogPrune({ ..., onVerified })`。认证循环对每行调用一次 `authenticateEventBridgeLine(line, key, { receipt })`（`receipt = Boolean(onVerified)`），拿到 `{ verified, mac }` 后继续原有的 writer / `eventId` 已吸收 / MAC 相等判定；行通过**全部**校验且 `index < maxBoundary` 时调用 `onVerified(verified)`。回调集合恒等于被丢弃前缀：
   - `absorbed < maxBoundary`（认证在中途停下）：回调 `[0, absorbed)`，而 `boundary = absorbed`；
   - `absorbed >= maxBoundary`：回调 `[0, maxBoundary)`，而 `boundary = maxBoundary`；
   - 计划为空（`boundary <= 0`）只可能是 `maxBoundary === 0`，此时没有任何回调——空行只推进字节边界，不产生回调。
-  `absorbedPairs` / `prunable` / `prior` / `tail` / `prefixBytes` / `boundaryRecords` 的产出与拒绝顺序一律未改；`onVerified` 无法影响计划（`pairs`、摘要与拒绝都由同一次循环里的同一批值派生）。
-- `lib/orchestrator.js`：`createEventBridgeEvidenceIndex()` 新增 `consumeVerified(verified)`，承载 `consume()` 去掉 parse/验签之后的全部逻辑（writer 信任、每 writer 严格递增 sequence、`experimentId` / `eventType` 路由、状态投影）；`consume(line)` 变成「解析 + 验签 → `applyRow(verified)`」。**投影逻辑只有一份**（`applyRow`），两个入口共用。最终树增加 `freezeAuthenticatedRow()`：迭代式深度冻结，仅接受普通对象与数组，遇到非普通原型抛错；验签通过后、凭据写入 WeakMap 前冻结返回记录和整个 `event` 子树，失败则不铸凭据、该行返回 `null`。`consumeVerified()` 还复核 `Object.isFrozen(verified) && Object.isFrozen(verified.event)`。两参数调用（`consume()`、replay、冷启动吸收、diagnostics）不受影响，也不冻结调用方 envelope。没有观察到任何绕过，也没有证据表明该缺口在现有 reclaim 路径上被触发。
+  `absorbedPairs` / `prunable` / `prior` / `tail` / `prefixBytes` / `boundaryRecords` 的产出与拒绝顺序一律未改；`onVerified` 无法影响计划（`pairs`、摘要与拒绝都由同一次循环里的同一批值派生）。每行仍然恰好 `JSON.parse` 一次、`verifyEventBridgeEnvelope` 一次，`receipt` 只决定这次认证是否额外冻结记录并铸凭据。
+- `lib/orchestrator.js`：
+  - `verifyEventBridgeEnvelope(envelope, key)` **回到两参数语义**：只验签，不冻结、不铸凭据，返回覆盖调用方自己 `event` 对象的可写记录。
+  - 新增唯一可信入口 `authenticateEventBridgeLine(line, key, { receipt = false })`：`JSON.parse(line)`（失败 → `null`）→ `verifyEventBridgeEnvelope(envelope, key)`（`null` → `null`）→ `receipt` 为真时先 `freezeAuthenticatedRow(verified)`（失败 → `null`，不留凭据）再 `AUTHENTICATED_BRIDGE_ROWS.set(verified, key)` → 返回 `{ verified, mac }`（`mac` 来自同一次解析）。它只接受日志**文本**，所以凭据覆盖的内容恒为该函数自己解析出来的对象图：调用方无法交给它一个与 MAC 覆盖内容不同的对象。
+  - `consumeVerified(verified)` 保留两道检查：`AUTHENTICATED_BRIDGE_ROWS.get(verified) === key`（凭据 + key 绑定）与 `Object.isFrozen(verified) && Object.isFrozen(verified.event)`；错误信息指向 `authenticateEventBridgeLine()`。`applyRow` / `consume()` / `project()` 未改，投影逻辑仍只有一份。
+  - `freezeAuthenticatedRow()` 保留：迭代式深度冻结，只接受普通对象与数组。它的唯一调用点是 `authenticateEventBridgeLine()`，输入永远是 `JSON.parse` 的产物（普通对象/数组、无环），因此冻结失败分支在回收路径上不可达；保留它是因为它是「凭据先于不可变内容不存在」这条不变量的执行点。
 - `lib/domain-storage.js`：`prefixEvidence(prefix, writer)` 换成 `prefixEvidenceFrom(writer)`，返回 `{ onVerified, entries }`：同一个索引、同一个 `mentioned` / `experimentIds` 判定、同一投影，只是输入从「重读的前缀字节」变成「认证循环交出的行」。两个调用点（真实回收与 `dryRun` 报告）都把 `onVerified` 交给 `planLogPrune()`，`entries()` 在计划成立之后取结果。
 
-## 3. 「每行恰好验签一次」与不存在免验签入口
+## 3. 认证覆盖的内容与投影读取的内容是同一份
 
-`consumeVerified()` **不能**接受任意对象。最终树在验签全部通过后、写入凭据 WeakMap 之前，还会用 `freezeAuthenticatedRow()` 迭代式深度冻结返回记录与整个 `event` 子树（只接受普通对象与数组，非普通原型会抛错）；冻结失败不铸凭据，该行返回 `null`。因此这解决了“凭据绑定 key 与对象身份，但不约束内容可变性”的缺口。`consumeVerified()` 另以 `Object.isFrozen(verified) && Object.isFrozen(verified.event)` 做结构复核。两参数调用路径（`consume()`、replay、冷启动吸收、diagnostics）不受影响，调用方 envelope 不会被冻结。**没有观察到任何绕过，也没有证据表明该缺口在现有 reclaim 路径上被触发。**`consumeVerified()` 要求实参是 `verifyEventBridgeEnvelope()` 为**本索引的 key** 铸出的记录：该函数在 HMAC 校验全部通过之后把返回记录写进模块私有的 `WeakMap`（记录 → 该次验签用的 key），`consumeVerified()` 先比对这份凭据（`AUTHENTICATED_BRIDGE_ROWS.get(verified) !== key` 即 `TypeError`）。因此：
+公开验签函数已经回到两参数：`verifyEventBridgeEnvelope(envelope, key)` 不冻结任何东西、不产生凭据，返回的记录覆盖调用方传进来的对象。凭据只由内部入口 `authenticateEventBridgeLine()` 在自己那次 `JSON.parse` 的产物上铸出，并在凭据存在之前冻结**该产物**的整棵 `event` 子树；因此 `consumeVerified()` 投影到的对象就是 MAC 覆盖的那份内容，且不可写。`consumeVerified()` 的准入仍然只有两道：`AUTHENTICATED_BRIDGE_ROWS.get(verified) === key`（对象身份 + key）与 `Object.isFrozen(verified) && Object.isFrozen(verified.event)`（结构复核）。
 
-- 手工拼一个 `{ event, writer, sequence }` 会被拒绝（有专门用例）；
-- `structuredClone` / 展开复制的「已验签记录」也会被拒绝（凭据绑在对象身份上）；
-- 用另一个 key 验签得到的记录会被拒绝（凭据同时绑定 key，避免「A key 验过、B key 消费」）；
-- 令牌只能由真实验签生成，第三个参数只是「是否铸凭据」，铸不出凭据就进不了 `consumeVerified`，不构成免验签入口。
+- 手工拼一个 `{ event, writer, sequence }`、`structuredClone` / 展开复制的「已验签记录」、`Object.create()` 派生对象都会被拒绝（凭据绑在对象身份上）。
+- 用另一个 key 验签得到的记录会被同一索引拒绝（凭据同时绑定 key，避免「A key 验过、B key 消费」）。
+- 两参数 `verifyEventBridgeEnvelope()` 的记录不进 `consumeVerified()`：公开路径不再产生可信凭据。
+- 入口只收文本：把 envelope 对象本身交给 `authenticateEventBridgeLine()` 会得到 `null`，因为它的第一次动作就是解析自己拿到的字节。
 
-铸凭据是**选择性**的：`planLogPrune()` 只在调用方传了 `onVerified` 时才要求凭据（`const receipt = Boolean(onVerified)`），因为其余所有调用方读过记录就丢弃，没必要为一次哈希表写入付费。这也很关键：无条件铸凭据会让每个验签点（例如冷启动吸收、replay 认证）都多一次 `WeakMap.set`，函数级 A/B 实测为 100k 条时 +5.2%（见 §5 的对比），改成选择性之后回到噪声内。
+铸凭据在**内部入口里**是选择性的：`planLogPrune()` 只在调用方传了 `onVerified` 时才要求凭据（`const receipt = Boolean(onVerified)`），其余所有调用方读过记录就丢弃，既不冻结也不写表。这也很关键：无条件铸凭据会让每个验签点（例如冷启动吸收、replay 认证）都多一次 `WeakMap.set`，函数级 A/B 实测为 100k 条时 +5.2%（见 §5 的对比），改成选择性之后回到噪声内。
 
 ## 4. 等价性证据
 
 - `planLogPrune()` 计划本身：既有差分用例把当前认证循环还原成「released 双解析实现」（`PRE`）后逐字节比对 `prior`/`tail`/`prefixBytes`/`prunable`/`boundaryRecords`，含空行、`unabsorbed` 尾部、`keep` 多档与 torn-tail 拒绝。
+- 计划与回调互不影响：同一 buffer 上带 `onVerified` 与不带的两份计划 `JSON.stringify` 逐字节相同，且两侧的 `JSON.parse` 与 `crypto.createHmac` 计数**相等**（五种形状）；提交行的 `mac` 仍来自同一次解析。
+- 两参数契约：`verifyEventBridgeEnvelope(envelope, key)` 验签成功但返回可写记录，而该记录喂给 `consumeVerified()` 一律 `TypeError`；`authenticateEventBridgeLine()` 的 `receipt: false` 分支同样既不冻结也无凭据，只有 `receipt: true` 的记录能被投影。
 - 回调集合：新增用例在三种形状下断言 `onVerified` 收到的记录与 `plan.prunable` 的 `eventId` 序列逐项相同——「`absorbed >= maxBoundary`」「带空行的 `absorbed >= maxBoundary`」「`absorbed < maxBoundary`（认证中途中止）」；并断言越过 `maxBoundary` 的行、未吸收的行、被拒行都不回调。
 - 拒绝路径：writer 不匹配、首行 MAC 被改、首行不可解析、首行已验签但未吸收、torn tail —— 全部保持原拒绝码/顺序，且**零回调**（计划为 `null` 时报文为空）。中途中止的用例证明只有 `[0, 150)` 被交出。
 - 投影等价：新增差分用例构造覆盖全部分支的签名日志（measurement / promotion-succeeded（含 gates、promotion、随行 measurement）/ canary-passed / 空 `experimentId` / 缺 `eventType` / 每 writer sequence 回退 / 边界外保留行），把「`consume()` 逐行读前缀」的 released 路径与「`onVerified` → `consumeVerified`」路径的结果做 `JSON.stringify` 逐字节比对（`entries`、`experimentIds()`、`mentioned`），并断言边界外保留行的 canary 观测没有泄漏进 sidecar 证据。
@@ -62,7 +66,7 @@
 
 ## 5. 交替 A/B
 
-本节的候选数字属于修复前的 `17bceac` 树；最终树 `336a9a6` 的数据见新增 §6。以下表格与数字保留为 `17bceac` 的真实记录。
+本节的候选数字属于修复前的 `17bceac` 树；历史冻结候选 `336a9a6` 与最终树 `ae544bd` 的数据见 §6。以下表格与数字保留为 `17bceac` 的真实记录。
 
 ### 5.1 端到端 `reclaim`（`axis-steady-history.mjs`，20,000 条历史）
 
@@ -125,9 +129,13 @@ A = `git archive 091e463`，B = 本工作树，A/B/A2 交替、每（轮×侧）
 
 `node --max-old-space-size=4096 scripts/benchmarks/capacity-reclaim.mjs --all --json` exit 0，全部断言通过（回收前后字节分类、删除段文件、dry-run 不写盘、重开后 marker 数、sidecar 与 `readEventBridgeEvidence` 一致等）。它的 `reclaim` 耗时（200/2000/20000 各一次，含档案压缩）：66.5 / 120.1 / 688.3 ms——单次测量、且混合了档案侧成本，不作为 A/B 结论。
 
-## 6. 冻结修正后的最终候选（336a9a6）
+## 6. A/B 数据：历史候选 `336a9a6` 与最终树 `ae544bd`
 
-**口径**：A = `091e463` 基线树，B = 最终树 `336a9a6`；同机同夹具、交替 A/B、串行、一次一个进程，Node `v26.14.0` / `darwin-arm64` / 8 逻辑 CPU。
+本节数据都是实测记录，基线都是 `091e463`；标题与每小节首句标明该批数字对应的树。§6.1 是历史候选 `336a9a6`（当时凭据由公开验签函数的第三参数铸出）的记录，保留原文；§6.2 是本轮对最终树 `ae544bd`（公开验签函数回到两参数，凭据只由内部 `authenticateEventBridgeLine()` 在自己的解析结果上铸出并冻结）按同一口径重新测出的数字。两节互不推断，也不合并平均数。
+
+### 6.1 历史候选 `336a9a6`（保留为历史记录）
+
+**口径**：A = `091e463` 基线树，B = 历史候选 `336a9a6`；同机同夹具、交替 A/B、串行、一次一个进程，Node `v26.14.0` / `darwin-arm64` / 8 逻辑 CPU。
 
 主档 `--n 20000 --retain 2000`（每侧 6 样本）：
 
@@ -169,12 +177,44 @@ A/A 噪声（同一 harness，B 指向 A 树）：主档 wall −0.38% / CPU −
 
 边界：冻结带来的成本是真实的（+8.7% reclaim CPU），净收益仍为门槛的 2.6 倍。`consumeVerified()` 的 `isFrozen` 复核是**不可达的兜底**（不可冻结的内容不会铸凭据）；测试钉住的可达事实是：所有冻结层冻结、写尝试被拒、投影仍等于认证内容、不可冻结内容无凭据、非冻结记录一律 `TypeError`。
 
+### 6.2 最终树 `ae544bd`（本轮实测）
+
+**口径**：A = `091e463` 基线树（`git archive 091e463 | tar -x -C /tmp/r17-final-base`，软链本工作树 `node_modules`），B = 最终树 `ae544bd` 的内容（测量时该树还是工作树，两侧 `lib/` 三个文件的 SHA-256 与提交后逐字节相同）；同机同夹具、每个样本一个独立子进程、**交替顺序**（第偶数对 A→B，第奇数对 B→A）、串行、一次只跑一个进程。机器：Apple M2 / 8 逻辑 CPU / 16 GiB / `darwin-arm64`，Node `v26.14.0`；`load average` 起 `1.41 / 1.44 / 1.56`、止 `1.50 / 1.46 / 1.56`。每档每侧 5 个样本（3 个轮次里累计 5 对），百分位用线性插值（type 7）。
+
+主档 `--n 20000 --retain 2000`（每侧 5 样本）：
+
+| 指标 | A → B | 变化 |
+| --- | --- | ---: |
+| `reclaim` wall p50 | 318.73 → 245.02 ms | **−23.13%** |
+| `reclaim` wall p95 | 321.31 → 252.51 ms | −21.41% |
+| `reclaim` CPU p50 | 342.11 → 251.15 ms | **−26.59%** |
+| `reclaim` CPU p95 | 344.55 → 257.00 ms | −25.41% |
+| 对内配对比值（wall / CPU 的中位数） | 0.7703 / 0.7317 | −22.97% / −26.83% |
+| 回收前稳态 flush wall p50 | 10.721 → 10.725 ms | +0.03%（p95 +0.20%） |
+| 回收后稳态 flush wall p50 | 1.579 → 1.580 ms | +0.03%（CPU 0.00%） |
+| maxRSS | 253200 → 248192 KiB | — |
+
+小档（每侧 5 样本）：
+
+| 历史 | wall p50 A → B | 变化 | wall p95 变化 | CPU p50 A → B | 变化 | CPU p95 变化 | 回收后 flush wall 变化 |
+| --- | --- | ---: | ---: | --- | ---: | ---: | ---: |
+| `--n 2000 --retain 1` | 61.14 → 52.11 ms | **−14.77%** | −15.47% | 53.79 → 46.27 ms | **−13.98%** | −14.10% | −3.83%（0.073 → 0.070 ms） |
+| `--n 200 --retain 1` | 32.78 → 31.80 ms | −2.99% | −0.81% | 21.69 → 19.12 ms | **−11.86%** | −11.65% | −0.60%（0.076 → 0.075 ms） |
+
+小档没有退化：`200` 档墙钟只差 −2.99%（p95 −0.81%，对内配对墙钟 −0.29%），CPU 同为下降；`2000` 档两个量都下降。该档墙钟由 sidecar 写盘与 fsync 主导，跨会话绝对值的漂移在 §B.5 已记录，可复现信号是 CPU。`200` 档回收**前**的稳态 flush 为 0.161 → 0.165 ms（+2.22%，p95 +3.24%），绝对差 0.004 ms，且该指标与本次改动无关（它是回收前的同一稳态路径）。
+
+三次运行的字节与状态不变量逐档一致（每档 10 次运行全部相同）：`reclaim` 状态 `discarded`；`discardedRecords / prunedMarkers / evidenceEntries` = `18000 / 18000 / 1`（20k 档）、`1999 / 1999 / 1`（2k 档）、`199 / 199 / 1`（200 档）。
+
+判定：主档 CPU p50 **−26.59%**（≤ −10% 门槛），wall 同向 **−23.13%**；小档无超噪声退化；回收前后稳态 flush 全部在 3% 容差内（+0.03% / +0.03% / −3.83% / −0.60%）。
+
+契约边界：`consumeVerified()` 的 `isFrozen` 复核仍是不可达的兜底（`authenticateEventBridgeLine()` 的输入永远是 `JSON.parse` 的普通对象/数组，冻结不会失败）；测试钉住的可达事实是：公开两参数验签产生的记录**不能**被 `consumeVerified()` 接受、`authenticateEventBridgeLine()` 的凭据记录整棵 `event` 树冻结且写尝试被拒、投影等于认证内容、`receipt: false` 不冻结也无凭据、`planLogPrune()` 带与不带 `onVerified` 的计划逐字节相同且解析/验签次数相同。
+
 ## 7. 收益边界与剩余风险
 
 - 收益是 **CPU**：每丢弃一条记录省一次 `JSON.parse` + 一次 HMAC-SHA256（约 1/3 的回收 CPU）。读字节数、`fs` 调用次数、四处 keyed 摘要（`prior`/`tail`/ambiguous 前缀/`digestApplied`）与磁盘写入次数完全不变，所以上限不会超过「一次整段验签」；实测 20,000 档约省 26%–34%，随前缀规模线性增长。
 - 20,000 档 `retain=5000` 的收益最小（−21.9% / −26.2%），因为保留尾部更大、固定成本占比更高。
 - 未被本轮覆盖：本轮没有测 `reclaim` 之外的验签路径（冷启动吸收、replay 认证）的耗时变化——改动只让它们少一次可选的哈希表写入，但**没有**实测；也没有测真实宿主上的端到端维护延迟。
-- `consumeVerified()` 的可信度依赖「记录只能由 `verifyEventBridgeEnvelope()` 铸出」这一模块私有 `WeakMap` 事实。它是进程内结构约束，不是跨进程/跨信任边界的密码学证明：同进程内已能调用该函数的代码本来就能验签，因此没有放宽任何权限。
+- `consumeVerified()` 的可信度依赖「记录只能由内部入口 `authenticateEventBridgeLine()` 在它自己解析的那一行上铸出」这一模块私有 `WeakMap` 事实。它是进程内结构约束，不是跨进程/跨信任边界的密码学证明：同进程内已能调用该函数的代码本来就能验签（铸凭据仍然要求完整验签通过），因此没有放宽任何权限。新增的入口是 `lib/orchestrator.js` 的具名导出，只被 `planLogPrune()` 使用，评论与本文都把它当作内部接口；它不构成免验签入口。
 - `prefixEvidenceFrom()` 仍是 O(前缀条数) 的内存投影（每实验一份状态），与改前相同；本轮没有降低它的内存上界，只去掉了一次重复解析与验签。
 - 中止边界：`planLogPrune()` 可能先在 `onVerified` 里喂了若干行、随后因为保留尾部超限（`E_DOMAIN_EVENT_LOG_RETAIN_UNBOUNDED`）抛错。此时调用方的索引被部分填充但没有写入任何持久副作用（sidecar 在计划成立之后才写），与改前「先抛错、证据根本没算」的可观察结果一致。
 
