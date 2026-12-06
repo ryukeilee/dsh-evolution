@@ -137,6 +137,43 @@ function assertPinnedVersions({ host, bundle }) {
 }
 
 /**
+ * Write one output channel without ever following the final path component.
+ *
+ * The parent directory was already resolved and checked, but the file itself may
+ * be a link that would redirect the write. `O_NOFOLLOW` makes the kernel refuse
+ * that case instead of resolving it, so no check-then-open window exists. The
+ * descriptor is then required to be a regular file before anything is truncated
+ * or written, and `O_NONBLOCK` keeps an unusual final component from blocking the
+ * open. `O_NONBLOCK` has no effect on regular files, so normal truncate-and-write
+ * behaviour is unchanged.
+ */
+function writeOutput(file, text, label) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  let descriptor;
+  try {
+    descriptor = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT
+      | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o644);
+  } catch (error) {
+    // Report the channel and the reason class only: a resolved target may live
+    // outside the tree this run was told to stay in.
+    if (error.code === 'ELOOP') throw new Error(`${label}: refusing to write through a symlink (final-component-symlink)`);
+    if (error.code === 'EISDIR' || error.code === 'ENXIO') throw new Error(`${label}: refusing to write to something that is not a regular file (not-a-regular-file)`);
+    throw new Error(`${label}: cannot open the output file (${error.code ?? 'unknown'})`);
+  }
+  try {
+    if (!fs.fstatSync(descriptor).isFile()) {
+      throw new Error(`${label}: refusing to write to something that is not a regular file (not-a-regular-file)`);
+    }
+    fs.ftruncateSync(descriptor, 0);
+    const buffer = Buffer.from(text, 'utf8');
+    let written = 0;
+    while (written < buffer.length) written += fs.writeSync(descriptor, buffer, written, buffer.length - written);
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
+/**
  * Compare one recorded digest against the bytes on disk. Read-only by design: a
  * drifted sample is reported, never rewritten.
  */
@@ -224,6 +261,43 @@ function selfCheck() {
       () => assertOutputOutside(fs.realpathSync(path.join(formal, 'storages')), fs.realpathSync(formal), '--out'), /inside the formal/);
     ok('outputs: a path outside the formal home is accepted',
       () => assertOutputOutside(fs.realpathSync(outside), fs.realpathSync(formal), '--out'));
+
+    // Output-channel writes: the two positive cases a run depends on, then the
+    // refusal paths. Synthetic files inside this throwaway directory only.
+    ok('outputs: a new file is created and reads back identically', () => {
+      const target = path.join(root, 'written', 'new.jsonl');
+      writeOutput(target, 'first line\nsecond line\n', '--jsonl');
+      if (fs.readFileSync(target, 'utf8') !== 'first line\nsecond line\n') throw new Error('the bytes did not round-trip');
+    });
+    ok('outputs: an existing regular file is truncated and rewritten', () => {
+      const target = path.join(root, 'written', 'reused.json');
+      writeOutput(target, 'a much longer previous body\n'.repeat(20), '--out');
+      writeOutput(target, 'short\n', '--out');
+      if (fs.readFileSync(target, 'utf8') !== 'short\n') throw new Error('the previous bytes were not truncated');
+    });
+    rejects('outputs: a symlinked final component is rejected', () => {
+      const target = path.join(root, 'written', 'linked.json');
+      fs.symlinkSync(path.join(outside, 'payload.txt'), target);
+      writeOutput(target, 'x\n', '--out');
+    }, /final-component-symlink/);
+    ok('outputs: the refused write leaves the link target untouched and unnamed', () => {
+      const target = path.join(root, 'written', 'linked-again.json');
+      const victim = path.join(outside, 'payload.txt');
+      const before = fs.readFileSync(victim, 'utf8');
+      fs.symlinkSync(victim, target);
+      try { writeOutput(target, 'x\n', '--out'); } catch (error) {
+        const message = String(error.message);
+        if (message.includes(fs.realpathSync(outside))) throw new Error('the message leaked the link target');
+        if (fs.readFileSync(victim, 'utf8') !== before) throw new Error('the refused write reached the link target');
+        return;
+      }
+      throw new Error('the writer accepted a symlinked final component');
+    });
+    rejects('outputs: a directory as the final component is rejected', () => {
+      const target = path.join(root, 'written', 'adirectory');
+      fs.mkdirSync(target, { recursive: true });
+      writeOutput(target, 'x\n', '--out');
+    }, /not-a-regular-file/);
 
     ok('pins: the pinned host and bundle are accepted',
       () => assertPinnedVersions({ host: PINNED_HOST, bundle: PINNED_BUNDLE }));
@@ -922,18 +996,16 @@ const shortfall = variants
 
 const payload = { ...summary, boots: boots.map(({ stderr, ...rest }) => rest) };
 if (options.jsonl) {
-  fs.mkdirSync(path.dirname(options.jsonl), { recursive: true });
-  fs.writeFileSync(options.jsonl, `${records.map((row) => JSON.stringify(row)).join('\n')}\n`);
+  writeOutput(options.jsonl, `${records.map((row) => JSON.stringify(row)).join('\n')}\n`, '--jsonl');
   payload.provenance.artifacts.jsonl.sha256 = sha256File(options.jsonl);
 }
 if (options.out) {
-  fs.mkdirSync(path.dirname(options.out), { recursive: true });
   // Hash the summary exactly as it will be written, with this one field left
   // null, then publish the digest. A checker reproduces the same bytes by
   // clearing the field again.
   const digest = sha256Text(`${JSON.stringify(payload, null, 2)}\n`);
   payload.provenance.artifacts.summary.sha256 = digest;
-  fs.writeFileSync(options.out, `${JSON.stringify(payload, null, 2)}\n`);
+  writeOutput(options.out, `${JSON.stringify(payload, null, 2)}\n`, '--out');
 }
 process.stdout.write(`${JSON.stringify({ summary, provenance: payload.provenance }, null, 2)}\n`);
 if (!options.keep) fs.rmSync(work, { recursive: true, force: true });

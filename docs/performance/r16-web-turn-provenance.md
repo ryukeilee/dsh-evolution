@@ -49,7 +49,7 @@
 
 **不可混算**：任何在 `26.14.0_2` 环境里新做的检查或冒烟都与上表的历史计时数据不是同一环境，不得合并进同一组中位数或差值的计算，也不得据此重算历史结论。
 
-**回合内请求数也不同**：上表样本是每回合 3 次模型请求；今天同一命令复现会观测到每回合 **4 次**（基础 bundle 的 `session-title-first-prompt-llm` 为第一个 prompt 发的标题请求落在回合窗口内）。因此今天这份冒烟的请求数不构成对历史样本的证据，也只是功能检查，不进入任何中位数。
+**回合内请求数也不同**：上表样本是每回合 3 次模型请求；而今天的那次短功能冒烟**只观测到新会话首回合**，它是 **4 次**（基础 bundle 的 `session-title-first-prompt-llm` 为第一个 prompt 发的标题请求落在回合窗口内）。新环境的**后续 warm 回合未测量**，因此不对 warm 作任何推断。这份冒烟**不属于历史样本**，不进入任何中位数或差值计算，也不构成对历史证据的支持。
 
 ## 新运行的自证字段
 
@@ -93,7 +93,7 @@ node --max-old-space-size=4096 scripts/benchmarks/r16-web-turn.mjs --verify-samp
     "measurementRunner": "scripts/benchmarks/r16-web-turn.mjs"
   },
   "currentEnvironment": {
-    "note": "Recorded after the Homebrew maintenance. It describes the machine NOW and is not evidence about the historical samples above. Reproducing the benchmark now also yields 4 model requests per turn instead of the historical 3, because the base-bundle session-title-first-prompt-llm title request lands inside the turn window.",
+    "note": "Recorded after the Homebrew maintenance. It describes the machine NOW and is not evidence about the historical samples above. A short functional smoke on this keg observed 4 model requests for the new-session first turn only (the base-bundle session-title-first-prompt-llm title request lands inside the turn window), against the historical 3; later warm turns were not measured on this keg, so nothing is inferred for them.",
     "node": {
       "version": "v26.14.0",
       "kegRevision": "26.14.0_2",

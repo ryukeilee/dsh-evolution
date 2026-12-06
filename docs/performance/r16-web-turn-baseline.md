@@ -1,6 +1,6 @@
 # 完整 Web 回合基准（Evolution 开 / 关）
 
-本基准测量 0.2.2-rc.5 宿主 Web profile 中一个**完整回合**的成本：用户 prompt 进入宿主 → 三轮模型往返（**已提交样本**；新环境的复现观测到每回合 4 次请求，见下文夹具说明）→ 一次成功的真实 `read` → 一次失败的真实 `read`（错误路径）→ 最终 assistant 文本 → agent 回到 `idle`。模型由确定性 loopback SSE stub 提供，宿主真正执行工具，插件版本为 `0.2.25`（发布产物 `release/dsh-evolution-0.2.25.tgz`）。
+本基准测量 0.2.2-rc.5 宿主 Web profile 中一个**完整回合**的成本：用户 prompt 进入宿主 → 三轮模型往返（**已提交样本**；新环境已观测到的**新会话首回合**为 4 次请求，见下文夹具说明）→ 一次成功的真实 `read` → 一次失败的真实 `read`（错误路径）→ 最终 assistant 文本 → agent 回到 `idle`。模型由确定性 loopback SSE stub 提供，宿主真正执行工具，插件版本为 `0.2.25`（发布产物 `release/dsh-evolution-0.2.25.tgz`）。
 
 只测 Web profile。该 profile 的 `cordis.patch.yml` 启用 `evolution-experience`、`evolution-experience-history`、`evolution-promoted-consumer` 与 `evolution-trust-root-guard`，**禁用 kernel**（`evolution-orchestrator`），因此下面的数字描述的是「轻量经验入口 + 消费者 + guard 已加载」的 Web 组合，不是 Desktop/A promoter 循环。
 
@@ -61,7 +61,7 @@
 
 轮次身份由宿主已经发来的内容推导（最后一条消息是新 user 回合 → 第 1 轮；否则由被回答的 `tool_use` id 后缀决定），stub 侧不保存跨请求状态，因此跨回合、跨重启都可复现。
 
-上面这三轮描述的是**已提交的历史样本**，不是今天的默认观测。在新环境（Node keg `26.14.0_2`）按本文件的命令复现时，会观测到每回合 **4 次**模型请求：基础 bundle 的 `session-title-first-prompt-llm` 会为第一个 prompt 发一次标题请求，而它落在回合窗口内。那是标题请求，不是夹具多加的一轮工具往返（`toolCalls` 仍为 2、`toolErrors` 仍为 1）。
+上面这三轮描述的是**已提交的历史样本**，不是今天的默认观测。在新环境（Node keg `26.14.0_2`）按本文件的命令复现时，**已观测到的新会话首回合**为 **4 次**模型请求：基础 bundle 的 `session-title-first-prompt-llm` 会为第一个 prompt 发一次标题请求，而它落在回合窗口内。那是标题请求，不是夹具多加的一轮工具往返（`toolCalls` 仍为 2、`toolErrors` 仍为 1）。新环境的**后续 warm 回合从未测量**，因此本文不对新环境的 warm 请求数作任何推断。
 
 ### 三个变体
 
@@ -271,7 +271,7 @@ A/B ≈ **+42.6 ms**（约 1.05×），A/A ≈ +2.7 ms。
 - 单个宿主版本 `0.2.2-rc.5`、单个插件版本 `0.2.25`、单台机器（`darwin-arm64`，Node `v26.14.0`）。不与其他宿主或 Node 版本的样本混算；换宿主需要独立基线。
 - 只测了 warm 主场（`evolution` kernel 未启用的 Web 组合）。Desktop 的 kernel 循环、Trial、canary、晋升路径完全不在范围内。
 - 回合形状是合成的（已提交样本固定三轮、固定两个 `read`）。真实对话的轮次分布、工具种类与载荷大小会改变占比，本文的百分比只对这个形状成立。
-- **新环境复现的回合内请求数与历史样本不可直接比较**：在 Node keg `26.14.0_2` 下复现时，每个回合观测到 **4 次**模型请求，原因是基础 bundle 的 `session-title-first-prompt-llm` 标题请求落在回合窗口内（已提交的历史样本是 3 次）。该次冒烟里 `toolCalls`（2）、`toolErrors`（1）与 `toolSchemaBytes`（`evolution` 31118 / `host-only` 30718）与历史一致，且两个变体表现相同，因此 A/B 的公平性不受影响。夹具**故意未改**，以保持与已提交基线的可比性；这条冒烟是功能检查，不是计时数据，也不进入任何中位数。
+- **新环境只观测到新会话首回合，其请求数与历史样本不可直接比较**：在 Node keg `26.14.0_2` 下的一次短功能冒烟里，**已观测到的新会话首回合**为 **4 次**模型请求（基础 bundle 的 `session-title-first-prompt-llm` 标题请求落在回合窗口内），而历史样本是 3 次。新环境的**后续 warm 回合未测量**，因此不对新环境 warm 的请求数或耗时作任何推断。该次冒烟里 `toolCalls`（2）、`toolErrors`（1）与 `toolSchemaBytes`（`evolution` 31118 / `host-only` 30718）与历史一致，且两个变体表现相同，因此 A/B 的公平性不受影响。夹具**故意未改**，以保持与已提交基线的可比性。这份冒烟**不属于历史样本**，不进入任何中位数或差值计算，也不构成对历史证据的支持。
 
 ## 原始数据
 
