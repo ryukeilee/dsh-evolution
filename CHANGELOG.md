@@ -18,6 +18,15 @@ words `install` / `publish` (for example test file names) are allowed again,
 while real writes and irreversible operations stay denied. No host, persistence
 format, tool-surface shape or authorization source changes.
 
+## 0.2.26 — 稳定版
+
+`0.2.25` 的稳定后继：收口 R17 长期运行与规模增长研究中的回收路径优化（受理标识 `DSH-EVOLUTION-PERF-R17-01`）。相对 `0.2.25` 固定产物，分发内容只改 `lib/domain-storage.js`、`lib/event-log-checkpoint.js`、`lib/orchestrator.js`，加上版本号与随包文档（`CHANGELOG.md`、`README.md`、`RELEASE.md`、`COMPATIBILITY.md`）。持久化 schema 与 schema 版本、协议、工具名与参数结构（仍为 12 个工具）、授权来源、八项无条件晋升门禁的数量与标识、Host-only 晋升、Cordis 信任根、`engines`、`peerDependencies`（八个精确宿主）与 `package.json#files` 白名单条目数均未改变。
+
+- **回收路径上的单次认证。** 一次 `reclaim()` 原本对同一段将被丢弃的前缀做两遍认证：`planLogPrune()` 的认证循环逐行 `JSON.parse` + HMAC 验签，随后 `prefixEvidence()` 又把同一段字节解码、逐行解析并再次验签。现在认证循环把已通过全部校验且落在 floor 边界内的行交给调用方（`onVerified`），回收侧用同一批已认证行填充证据索引（`consumeVerified`），同一字节只认证一次。**每行仍然恰好验签一次**：验签算法、floor 提交、ledger 剪裁、证据 sidecar 字节与截断顺序均未改动，`planLogPrune()` 的计划产出与拒绝顺序逐字节不变（详见 `docs/performance/r17-reclaim-single-pass.md`）。
+- **凭据边界。** 公开的 `verifyEventBridgeEnvelope(envelope, key)` 保持两参数语义：只验签，不冻结、不产生可信凭据。凭据只由内部入口 `authenticateEventBridgeLine()` 在它自己解析的日志文本上、于完整验签之后铸出并冻结；`consumeVerified()` 仍要求对象身份 + key 绑定且整棵 `event` 子树不可写。这不是免验签入口，也没有放宽任何权限。
+- **收益边界。** 收益是 CPU：每丢弃一条记录省一次 `JSON.parse` 与一次 HMAC-SHA256（约三分之一回收 CPU）。读字节数、`fs` 调用次数、四处 keyed 摘要与磁盘写入次数完全不变，因此**只作用于显式 `reclaim()` 的日志分支，不宣称全链路加速**。最终树在 20,000 条历史 / `retainRecords: 2000` 主档实测 wall p50 **−23.13%**、CPU p50 **−26.59%**；历史候选在四档保留量的端到端交替 A/B 为 CPU −26.2% 至 −34.4%、wall −21.9% 至 −30.7%，随前缀规模线性增长，`retain=5000` 档收益最小。回收之后的稳态 flush 与各历史档的稳态 flush 均在噪声内（−1.0% 至 +0.2%），函数级 A/B 也确认 `planLogPrune()` 本身没有变贵。
+- **验证。** 全量测试 2,709 项 / 2,707 通过 / 0 失败 / 2 跳过（`NODE_OPTIONS=--max-old-space-size=4096 npm test`）。`test/domain-storage/`（含日志裁剪差分与容量回收）、`test/retention-log-floor.test.mjs` 与 `test/retention-process-boundaries.test.mjs`（含 SIGKILL 与跨进程锁）全绿，`node --max-old-space-size=4096 scripts/benchmarks/capacity-reclaim.mjs --all --json` 退出码 0。八个官方宿主的验收矩阵结构不变（`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2` 各 21 步；`0.2.2-rc.1` 至 `0.2.2-rc.5` 以 `--no-hmr --experience-evolution` 各 25 步）；本阶段未执行宿主验收，`0.2.26` 固定产物的逐宿主通过数与 `doctor-final` 状态以第二阶段重跑后写入 `docs/evidence/dsh-*.json` 的记录为准。
+
 ## 0.2.25 — 稳定版
 
 0.2.24 的稳定后继。相对 0.2.24 固定产物，分发内容只改 `lib/orchestrator.js`、`lib/desktop-task-host.js`、`lib/desktop-task-protocol.js`，加上版本号与随包文档（`CHANGELOG.md`、`README.md`、`RELEASE.md`、`COMPATIBILITY.md`）；`package.json#files` 白名单条目数仍为 74。持久化 schema 与 schema 版本、工具名与参数结构（仍为 12 个工具）、授权来源、八项无条件晋升门禁的数量与标识、Host-only 晋升、Cordis 信任根、`engines`、`peerDependencies`（八个精确宿主）均未改变。

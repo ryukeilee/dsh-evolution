@@ -2,7 +2,7 @@
 
 本文件记录 `dsh-evolution` 当前稳定版的产物、验证入口、已执行验收的证据，以及**尚未消除**的发布风险。本仓库公开分发 GitHub Release 资产，不发布 npm 包。
 
-当前版本：`0.2.25`——0.2.24 的稳定后继。相对 `0.2.24` 固定产物，分发内容只改 `lib/orchestrator.js`、`lib/desktop-task-host.js`、`lib/desktop-task-protocol.js`，加上版本号与随包文档（`README.md`、`COMPATIBILITY.md`、`CHANGELOG.md`、`RELEASE.md`）；schema 与 schema 版本、协议、工具面、授权来源、宿主集合与 `peerDependencies`（八个精确宿主）不变，八项无条件晋升门禁的数量与标识不变。新增可选的 `verification.task.mode: "repair"` 维度声明；`qualityBenefit === true` 时追加条件门禁 `qualityControl`，未声明时既有行为保持不变。
+当前版本：`0.2.26`——0.2.25 的稳定后继。相对 `0.2.25` 固定产物，分发内容只改 `lib/domain-storage.js`、`lib/event-log-checkpoint.js`、`lib/orchestrator.js`，加上版本号与随包文档（`README.md`、`COMPATIBILITY.md`、`CHANGELOG.md`、`RELEASE.md`）；schema 与 schema 版本、协议、工具面、授权来源、宿主集合与 `peerDependencies`（八个精确宿主）不变，八项无条件晋升门禁的数量与标识不变。回收路径对将被丢弃的前缀只认证一次，每行仍恰好验签一次；收益只在显式 `reclaim()` 的日志分支（主档 wall p50 −23.13% / CPU p50 −26.59%），不是全链路加速，详见 `docs/performance/r17-reclaim-single-pass.md`。
 
 `0.2.23` 是 `0.2.22` 的稳定后继：收口第十四轮进化闭环耗时研究（PR #101）与跨入口替换、consumer 会话回收、doctor 宿主解析和验收抖动修复（PR #109–#112）。相对 `0.2.22` 固定产物，分发内容改 `lib/diagnostics.js`、`lib/promoted-consumer.js`、`lib/promoted-sharing.js`、`lib/promotion-include.js`、`lib/self-evolution-review.js`、`scripts/shared-plugins.mjs`，新增 `lib/promoted-consumer-gc.js`，并更新版本号与随包文档；schema、协议、宿主集合与八项门禁不变，详见 `docs/shared-plugins.md` 与 `docs/performance/consumer-session-gc.md`。
 
@@ -62,7 +62,7 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `release/dsh-evolution-0.2.25.tgz` | **发布产物本体**：随仓库固定的那一次构建的字节 |
+| `release/dsh-evolution-0.2.26.tgz` | **发布产物本体**：随仓库固定的那一次构建的字节 |
 | `release/manifest.json` | 发布固定点：`sha256`（发布字节）、`contentSha256`（跨环境内容摘要）、`sourceCommit`（产物来自哪个 commit）、条目数、权限、构建工具链、验收宿主与证据路径 |
 | `release/SHA256SUMS` | 随 Release 附件一起提供的校验文件 |
 | `dist/`（不入库） | 本机重新构建的产物与 `manifest.json`，仅用于验证与对比 |
@@ -127,17 +127,17 @@ rc.18 发布之前，最后公开的是 `v0.2.0-rc.17`（tag 指向 `2d44efc`，
 ## 2. 校验命令
 
 ```sh
-# 当前本地候选（0.2.25，仓库内容）
+# 当前本地候选（0.2.26，仓库内容）
 npm run pack:check                              # 开发阶段：打包稳定性、白名单、权限、锁文件、文档一致性 + 工作树/固定点关系
 npm run pack:check -- --release                 # 发布阶段：另外要求工作树就是固定内容（release.yml 用这一条）
 npm run release:verify                          # 固定产物：字节 sha256 + 内容摘要 + 条目 + 权限
 npm run release:verify -- dist/<构建>.tgz --content-only   # 本机重建：只比内容（字节可不同）
 # 发布后：验证 tag -> commit -> 固定点 -> 工作树（发布前在同一 commit 上也能跑）
-# 在 v0.2.25 tag 对应的 checkout 上执行
-node scripts/release/verify-provenance.mjs --tag v0.2.25 --require-source-commit
+# 在 v0.2.26 tag 对应的 checkout 上执行
+node scripts/release/verify-provenance.mjs --tag v0.2.26 --require-source-commit
 
 # 已公开的 v0.2.0-rc.1（用该 Release 自带的 SHA256SUMS 校验；
-# 本仓库的 release/ 已改为固定 0.2.25，不再覆盖旧版本）
+# 本仓库的 release/ 已改为固定 0.2.26，不再覆盖旧版本）
 BASE=https://github.com/ryukeilee/dsh-evolution/releases/download/v0.2.0-rc.1
 curl -fL "$BASE/SHA256SUMS" -o SHA256SUMS
 curl -fL "$BASE/dsh-evolution-0.2.0-rc.1.tgz" -o dsh-evolution-0.2.0-rc.1.tgz
@@ -216,9 +216,9 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.2.2-rc.5 --no-hmr --exp
 
 ### 4.1 已执行的验收记录
 
-八个官方宿主针对 `0.2.25` 固定产物完成验收（`0.2.2-rc.1` 至 `0.2.2-rc.5` 为 `--no-hmr --experience-evolution`，各 25/25；其余三个各 21/21），最终 doctor-final 均为 `healthy`、退出码为 0。固定点的宿主验收记录保存在上列八个 `docs/evidence/dsh-<host>.json` 文件中（`0.2.2-rc.1` 至 `0.2.2-rc.5` 为 `--no-hmr`）。每份记录的内容摘要和 tarball 字节摘要都必须与 `release/manifest.json` 一致；实际结果以这些证据文件为准。历史轮次证据保留在 `docs/evidence/`，不能代替当前固定点验收。
+`0.2.26` 的八宿主验收矩阵结构确定：三个旧宿主各 21 步，`0.2.2-rc.1` 至 `0.2.2-rc.5` 以 `--no-hmr --experience-evolution` 各 25 步。固定点的宿主验收记录保存在上列八个 `docs/evidence/dsh-<host>.json` 文件中（`0.2.2-rc.1` 至 `0.2.2-rc.5` 为 `--no-hmr`）；逐宿主通过数与最终 doctor-final 状态由第二阶段针对 `0.2.26` 固定产物重跑后写入这些文件，本阶段未执行宿主验收，不预先宣称结果。每份记录的内容摘要和 tarball 字节摘要都必须与 `release/manifest.json` 一致；实际结果以这些证据文件为准。历史轮次证据（含 `0.2.25`）保留在 `docs/evidence/`，不能代替当前固定点验收。
 
-`0.2.25` 的运行时代码只改 `lib/orchestrator.js`、`lib/desktop-task-host.js`、`lib/desktop-task-protocol.js`，八宿主安装验收按新固定产物重跑；改动与边界见 `CHANGELOG.md` 的 `0.2.25` 一节。
+`0.2.26` 的运行时代码只改 `lib/domain-storage.js`、`lib/event-log-checkpoint.js`、`lib/orchestrator.js`，八宿主安装验收按新固定产物重跑；改动与边界见 `CHANGELOG.md` 的 `0.2.26` 一节与 `docs/performance/r17-reclaim-single-pass.md`。
 
 `0.2.20` 的运行时代码改 `lib/capability-usage.js`、`lib/desktop-task-client.js`、`lib/desktop-task-host.js`、`lib/desktop-task-protocol.js`、`lib/diagnostics.js`、`lib/domain-storage.js`、`lib/event-log-checkpoint.js`、`lib/experience-recall.js`、`lib/guard.js`、`lib/orchestrator.js`、`lib/self-evolution-review.js` 与 `lib/shared-experience.js`；八宿主安装验收按新固定产物重跑。第八、九轮研究的原始记录见 `docs/audit/2026-11-24-round8-open-chain-research.md` 与 `docs/audit/2026-11-24-round9-generation-and-diagnostics.md`；ambiguous floor 的 commit→truncate 窗口 SIGKILL 恢复验证见 `test/retention-process-boundaries.test.mjs`。canary 回归结论不再附带 probe 正向 delta；回收 floor 以 dev/ino 识别文件代际，关闭永不截断与二次截断丢数据两条路径。
 
@@ -255,13 +255,13 @@ rc.18 没有改变 CI job 集、宿主矩阵或 publish 顺序。随候选新增
 
 `0.2.20` 同样没有改变 CI job 集、宿主矩阵、release workflow 的固定点 / provenance 校验或 publish 顺序；ambiguous floor 的 dev/ino 代际识别、canary 回归结论的 probe delta 剔除、doctor sharing 与统一审查口径一致化与 probe 证据快照无损化均在既有机制与报告面内修正，既有调用形状保持不变。
 
-`0.2.24` 同样没有改变 CI job 集、宿主矩阵、release workflow 的固定点 / provenance 校验或 publish 顺序，也没有改变 doctor 的 repair / degradedCapability 项数（仍为 6 / 5）；doctor 的 check 项数由 29 增至 31（新增 `host.profile-version-consistency` 与 `promotion.usage`）。晋升 journal 的 rollback intent / terminal receipt、doctor 的宿主归因与跨 profile 版本落差检查、usage 投影覆盖率判定、Desktop 任务通道的取消收敛与归档锁 / 日志 floor 的边界收口都在既有机制与报告面内修正；唯一需要调用方补充输入的契约是 `noOrphans` 现在要求显式声明 `orphanResources`（省略字段即未证明；`["none"]` 与 `[]` 仍算干净，`null` 会被 measure 入口归一成 `[]`），八项门禁的数量与标识不变；另有守卫（`lib/guard.js`）的 fail-closed 扩面：新增识别换行 / CR 分隔符、`>|`、`tar -C` / `unzip -d` 目标、`sed -i` 编辑操作数、`find -exec` 内层命令、多种内联代码与包装命令前缀，因此此前能执行的一部分 shell 写入现在会被拒绝。新增的 `scripts/release/verify-syntax.mjs` 只加入 `package` job 的发布门禁，不属于分发内容。`0.2.25` 未改变 CI job 集、宿主矩阵、release workflow 的固定点 / provenance 校验与 publish 顺序，也未改变 doctor 的项数（check 31 / repair 6 / degradedCapability 5）；新增的 `qualityControl` 只在任务耦合证据声明 `qualityBenefit === true` 时才加入，八项无条件证据不变。
+`0.2.24` 同样没有改变 CI job 集、宿主矩阵、release workflow 的固定点 / provenance 校验或 publish 顺序，也没有改变 doctor 的 repair / degradedCapability 项数（仍为 6 / 5）；doctor 的 check 项数由 29 增至 31（新增 `host.profile-version-consistency` 与 `promotion.usage`）。晋升 journal 的 rollback intent / terminal receipt、doctor 的宿主归因与跨 profile 版本落差检查、usage 投影覆盖率判定、Desktop 任务通道的取消收敛与归档锁 / 日志 floor 的边界收口都在既有机制与报告面内修正；唯一需要调用方补充输入的契约是 `noOrphans` 现在要求显式声明 `orphanResources`（省略字段即未证明；`["none"]` 与 `[]` 仍算干净，`null` 会被 measure 入口归一成 `[]`），八项门禁的数量与标识不变；另有守卫（`lib/guard.js`）的 fail-closed 扩面：新增识别换行 / CR 分隔符、`>|`、`tar -C` / `unzip -d` 目标、`sed -i` 编辑操作数、`find -exec` 内层命令、多种内联代码与包装命令前缀，因此此前能执行的一部分 shell 写入现在会被拒绝。新增的 `scripts/release/verify-syntax.mjs` 只加入 `package` job 的发布门禁，不属于分发内容。`0.2.25` 未改变 CI job 集、宿主矩阵、release workflow 的固定点 / provenance 校验与 publish 顺序，也未改变 doctor 的项数（check 31 / repair 6 / degradedCapability 5）；新增的 `qualityControl` 只在任务耦合证据声明 `qualityBenefit === true` 时才加入，八项无条件证据不变。`0.2.26` 同样没有改变 CI job 集、宿主矩阵、release workflow 的固定点 / provenance 校验或 publish 顺序，也没有改变 doctor 的项数（check 31 / repair 6 / degradedCapability 5）；R17 只在显式 `reclaim()` 的日志分支去掉一次重复认证，验签算法、floor / ledger / sidecar 与截断顺序不变。
 
 ## 6. 发布状态与剩余风险
 
 仓库已设为 public，`v0.2.0-rc.1` 的 tarball、`SHA256SUMS` 与 `manifest.json` 可由无仓库权限的用户直接下载。此前“私有仓库导致 Release 资产无法匿名下载”的限制已解除。
 
-以下条目是仍未消除的边界与风险（第 1–14、16–55 条）；第 15 条已关闭，保留在原编号位置只为让旧说明不再误导。第 30–31 条记录 rc.17 的边界；第 25 条按 rc.18 的尾记录协议更新，仍描述事件桥的残余边界；第 32–37 条记录 rc.18 新增或明确的限制；第 38–42 条记录 rc.20 新增或改写的边界；第 43–50 条记录 `0.2.2` 新增或改写的边界；第 51–54 条记录 `0.2.12` 新增或明确的边界；`0.2.0` 没有新增边界条目，只是把 rc.20 之后的修复固定为正式版；`0.2.1` 同样没有新增风险条目，把 `0.2.2-rc.1` 适配、自主观察者修复与 canonical knowledge 热窗口上限固定为四个宿主的稳定版；`0.2.3` 同样没有新增风险条目，只在第 3 条补充了写动词边界的现状（`0.2.4` 不新增风险条目，边界记录在 `CHANGELOG.md` 的“可靠性收口”一节；`0.2.5` 不新增这类边界条目，schema 2 与一次性迁移的边界记录在 `README.md` 的「共享经验库 schema 2 与一次性迁移」与 `CHANGELOG.md` 的 `0.2.5` 一节；`0.2.9` 的 consumer 启动取消边界记录在 `docs/evidence/promoted-consumer-shutdown-state-20261113.md`；`0.2.10` 不新增风险条目，只把 rc.3 兼容声明固定下来；`0.2.11` 不新增风险条目，只把真实分母、失败归因、诚实收益来源与 Desktop 配对工作流证据固定下来，隔离配对实验只证明质量收益、不宣称生产收益；`0.2.13` 不新增风险条目，只把 `0.2.2-rc.4` / `rc.5` 的精确宿主声明与八宿主验收固定进发布产物；`0.2.14` 不新增风险条目，只把 PTC 官方 `run_code` 传输与真实 Desktop 闭环固定进发布产物；`0.2.15` 不新增风险条目，只把 probe 的 PTC workload 传输与真实 PTC/native workload 验收固定进发布产物；`0.2.16` 不新增风险条目，只把验证流量隔离与 PTC 恢复归因及其隔离对照验收固定进发布产物；`0.2.17` 不新增风险条目，把用量投影、候选形态与 capped read 的改动及其隔离/八宿主验收固定进发布产物；`0.2.18` 不新增编号风险条目，把跨阶段闭环可靠性与跨入口共享 / 消费的改动及其隔离/八宿主验收固定进发布产物，并把 PR #89 复审提到的宿主检测器字段混合（属于 review / doctor 既有共用实现，本轮未改）记录为后续风险；`0.2.19` 不新增实质性风险条目，五轮研究与最终收敛已确认的非阻塞项集中登记在第 55 条；`0.2.20` 不新增编号风险条目，第八、九轮剩余边界记录在对应报告 §5（round8 §5 与 round9 §5），其中 SIGKILL 用例已由 9cd0131 补齐/本版本固定；`0.2.24` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.2.24` 一节；`0.2.25` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.2.25` 一节）：
+以下条目是仍未消除的边界与风险（第 1–14、16–55 条）；第 15 条已关闭，保留在原编号位置只为让旧说明不再误导。第 30–31 条记录 rc.17 的边界；第 25 条按 rc.18 的尾记录协议更新，仍描述事件桥的残余边界；第 32–37 条记录 rc.18 新增或明确的限制；第 38–42 条记录 rc.20 新增或改写的边界；第 43–50 条记录 `0.2.2` 新增或改写的边界；第 51–54 条记录 `0.2.12` 新增或明确的边界；`0.2.0` 没有新增边界条目，只是把 rc.20 之后的修复固定为正式版；`0.2.1` 同样没有新增风险条目，把 `0.2.2-rc.1` 适配、自主观察者修复与 canonical knowledge 热窗口上限固定为四个宿主的稳定版；`0.2.3` 同样没有新增风险条目，只在第 3 条补充了写动词边界的现状（`0.2.4` 不新增风险条目，边界记录在 `CHANGELOG.md` 的“可靠性收口”一节；`0.2.5` 不新增这类边界条目，schema 2 与一次性迁移的边界记录在 `README.md` 的「共享经验库 schema 2 与一次性迁移」与 `CHANGELOG.md` 的 `0.2.5` 一节；`0.2.9` 的 consumer 启动取消边界记录在 `docs/evidence/promoted-consumer-shutdown-state-20261113.md`；`0.2.10` 不新增风险条目，只把 rc.3 兼容声明固定下来；`0.2.11` 不新增风险条目，只把真实分母、失败归因、诚实收益来源与 Desktop 配对工作流证据固定下来，隔离配对实验只证明质量收益、不宣称生产收益；`0.2.13` 不新增风险条目，只把 `0.2.2-rc.4` / `rc.5` 的精确宿主声明与八宿主验收固定进发布产物；`0.2.14` 不新增风险条目，只把 PTC 官方 `run_code` 传输与真实 Desktop 闭环固定进发布产物；`0.2.15` 不新增风险条目，只把 probe 的 PTC workload 传输与真实 PTC/native workload 验收固定进发布产物；`0.2.16` 不新增风险条目，只把验证流量隔离与 PTC 恢复归因及其隔离对照验收固定进发布产物；`0.2.17` 不新增风险条目，把用量投影、候选形态与 capped read 的改动及其隔离/八宿主验收固定进发布产物；`0.2.18` 不新增编号风险条目，把跨阶段闭环可靠性与跨入口共享 / 消费的改动及其隔离/八宿主验收固定进发布产物，并把 PR #89 复审提到的宿主检测器字段混合（属于 review / doctor 既有共用实现，本轮未改）记录为后续风险；`0.2.19` 不新增实质性风险条目，五轮研究与最终收敛已确认的非阻塞项集中登记在第 55 条；`0.2.20` 不新增编号风险条目，第八、九轮剩余边界记录在对应报告 §5（round8 §5 与 round9 §5），其中 SIGKILL 用例已由 9cd0131 补齐/本版本固定；`0.2.24` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.2.24` 一节；`0.2.25` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.2.25` 一节；`0.2.26` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.2.26` 一节与 `docs/performance/r17-reclaim-single-pass.md`）：
 
 1. **发布字节由人工固定的 `release/` 决定，而不是由 CI 重新构建。** 这是刻意的（见第 1 节），但它意味着：如果 `release/` 里的 tarball 被替换而 `release/manifest.json` 未同步，两者会不一致——`pack:check`、`release:verify` 和 `test/release-pin.test.mjs` 都会失败，因此只可能被“同时改对”而无法静默漂移。
 2. **`v0.2.0-rc.1` 的 tag 与同名 Release 的已发布字节不一致。** tag 指向 `98a6425`，该 commit 固定的产物是 `d24f5e52…`（内容 `5bf862ec…`）；而 Release 上实际可下载的是 `fc41f0e0…`（内容 `763707ab…`），来自后续的 `4c87c99`（`git show 4c87c99:release/manifest.json` 可复现该固定点）。加固后的 workflow 现在会在这种 tag/manifest/产物不一致时**明确失败**。要修复历史 Release 需要移动 tag 或覆盖附件，两者都被本次目标禁止，因此它作为已知风险记录在此，而不是被修复。这也是 `release/` 只固定当前版本、旧版本只能靠 tag/commit 历史或 Release 附件校验的原因。
