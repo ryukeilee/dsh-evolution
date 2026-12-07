@@ -619,7 +619,7 @@ node scripts/shared-plugins.mjs revalidate --home ~/.dsh --evidence <evidence-pa
 # runner 的 --apply 是既有一步路径（验证并立即采纳），不用于本流程采纳，见 docs/revalidation.md
 ```
 
-`scripts/acceptance/run-host-acceptance.mjs` 按实际记录路径生成 21 个步骤：每个宿主包含官方安装、CLI doctor、核心 Trial / revert、pluginManager 禁用 / 启用、卸载与重装、升级 / 回滚，以及真实 promotion、跨重启 canary 和最终 doctor。八个宿主的验收矩阵结构不变：三个旧宿主各 21 步，`0.2.2-rc.1` 至 `0.2.2-rc.5` 以 `--no-hmr --experience-evolution` 各 25 步；`0.2.26` 固定产物的逐宿主通过数与 `doctor-final` 状态由第二阶段验收后写入对应证据文件，本阶段未执行宿主验收、不预先宣称结果。全量测试在 R17 代码树上为 2,709 项 / 2,707 通过 / 0 失败 / 2 跳过（`NODE_OPTIONS=--max-old-space-size=4096 npm test`）；把版本号提升到 `0.2.26` 后、重新固定产物之前，13 项按当前版本名读取 `release/` 产物的发布 pin / 产物测试按预期失败，第二阶段固定产物后重跑。
+`scripts/acceptance/run-host-acceptance.mjs` 按实际记录路径生成 21 个步骤：每个宿主包含官方安装、CLI doctor、核心 Trial / revert、pluginManager 禁用 / 启用、卸载与重装、升级 / 回滚，以及真实 promotion、跨重启 canary 和最终 doctor。八个宿主的验收矩阵结构为：三个旧宿主各 21 步，`0.2.2-rc.1` 至 `0.2.2-rc.5` 以 `--no-hmr --experience-evolution` 各 25 步；逐宿主的通过数与最终 doctor 状态以 `docs/evidence/dsh-<host>.json` 的记录为准。全量测试 2,709 项 / 2,707 通过 / 0 失败 / 2 跳过（`NODE_OPTIONS=--max-old-space-size=4096 npm test`）。
 
 覆盖分为 9 组：官方 CLI 只读诊断；核心 `inspect → propose → trial → measure → revert`（要求 Runtime 恢复并注册 12 个工具）；pluginManager 禁用 / 启用并验证 memory 字节不变；卸载、无插件启动、重新安装；重装后核心流程和已有 memory 保留；升级与回滚并验证工具和 memory 哈希；真实晋升进入 canary 且监听器跨进程重启存活；startup 提交 stable 并验证指标回归只回滚新候选；再次重启验证候选状态并以最终 doctor 收尾。
 

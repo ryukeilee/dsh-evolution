@@ -216,7 +216,7 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.2.2-rc.5 --no-hmr --exp
 
 ### 4.1 已执行的验收记录
 
-`0.2.26` 的八宿主验收矩阵结构确定：三个旧宿主各 21 步，`0.2.2-rc.1` 至 `0.2.2-rc.5` 以 `--no-hmr --experience-evolution` 各 25 步。固定点的宿主验收记录保存在上列八个 `docs/evidence/dsh-<host>.json` 文件中（`0.2.2-rc.1` 至 `0.2.2-rc.5` 为 `--no-hmr`）；逐宿主通过数与最终 doctor-final 状态由第二阶段针对 `0.2.26` 固定产物重跑后写入这些文件，本阶段未执行宿主验收，不预先宣称结果。每份记录的内容摘要和 tarball 字节摘要都必须与 `release/manifest.json` 一致；实际结果以这些证据文件为准。历史轮次证据（含 `0.2.25`）保留在 `docs/evidence/`，不能代替当前固定点验收。
+`0.2.26` 的八宿主验收矩阵为：三个旧宿主各 21 步，`0.2.2-rc.1` 至 `0.2.2-rc.5` 以 `--no-hmr --experience-evolution` 各 25 步；逐宿主的通过数与最终 doctor 状态以 `docs/evidence/dsh-<host>.json` 的记录为准。每份记录的内容摘要和 tarball 字节摘要都必须与 `release/manifest.json` 一致；实际结果以这些证据文件为准。历史轮次证据（含 `0.2.25`）保留在 `docs/evidence/`，不能代替当前固定点验收。
 
 `0.2.26` 的运行时代码只改 `lib/domain-storage.js`、`lib/event-log-checkpoint.js`、`lib/orchestrator.js`，八宿主安装验收按新固定产物重跑；改动与边界见 `CHANGELOG.md` 的 `0.2.26` 一节与 `docs/performance/r17-reclaim-single-pass.md`。
 
