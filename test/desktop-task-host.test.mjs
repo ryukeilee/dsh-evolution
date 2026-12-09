@@ -1928,3 +1928,40 @@ test('E9: task evidence mode binding rejects repair/efficiency mismatches and ac
     () => assertTaskEvidenceModeBinding(repairDeclared, { task: { mode: 'repair' } }),
   );
 });
+
+test('an ineligible measurement names qualityControl, not runtimeRecovered, and never promotes', async (t) => {
+  const { home, plan, kernel, host } = harness(t);
+  const gates = {
+    realBenefit: true,
+    measuredEvidence: true,
+    repeatable: true,
+    regressionTest: true,
+    reversible: true,
+    cleanupEvidence: true,
+    noOrphans: true,
+    runtimeRecovered: false,
+    workflowBenefit: true,
+    taskBenefit: true,
+    qualityControl: false,
+    eligible: false,
+  };
+  kernel.tools.set('evolution_measure', {
+    execute: async (args) => {
+      kernel.calls.push({ name: 'evolution_measure', args });
+      return {
+        ok: true,
+        experimentId: 'exp-desktop-task-1',
+        phase: 'measured',
+        gates,
+        decision: { kind: 'insufficient-evidence', eligible: false, gates },
+      };
+    },
+  });
+  const taskId = await submit(home, plan);
+  await host.start();
+  const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(state.error.code, 'E_DESKTOP_BENEFIT_UNPROVEN');
+  assert.match(state.error.message, /qualityControl/);
+  assert.equal(state.error.message.includes('runtimeRecovered'), false);
+  assert.equal(kernel.calls.some((call) => call.name === 'evolution_promote'), false);
+});

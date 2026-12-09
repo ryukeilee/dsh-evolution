@@ -124,4 +124,78 @@ await test('gate: measuredEvidenceOf requires improving shared numeric metric', 
   assert(mod.measuredEvidenceOf(missing) === false, 'missing metrics fail');
 });
 
+await test('decision gates: legacy eight-gate projection keeps its byte shape (T1)', () => {
+  const experiment = {
+    latestObservation: { ...fullMeasurement },
+    runtimeRecovered: true,
+  };
+  const decision = mod.classifyExperimentDecision(experiment);
+  assert(
+    JSON.stringify(decision.gates) === '{"realBenefit":true,"measuredEvidence":true,"repeatable":true,"regressionTest":true,"reversible":true,"cleanupEvidence":true,"noOrphans":true,"runtimeRecovered":true}',
+    'legacy gates projection must keep key order and byte content: ' + JSON.stringify(decision.gates),
+  );
+});
+
+await test('decision gates: conditional qualityControl failure is projected and named (T2)', () => {
+  const experiment = {
+    runtimeRecovered: true,
+    proposal: { improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
+    latestObservation: {
+      solvesProblem: true,
+      beforeMetrics: { successRate: 0.5, errorCount: 1 },
+      afterMetrics: { successRate: 1, errorCount: 0 },
+      observationWindow: 'probe:scenario',
+      sampleCount: 2,
+      repeatable: true,
+      regressionPassed: true,
+      reversible: true,
+      cleanupEvidence: 'disposed',
+      orphanResources: [],
+      evidenceKind: 'task-coupled',
+      taskBenefit: { benefit: true, regression: false, qualityBenefit: true, mechanismRan: true },
+      probe: { comparison: { benefitKind: 'workflow', workload: { quality: false }, controlStable: true } },
+    },
+  };
+  const decision = mod.classifyExperimentDecision(experiment);
+  assert(decision.eligible === false, 'a failing conditional gate must keep the decision ineligible');
+  assert(decision.gates.qualityControl === false, 'decision.gates must carry the failing conditional gate');
+  assert(decision.gates.workflowBenefit === true, 'decision.gates must carry workflowBenefit');
+  assert(decision.gates.taskBenefit === true, 'decision.gates must carry taskBenefit');
+  const downgradeReason = decision.reasons.find((reason) => reason.startsWith('at least one promotion gate has no supporting evidence'));
+  assert(downgradeReason !== undefined, 'downgrade reason must keep the legacy prefix');
+  assert(downgradeReason.includes('qualityControl'), 'downgrade reason must name the failing gate: ' + downgradeReason);
+});
+
+await test('decision gates: unrecovered runtime is a fact, not a rejection reason (T3)', () => {
+  const experiment = {
+    runtimeRecovered: false,
+    proposal: { improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
+    latestObservation: {
+      solvesProblem: true,
+      beforeMetrics: { successRate: 0.5, errorCount: 1 },
+      afterMetrics: { successRate: 1, errorCount: 0 },
+      observationWindow: 'probe:scenario',
+      sampleCount: 2,
+      repeatable: true,
+      regressionPassed: true,
+      reversible: true,
+      cleanupEvidence: 'disposed',
+      orphanResources: [],
+      evidenceKind: 'task-coupled',
+      taskBenefit: { benefit: true, regression: false, qualityBenefit: true, mechanismRan: true },
+      probe: { comparison: { benefitKind: 'workflow', workload: { quality: false }, controlStable: true } },
+    },
+  };
+  const decision = mod.classifyExperimentDecision(experiment);
+  assert(decision.eligible === false, 'a failing conditional gate must keep the decision ineligible');
+  assert(decision.gates.qualityControl === false, 'decision.gates must carry the failing conditional gate');
+  assert(decision.gates.workflowBenefit === true, 'decision.gates must carry workflowBenefit');
+  assert(decision.gates.taskBenefit === true, 'decision.gates must carry taskBenefit');
+  assert(decision.gates.runtimeRecovered === false, 'decision.gates must keep recording runtimeRecovered as a fact');
+  const downgradeReason = decision.reasons.find((reason) => reason.startsWith('at least one promotion gate has no supporting evidence'));
+  assert(downgradeReason !== undefined, 'downgrade reason must keep the legacy prefix');
+  assert(downgradeReason.includes('qualityControl'), 'downgrade reason must name the failing gate: ' + downgradeReason);
+  assert(!downgradeReason.includes('runtimeRecovered'), 'downgrade reason must not name runtimeRecovered: ' + downgradeReason);
+});
+
 summary();
