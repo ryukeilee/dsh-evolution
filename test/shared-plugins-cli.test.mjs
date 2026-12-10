@@ -293,4 +293,33 @@ test('doctor rejects an unknown --profile as usage, but keeps the empty-profile 
   const known = runScript(DOCTOR, [...args, '--profile', 'acp']);
   assert.notEqual(known.status, 3, known.stderr);
   assert.equal(JSON.parse(known.stdout).detection.profile, 'acp');
+
+  // Mixed registration: only `desktop` lists dsh-evolution, but `acp` and `web`
+  // are still real profile directories the operator can select explicitly, so
+  // the usage error must not hide them.
+  const mixed = await fs.mkdtemp(path.join(os.tmpdir(), 'evo-doctor-profile-mixed-'));
+  t.after(() => fs.rm(mixed, { recursive: true, force: true }));
+  const mixedArgs = ['--json', '--home', mixed, '--no-composition'];
+  for (const [profile, bundles] of [['desktop', ['dsh-evolution']], ['acp', []], ['web', []]]) {
+    const directory = path.join(mixed, 'profiles', profile);
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(path.join(directory, 'package.json'), `${JSON.stringify({ dsh: { profile: { bundles } } })}\n`);
+  }
+
+  const typo = runScript(DOCTOR, [...mixedArgs, '--profile', 'webx']);
+  assert.equal(typo.status, 3, typo.stderr);
+  assert.equal(typo.stdout, '', 'no diagnostic report for a usage error');
+  assert.match(typo.stderr, /unknown --profile "webx"/);
+  assert.match(typo.stderr, /\bdesktop\b/, 'the profile that lists dsh-evolution is listed');
+  assert.match(typo.stderr, /\bweb\b/, 'selectable profiles without dsh-evolution are listed too');
+
+  const unregistered = runScript(DOCTOR, [...mixedArgs, '--profile', 'web']);
+  assert.notEqual(unregistered.status, 3, unregistered.stderr);
+  assert.equal(JSON.parse(unregistered.stdout).detection.profile, 'web');
+
+  const auto = runScript(DOCTOR, mixedArgs);
+  assert.notEqual(auto.status, 3, auto.stderr);
+  const autoDetection = JSON.parse(auto.stdout).detection;
+  assert.equal(autoDetection.profile, 'desktop');
+  assert.equal(autoDetection.source, 'detected');
 });

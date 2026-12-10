@@ -78,8 +78,7 @@ async function main() {
   const home = path.resolve(options.home || process.env.DSH_HOME || path.join(process.env.HOME || '.', '.dsh'));
   const detected = detectProfile({ dshHome: home, requested: options.profile });
   if (options.profile && detected.candidates.length > 0 && !detected.candidates.includes(options.profile)) {
-    const known = detected.withBundle?.length ? detected.withBundle : detected.candidates;
-    process.stderr.write(`unknown --profile "${options.profile}"; known profiles: ${known.join(', ')}\n`);
+    process.stderr.write(`unknown --profile "${options.profile}"; known profiles: ${detected.candidates.join(', ')}\n`);
     return 3;
   }
   const paths = resolveEvolutionPaths({ dshHome: home, dataRoot: options.dataRoot });
