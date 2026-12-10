@@ -240,6 +240,45 @@ function runScript(script, args) {
   return spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
 }
 
+test('doctor treats -h after a value option as a missing value', async (t) => {
+  for (const flag of ['-h', '--help']) {
+    const help = runScript(DOCTOR, [flag]);
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /dsh-evolution-doctor/);
+    assert.equal(help.stderr, '');
+  }
+
+  const homeWithProfiles = await fs.mkdtemp(path.join(os.tmpdir(), 'evo-doctor-short-help-profiles-'));
+  t.after(() => fs.rm(homeWithProfiles, { recursive: true, force: true }));
+  await fs.mkdir(path.join(homeWithProfiles, 'profiles', 'acp'), { recursive: true });
+  await fs.writeFile(path.join(homeWithProfiles, 'profiles', 'acp', 'package.json'), `${JSON.stringify({ dsh: { profile: { bundles: ['dsh-evolution'] } } })}\n`);
+  const missingHelpValue = runScript(DOCTOR, [
+    '--json', '--home', homeWithProfiles, '--no-composition', '--profile', '-h',
+  ]);
+  assert.equal(missingHelpValue.status, 3);
+  assert.match(missingHelpValue.stderr, /requires a value/);
+  assert.doesNotMatch(missingHelpValue.stderr, /unknown --profile/);
+  assert.equal(missingHelpValue.stdout, '');
+
+  const missingLongHelpValue = runScript(DOCTOR, [
+    '--json', '--home', homeWithProfiles, '--no-composition', '--profile', '--help',
+  ]);
+  assert.equal(missingLongHelpValue.status, 3);
+  assert.match(missingLongHelpValue.stderr, /requires a value/);
+
+  const homeWithoutProfiles = await fs.mkdtemp(path.join(os.tmpdir(), 'evo-doctor-short-help-empty-'));
+  t.after(() => fs.rm(homeWithoutProfiles, { recursive: true, force: true }));
+  const shortValue = runScript(DOCTOR, [
+    '--json', '--home', homeWithoutProfiles, '--no-composition', '--profile', '-web',
+  ]);
+  assert.notEqual(shortValue.status, 3, shortValue.stderr);
+  assert.equal(JSON.parse(shortValue.stdout).detection.profile, '-web');
+
+  const missingDataRootValue = runScript(DOCTOR, ['--data-root']);
+  assert.equal(missingDataRootValue.status, 3);
+  assert.match(missingDataRootValue.stderr, /requires a value/);
+});
+
 test('every package bin --help prints its own name on stdout and nothing on stderr', async () => {
   const manifest = JSON.parse(await fs.readFile(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   const bins = Object.entries(manifest.bin || {});

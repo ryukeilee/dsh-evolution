@@ -25,7 +25,7 @@ function parseArgs(argv) {
     const arg = argv[index];
     const value = () => {
       const next = argv[index + 1];
-      if (!next || next.startsWith('--')) throw new Error(`${arg} requires a value`);
+      if (!next || next === '-h' || next.startsWith('--')) throw new Error(`${arg} requires a value`);
       index += 1;
       return next;
     };
