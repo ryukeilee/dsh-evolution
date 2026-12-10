@@ -483,7 +483,7 @@ node "$DSH_HOME/profiles/acp/node_modules/dsh-evolution/scripts/doctor.mjs" --ho
 
 Web、Desktop 与 ACP 共用同一个 Evolution 数据根 `$DSH_HOME/storages/evolution`；`--home` 相同时 `--data-root` 也相同。只有 `dataRoot` 配置被覆盖时才需要显式传入 `--data-root`。
 
-Desktop 如需完整 CLI 侧检查，可用 `--dsh-cli` 指向实际安装的 Desktop CLI。macOS 当前安装路径可写为 `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`；其他平台使用自己的 CLI 路径，或该 profile 实际使用的可解析 CLI。Desktop CLI 由 Electron 管理，`--profile desktop --dump-config` 不一定能提供 Node 可解析的宿主包，因此 `host.modules` 与 composition 探测都可能无法完成。报告为 `not-evaluated` 的项目计入 coverage/SKIP，但不计入 `status` 或退出码，这不代表 composition 已被检查；而 CLI 确实无法 compose 该 profile 时 composition 报 `blocked`，会体现在 `status` 与退出码上。
+Desktop 如需完整 CLI 侧检查，可用 `--dsh-cli` 指向实际安装的 Desktop CLI。macOS 当前安装路径可写为 `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`；其他平台使用自己的 CLI 路径，或该 profile 实际使用的可解析 CLI。Desktop CLI 由 Electron 管理，`--profile desktop --dump-config` 不一定能提供 Node 可解析的宿主包，因此 `host.modules` 可能为 `not-evaluated`；composition 则由独立探测判定。报告为 `not-evaluated` 的项目计入 coverage/SKIP，但不计入 `status` 或退出码，这不代表 composition 已被检查；而 CLI 确实无法 compose 该 profile 时 composition 报 `blocked`，会体现在 `status` 与退出码上。
 
 官方 CLI 安装的包也会在 profile 的 `node_modules/.bin/` 下生成 `dsh-evolution-doctor`，它与 `scripts/doctor.mjs` 是同一个入口；上表路径是验收脚本实际执行的那一条。
 
