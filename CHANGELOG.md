@@ -18,6 +18,15 @@ words `install` / `publish` (for example test file names) are allowed again,
 while real writes and irreversible operations stay denied. No host, persistence
 format, tool-surface shape or authorization source changes.
 
+## 0.2.27 — 稳定版
+
+`0.2.26` 的稳定后继。相对 `0.2.26` 固定产物，分发内容只改 `lib/orchestrator.js`、`lib/desktop-task-host.js`、`scripts/doctor.mjs`，加上版本号与随包文档（`CHANGELOG.md`、`README.md`、`RELEASE.md`）。持久化 schema 与 schema 版本、协议、工具名与参数结构（仍为 12 个工具）、授权来源、八项无条件晋升门禁的数量与标识、Host-only 晋升、Cordis 信任根、`engines`、`peerDependencies`（八个精确宿主）与 `package.json#files` 白名单条目数均未改变，也没有新增宿主版本。
+
+- **判定与任务宿主点名真实的缺失门禁。** `classifyExperimentDecision()` 的 `gates` 投影不再固定为八项，而是投影实际算出的全部布尔门禁，并按同一集合派生点名失败的 evidence（排除作为判决本身的 `eligible`，以及 measure 阶段按设计为 `false` 的只读事实 `runtimeRecovered`）。因此由声明触发的条件门禁（`workflowBenefit` / `taskBenefit` / 声明 repair 且 `qualityBenefit` 时的 `qualityControl`）也会出现在缺失列表里，而不是被折叠成一句“至少一项门禁缺证据”。Desktop 任务宿主在 `E_DESKTOP_BENEFIT_UNPROVEN` 上使用同一派生规则，不再维护一份手写键表，新条件门禁不会再被漏报成没有缺失项的通用失败。八项无条件门禁的数量、标识与判定未变，这是响应投影的纯增量。
+- **doctor 的 `--profile` 参数边界。** `--profile -h` 按缺值处理（此前 `-h` 会被当成 profile 名）；未知 `--profile` 的提示改为列出检测到的全部候选 profile，与此前只列出已注册本 bundle 的 profile 相比，提示与被接受的集合不再互相矛盾。拒绝条件、退出码 `3`、空 stdout、profile 检测与全部诊断项不变。
+- **随包文档。** `README.md` 为 Desktop 与 ACP 增补只读 doctor 示例，并说明三个 profile 共用同一数据根、`not-evaluated` 项计入 coverage 而不计入 `status` / 退出码。
+- **验证。** 全量测试 2,711 项 / 2,709 通过 / 0 失败 / 2 跳过（`NODE_OPTIONS=--max-old-space-size=4096 npm test`）。八个宿主（`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2`、`0.2.2-rc.1` 至 `0.2.2-rc.5`，后五者 `--no-hmr --experience-evolution`）针对 0.2.27 固定 tarball 重新验收：三个旧宿主各 21/21，五个 rc 宿主各 25/25，`doctor-final` 均为 `healthy`、退出码 0；逐宿主记录见 `release/manifest.json#evidence` 列出的八份 `docs/evidence/dsh-<host>.json`（`docs/evidence/` 下的 `dsh-0.2.2-rc.5-round*.json` 是 0.2.18 / 0.2.19 的历史轮次记录，不属于本版本验收）。
+
 ## 0.2.26 — 稳定版
 
 `0.2.25` 的稳定后继：收口 R17 长期运行与规模增长研究中的回收路径优化（受理标识 `DSH-EVOLUTION-PERF-R17-01`）。相对 `0.2.25` 固定产物，分发内容只改 `lib/domain-storage.js`、`lib/event-log-checkpoint.js`、`lib/orchestrator.js`，加上版本号与随包文档（`CHANGELOG.md`、`README.md`、`RELEASE.md`、`COMPATIBILITY.md`）。持久化 schema 与 schema 版本、协议、工具名与参数结构（仍为 12 个工具）、授权来源、八项无条件晋升门禁的数量与标识、Host-only 晋升、Cordis 信任根、`engines`、`peerDependencies`（八个精确宿主）与 `package.json#files` 白名单条目数均未改变。

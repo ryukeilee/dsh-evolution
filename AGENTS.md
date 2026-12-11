@@ -164,3 +164,49 @@ node scripts/release/verify-provenance.mjs --tag vX --require-source-commit
 - 以下动作属于外部写入，**必须获得明确授权**后再执行：`git push`、创建/移动 tag、创建或公开 GitHub Release、`npm run release:publish`、任何 npm 发布。
 - 不读取正式用户数据、密钥、`event-bridge.key` 或旧迁移目录来"补齐"测试；优先使用临时 home。诊断 `--repair`、导入、启停、升级与卸载同样需要明确授权。
 - 不提交运行日志、session、凭据、动态 promoted 源码或私有数据。`docs/evidence/` 与 `docs/performance/` 不属于包内容白名单，可发布后写入而不改变发布字节。
+
+## 7. 补丁发布与本机升级的固定序列
+
+发布与本机升级都是容易漏步的流程。下面两段序列是按实际执行顺序写的可复用清单；语义与判据仍在第 5、6 节与 `RELEASE.md` 第 6 节，这里不重复论证。
+
+### 7.1 补丁发布序列
+
+只在不改变 schema、协议、工具面与宿主范围时按此序列走；改变其中任何一项就不是补丁发布。
+
+1. 从 `main` 开 `release/<version>`，确认工作树干净、`baseCommit` 就是当前 `main`。
+2. 切片一：`package.json` / `package-lock.json` 的版本号、`CHANGELOG.md` 一节、`README.md` 的版本表与升级 / 回滚文字、`RELEASE.md` 的当前版本与验收小节、本文件。只写本次实际发生的事，不写未执行的验证结论。
+3. 先跑受影响的聚焦测试，再本地提交切片一。
+4. 切片二：`npm run release:pack`（同一次运行产出两个逐字节相同的包）→ 对每个声明宿主在隔离 `DSH_HOME` 跑 `npm run acceptance:host` 并写 `docs/evidence/dsh-<host>.json` → `npm run release:publish -- --force` 更新固定点 → `npm run release:verify` → `npm run pack:check -- --release`。`release/` 从不手改。
+5. 推送前跑 7.3 的四项一次性只读隐私检查；命中或不可判定就不推送，先脱敏。
+6. 推送分支、开一个 PR（一个交付组一个 PR），跑独立审核与必需检查。审核 HEAD 必须等于被审提交；交付前重读 HEAD，HEAD 变化即作废结论。
+7. 合并提交就是发布提交。打 tag、由 release workflow 产出 **draft**，逐字节核对 draft 附件与 `release/SHA256SUMS`、`release/manifest.json` 一致后再公开；条件不满足就停，不猜。
+8. tag 存在后跑 `node scripts/release/verify-provenance.mjs --tag v<version> --require-source-commit`。
+
+### 7.2 本机升级序列
+
+只在获得授权、且升级不会打断活跃会话时执行；否则停在安装之前并如实报告。
+
+1. 先取已发布且校验通过的 tarball（`SHA256SUMS` 与 `manifest.json` 三者一致），不安装本机临时构建。
+2. 在 `DSH_HOME` 的备份目录里备份 profile 文件与 promoted 记录；`event-bridge.key` 只记哈希，**不复制**。
+3. 用文档化的官方 CLI 逐 profile 升级（`dsh plugin --profile <p> add <tarball>`），只覆盖被要求升级的 profile。
+4. 升级后核对：版本号、托管启用 / 禁用标记块未被改写、记录的数据摘要未变。
+5. 在真实运行的入口里取证（工具面已注册、既有 stable 插件未被要求 repair），不以 CLI 报 `blocked` 代替真实入口证据。
+6. 回滚是把上一个版本的 tarball 用同一命令装回去再重启；先确认本次发布没有改变 schema，否则按 `RELEASE.md` 的降级边界处理。
+7. 本机结果只留在本机；进入仓库、PR 或 Release 说明的只有类别与数量，没有标识、路径与会话原文。
+
+### 7.3 推送前的一次性只读隐私检查
+
+任何公开 push（包括新提交、此前未公开的中间提交及其元数据）、PR / 公开评论、tag、Release 之前都要实查一遍。复用既有发布检查与既有禁止内容规则，不新写扫描器。
+
+| 待公开对象 | 检查方式 |
+| --- | --- |
+| 本次新公开的文件 | `git diff --name-only <base>...HEAD` 逐个过既有禁止内容规则 |
+| 被重写的证据文件 | 真实 `DSH_HOME` 值必须已被替换为 runner 占位符 |
+| 实际 tarball 字节 | 复用 `npm run release:verify` 与 `pack:check` 的既有判定 |
+| 提交 / PR / Release 文案 | 草稿逐条过同一套规则 |
+
+命中即先脱敏；不能脱敏就不公开。报告只写「文件 + 类别 + 数量」，**绝不回显命中值**。历史公开证据里的本机路径只私报类别与数量，不因此重写历史。
+
+### 7.4 需要明确授权的外部写入
+
+`git push`、创建或移动 tag、创建或公开 GitHub Release、修改 GitHub 仓库设置、`npm run release:publish`、任何包管理器发布、诊断 `--repair`、导入 / 启停 / 升级 / 卸载正式 profile，都属于外部写入：没有明确授权不做，也不以“已经授权过同类操作”推断本次授权。
