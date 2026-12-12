@@ -362,3 +362,55 @@ test('doctor rejects an unknown --profile as usage, but keeps the empty-profile 
   assert.equal(autoDetection.profile, 'desktop');
   assert.equal(autoDetection.source, 'detected');
 });
+
+// An expected argument error is an operator-facing message, not a crash: one
+// line on stderr, no call frames and no absolute paths from this machine. The
+// assertion is exact equality so a trailing stack trace cannot slip through;
+// the number of stack frames is deliberately not a contract anywhere.
+test('doctor reports expected argument errors as exactly one stderr line', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'evo-doctor-usage-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const base = ['--home', home, '--no-composition'];
+  const cases = [
+    { args: [...base, '--profile', '-h'], message: '--profile requires a value' },
+    { args: [...base, '--profile', '--help'], message: '--profile requires a value' },
+    { args: [...base, '--profile'], message: '--profile requires a value' },
+    { args: ['--home'], message: '--home requires a value' },
+    { args: ['--profile'], message: '--profile requires a value' },
+    { args: ['--data-root'], message: '--data-root requires a value' },
+    { args: ['--dsh-cli'], message: '--dsh-cli requires a value' },
+    { args: [...base, '--data-root'], message: '--data-root requires a value' },
+    { args: [...base, '--dsh-cli'], message: '--dsh-cli requires a value' },
+    // --json must not change how a usage error is reported.
+    { args: ['--json', '--profile', '-h'], message: '--profile requires a value' },
+    { args: ['--json', '--profile', '--help'], message: '--profile requires a value' },
+    { args: ['--json', '--home'], message: '--home requires a value' },
+    { args: ['--json', '--data-root'], message: '--data-root requires a value' },
+    { args: ['--json', '--dsh-cli'], message: '--dsh-cli requires a value' },
+    { args: ['--no-composition', '--json', '--homes'], message: 'unknown argument: --homes' },
+    { args: ['--bogus'], message: 'unknown argument: --bogus' },
+    { args: ['--json', '--bogus'], message: 'unknown argument: --bogus' },
+  ];
+  for (const { args, message } of cases) {
+    const result = runScript(DOCTOR, args);
+    assert.equal(result.status, 3, `${JSON.stringify(args)}: ${result.stderr}`);
+    assert.equal(result.stdout, '', `${JSON.stringify(args)}: a usage error prints no report`);
+    assert.equal(result.stderr, `${message}\n`, `${JSON.stringify(args)}: expected one line, no stack`);
+  }
+});
+
+// Any other failure still reports the raw stack: that is the only signal an
+// operator has for a real bug, and hiding it would be a regression.
+test('doctor keeps the full stack trace for an unexpected failure', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'evo-doctor-crash-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  await fs.writeFile(path.join(home, 'profiles'), 'not a directory\n');
+  for (const args of [['--home', home], ['--home', home, '--json']]) {
+    const result = runScript(DOCTOR, args);
+    assert.equal(result.status, 3, `${JSON.stringify(args)}: ${result.stderr}`);
+    assert.equal(result.stdout, '', `${JSON.stringify(args)}: no report after a crash`);
+    assert.match(result.stderr, /doctor failed:/, `${JSON.stringify(args)}: keeps the crash prefix`);
+    assert.match(result.stderr, /ENOTDIR/, `${JSON.stringify(args)}: keeps the real error`);
+    assert.match(result.stderr, /^\s+at /m, `${JSON.stringify(args)}: keeps the stack frames`);
+  }
+});
