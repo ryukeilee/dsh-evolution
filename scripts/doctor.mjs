@@ -19,13 +19,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectDiagnostics, runDiagnostics, summarize, exitCodeFor, resolveEvolutionPaths, PACKAGE_ROOT } from '../lib/diagnostics.js';
 
+/** An expected argument error: the message alone is the whole report. */
+class UsageError extends Error {}
+
 function parseArgs(argv) {
   const options = { json: false, repair: false, composition: true, quiet: false, help: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const value = () => {
       const next = argv[index + 1];
-      if (!next || next === '-h' || next.startsWith('--')) throw new Error(`${arg} requires a value`);
+      if (!next || next === '-h' || next.startsWith('--')) throw new UsageError(`${arg} requires a value`);
       index += 1;
       return next;
     };
@@ -38,7 +41,7 @@ function parseArgs(argv) {
     else if (arg === '--no-composition') options.composition = false;
     else if (arg === '--quiet') options.quiet = true;
     else if (arg === '--help' || arg === '-h') options.help = true;
-    else throw new Error(`unknown argument: ${arg}`);
+    else throw new UsageError(`unknown argument: ${arg}`);
   }
   return options;
 }
@@ -110,7 +113,8 @@ const isEntryPoint = (() => {
 })();
 if (isEntryPoint) {
   main().then((code) => { process.exitCode = code; }, (error) => {
-    process.stderr.write(`doctor failed: ${error?.stack || error}\n`);
+    if (error instanceof UsageError) process.stderr.write(`${error.message}\n`);
+    else process.stderr.write(`doctor failed: ${error?.stack || error}\n`);
     process.exitCode = 3;
   });
 }
