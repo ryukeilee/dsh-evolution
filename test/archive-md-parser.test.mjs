@@ -180,4 +180,70 @@ await test('writeDurablePromotion: a newline in a configured path cannot open it
   assert(text.split('\n').filter((line) => line === '## Observations').length === 0, 'no second Observations section is created');
 });
 
+// `EVOLUTION.md` is the other Markdown file the same promotion writes, and its
+// pointer section interpolates more host-configured values than the archive's
+// rollback line does: the promoted plugin path (twice), the preset id, the
+// composition row id, the archive path and the experiment id. A line break in
+// any of them used to split the bullet and publish a heading this renderer
+// never wrote, which also made the next `replaceSection` on that document
+// match the wrong block. The escape rule is the archive's, so the fix is the
+// same: one line per field.
+const POINTER_INJECTION = 'dsh\n## Injected pointer\n- last experiment: exp-forged (stable)';
+
+await test('writeDurablePromotion: a newline in a configured path cannot add a heading to the EVOLUTION.md pointer', async () => {
+  const root = path.join(scratch, 'pointer-newline');
+  fs.mkdirSync(root, { recursive: true });
+  const hostile = path.join(root, POINTER_INJECTION);
+  fs.mkdirSync(hostile);
+  const paths = promotionPaths(hostile);
+  paths.promotionRuntime = unitPromotionRuntime();
+  fs.writeFileSync(paths.compositionPath, '[]\n');
+  fs.writeFileSync(paths.evolutionPath, '# Evolution\n\n## 实验指针\n- last experiment: none\n');
+  const durable = await mod.writeDurablePromotion({
+    experiment: promotionExperiment('exp-pointer-newline'),
+    paths,
+    packageInspection: { code: { host: HOST_CODE } },
+  });
+  const text = fs.readFileSync(paths.evolutionPath, "utf8");
+  const lines = text.split('\n');
+  assert(!lines.includes('## Injected pointer'), 'the configured path cannot contribute a heading line');
+  assert(lines.filter((line) => line === '## 实验指针').length === 1, 'the document keeps exactly one pointer section');
+  assert(!lines.some((line) => line === '- last experiment: exp-forged (stable)'), 'the configured path cannot contribute a pointer bullet');
+  const durableLine = lines.find((line) => line.startsWith('- durable capability: '));
+  assert(durableLine.includes('\\n'), `the configured path is rendered as one escaped line (got ${JSON.stringify(durableLine)})`);
+  assert(durableLine.includes('## Injected pointer'), 'the value keeps the text it contained');
+  const archiveLine = lines.find((line) => line.startsWith('- archive: '));
+  assert(archiveLine === `- archive: ${durable.archivePath.replace(/\r\n|[\r\n]/g, '\\n')}`, 'the archive pointer is the escaped one-line path');
+  const evidence = await mod.readArchiveMdEvidence(paths.archiveDir, 'exp-pointer-newline');
+  assert(evidence && Array.isArray(evidence.observations), 'the archive still parses as evidence');
+  assert(!JSON.stringify(evidence).includes('exp-forged'), 'no evidence comes from the newline inside the configured path');
+  assert(evidence.runtimeRecovered === true, 'the real recovery flag is still read');
+  const archiveText = fs.readFileSync(durable.archivePath, 'utf8');
+  assert(!archiveText.split('\n').includes('## Injected pointer'), 'the archive keeps no heading from the configured path');
+  const headings = archiveText.split('\n').filter((line) => line.startsWith('## '));
+  assert(JSON.stringify(headings) === JSON.stringify(['## Proposal', '## Observation', '## Runtime recovery']),
+    `the archive keeps exactly the sections this renderer writes (got ${JSON.stringify(headings)})`);
+});
+
+await test('writeDurablePromotion: a configured path without a line break renders the pointer byte-identically', async () => {
+  // The escape is a no-op off the break: a clean path must appear in the
+  // pointer exactly as the transaction received it, or the pinned documents of
+  // every existing promotion would change.
+  const root = path.join(scratch, 'pointer-clean');
+  fs.mkdirSync(root, { recursive: true });
+  const paths = promotionPaths(root);
+  paths.promotionRuntime = unitPromotionRuntime();
+  fs.writeFileSync(paths.compositionPath, '[]\n');
+  fs.writeFileSync(paths.evolutionPath, '# Evolution\n\n## 实验指针\n- last experiment: none\n');
+  const durable = await mod.writeDurablePromotion({
+    experiment: promotionExperiment('exp-pointer-clean'),
+    paths,
+    packageInspection: { code: { host: HOST_CODE } },
+  });
+  const lines = fs.readFileSync(paths.evolutionPath, "utf8").split('\n');
+  assert(lines.includes(`- archive: ${durable.archivePath}`), 'a clean path is rendered verbatim');
+  assert(!lines.some((line) => line.includes('\\n')), 'no escape is introduced where there is no line break');
+  assert(lines.includes(`- durable capability: ${path.basename(durable.pluginPath)} (${durable.pluginPath})`), 'the durable capability line is unchanged');
+});
+
 summary();
