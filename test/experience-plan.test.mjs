@@ -77,7 +77,9 @@ test('plan: recurring failures become one bounded candidate with evidence', () =
   assert.equal(candidate.problemKey, 'tool read file');
   assert.equal(candidate.problem, 'tool read file');
   assert.equal(candidate.occurrences, 4);
-  assert.deepEqual(candidate.failureModes, ['timeout', 'econnreset']);
+  // Both lists are reported in code-unit order, not in the order the rows were
+  // recorded, so the same facts describe the same candidate in every store.
+  assert.deepEqual(candidate.failureModes, ['econnreset', 'timeout']);
   assert.deepEqual(candidate.evidenceRefs, ['observations:1', 'observations:2']);
   assert.equal(candidate.firstSeen, iso(BASE));
   assert.equal(candidate.lastSeen, iso(BASE + 12 * DAY));
@@ -177,6 +179,46 @@ test('plan: ordering is deterministic and independent of source order', () => {
   assert.deepEqual(forward, reverse);
   assert.equal(forward.candidates.length, 2);
   assert.ok(forward.candidates[0].score >= forward.candidates[1].score);
+});
+
+// One target with more distinct failure modes and evidence refs than the
+// bounded output keeps. Which three survive used to be decided by the order the
+// rows arrived in, which also moved the acceptance metrics (`acceptanceFor()`
+// reads the mode keywords) and the reported evidence, so the same recorded
+// history produced two different plans.
+test('plan: a bounded mode, ref and acceptance selection is independent of source order', () => {
+  const modes = [
+    { mode: 'timeout failure', ref: 'evidence:timeout' },
+    { mode: 'code run failure', ref: 'evidence:code-run' },
+    { mode: 'permission denied failure', ref: 'evidence:permission' },
+    { mode: 'corrupt output failure', ref: 'evidence:corrupt' },
+  ];
+  const knowledge = modes.map(({ mode, ref }) => record({
+    key: `knowledge:${mode}`,
+    scope: 'tool:read',
+    problem: `official operation failure ${mode}`,
+    issueType: 'tool/error',
+    failureMode: mode,
+    failureCount: 3,
+    occurrences: 3,
+    lastSeen: iso(BASE + 2 * DAY),
+    evidenceRefs: [ref],
+  }));
+  const orders = [[0, 1, 2, 3], [3, 2, 1, 0], [1, 3, 0, 2], [2, 0, 3, 1]];
+  const plans = orders.map((order) => planEvolutionCandidates(
+    { knowledge: order.map((index) => knowledge[index]), versions: VERSIONS }, { now: BASE + 5 * DAY },
+  ));
+  for (const plan of plans.slice(1)) assert.deepEqual(plan, plans[0]);
+  const candidate = plans[0].candidates[0];
+  // The bounded output keeps three of the four modes and refs in code-unit
+  // order, so the retained subset is the same for every storage order.
+  assert.deepEqual(candidate.failureModes,
+    ['code run failure', 'corrupt output failure', 'permission denied failure']);
+  assert.deepEqual(candidate.evidenceRefs, ['evidence:code-run', 'evidence:corrupt', 'evidence:permission']);
+  // `acceptanceFor()` picks the metric set from these keywords: the retained
+  // three name no timeout, so the choice can no longer flip with row order.
+  assert.deepEqual(candidate.acceptanceMetrics.map((metric) => metric.name),
+    ['successRate', 'errorCount', 'probeControlStable']);
 });
 
 test('plan: an observed failure rate outranks raw all-time frequency', () => {
