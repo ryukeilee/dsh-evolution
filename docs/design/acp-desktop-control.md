@@ -50,18 +50,33 @@ $DSH_HOME/storages/evolution/desktop-tasks/
 
 `host.json`：`{schemaVersion, protocol, instanceId, pid, startedAt, host:{dsh, cordis, node}, profile:"desktop"}`。
 
-任务请求（schemaVersion 1）由 `lib/desktop-task-protocol.js` 校验：
+任务请求（schemaVersion 1）由 `lib/desktop-task-protocol.js` 校验，计划字段以该模块的
+`TASK_SCHEMA` / `WORKLOAD_SCHEMA` 为准。下面是一个 context-policy 计划：`improvement` 必须显式声明，
+`verification.task` 与 `verification.functionalCheck` 必填，且不得声明 `targetTool` / `samples` /
+`workload`。tool 形态（`improvement` 缺省为 `"tool"`）反过来：不声明 `task` / `functionalCheck`，
+而声明 `targetTool` 与 1–5 个 `samples`。`task.mode` 缺省 `efficiency`；`repair` 额外要求
+`workload.repetitions` 为 5。
 
 ```json
 {
   "schemaVersion": 1, "protocol": 1, "taskId": "desktop-task-...",
   "createdAt": "...", "requester": { "profile": "acp", "sessionId": "..." },
   "plan": {
-    "proposal": { "why": "...", "target": "...", "impactScope": ["..."], "successMetrics": ["..."] },
+    "proposal": {
+      "why": "...", "target": "...", "impactScope": ["..."], "successMetrics": ["..."],
+      "improvement": "context-policy", "benefitModel": { "kind": "workflow" }
+    },
     "composition": { "name": "...", "purpose": "...", "code": { "host": "..." } },
     "verification": {
-      "targetTool": "tool_name", "observations": 2,
-      "samples": [{ "label": "...", "tool": "tool_name", "arguments": {}, "expected": {} }]
+      "observations": 2,
+      "task": {
+        "id": "complete-read-line", "mode": "efficiency", "runs": 3,
+        "prompt": "真实任务的自然语言描述", "expect": "验收文本"
+      },
+      "functionalCheck": {
+        "tool": "read", "arguments": { "file_path": "/absolute/path", "limit": 1 },
+        "expected": { "text": "..." }
+      }
     },
     "requestedTargetProfiles": ["acp"]
   },
