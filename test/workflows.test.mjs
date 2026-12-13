@@ -145,6 +145,51 @@ test('CI runs the unit tests, the package checks and both supported hosts', () =
     'the acceptance job must not compare this tree\'s evidence with the pinned content');
 });
 
+test('the unit test job provisions both official-Include fixtures and requires them', () => {
+  // `test/promotion-official-include.test.mjs` loads the real
+  // `@deepseek-ai/cordis-plugin-include` at 1.1.0 and 1.2.0 from two isolated
+  // install prefixes. Neither prefix is committed (they are `node_modules`), so
+  // a job that only runs `npm ci` at the repository root registers those cases
+  // with a skip reason: the job stays green while "the old named import must
+  // still link on 1.1.0, and must not link on 1.2.0" goes untested. This asserts
+  // the provisioning and the gate that turns a missing prefix into a failure.
+  const steps = loadWorkflow('ci.yml').jobs.test.steps;
+  const stepAt = (predicate, label) => {
+    const index = steps.findIndex(predicate);
+    assert.ok(index >= 0, `the unit test job has no step for ${label}`);
+    return index;
+  };
+  const lockfile = stepAt((step) => String(step.run).trim() === 'npm ci --ignore-scripts', 'the lockfile install');
+  const unitTests = stepAt((step) => String(step.run).trim() === 'npm test', 'the unit suite');
+
+  // One step per prefix: the two releases cannot share a tree (1.1.0 wants
+  // cordis ~4.1.0, 1.2.0 wants ~4.2.0, which is an ERESOLVE conflict), and a
+  // separate step is what names the version when one fails to install.
+  const fixtures = ['1.1.0', '1.2.0'].map((version) => {
+    const prefix = `--prefix test/fixtures/include-compat/${version}`;
+    const index = stepAt((step) => String(step.run).includes(prefix), `the Include ${version} fixture`);
+    const run = String(steps[index].run);
+    assert.match(run, /^npm ci /, `the Include ${version} fixture must be installed from its lockfile`);
+    assert.match(run, /--ignore-scripts/, `the Include ${version} fixture must be installed without scripts`);
+    assert.equal(steps[index].if, undefined, `installing the Include ${version} fixture must not be conditional`);
+    assert.equal(steps[index]['continue-on-error'], undefined, `a failed Include ${version} install must stop the job`);
+    return index;
+  });
+  assert.ok(lockfile < Math.min(...fixtures), 'the fixtures are installed after the lockfile install');
+  assert.ok(Math.max(...fixtures) < unitTests, 'the unit suite runs only after both fixtures are installed');
+
+  // The gate itself. With `required` the suite registers those cases with no
+  // skip reason, so a missing prefix fails; without it the same job is green
+  // and the fixture-only coverage is decorative.
+  assert.equal(steps[unitTests].env?.EVOLUTION_INCLUDE_FIXTURES, 'required',
+    'the unit suite must require the Include fixtures instead of skipping them');
+  // The name has to match the variable the suite actually reads, or the workflow
+  // env above is inert and the skip path comes back.
+  const includeTests = fs.readFileSync(path.join(repoRoot, 'test', 'promotion-official-include.test.mjs'), 'utf8');
+  assert.match(includeTests, /process\.env\.EVOLUTION_INCLUDE_FIXTURES === 'required'/,
+    'the suite must read the same variable the workflow sets');
+});
+
 test('the shipped-file parse gate parses every module the allow-list declares', () => {
   // The gate is the only thing that ever loads the shipped modules with no
   // importer, so its own coverage is asserted here: it must read the same

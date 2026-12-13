@@ -47,7 +47,23 @@ jobs:
           cache: npm
       - name: Install from the lockfile
         run: npm ci --ignore-scripts
+      - name: Install the Include 1.1.0 compat fixture
+        # The unit suite loads the real `@deepseek-ai/cordis-plugin-include` from
+        # two isolated install prefixes, because the two releases cannot share
+        # one tree: 1.1.0 needs cordis ~4.1.0 and 1.2.0 needs ~4.2.0, so a single
+        # prefix is an ERESOLVE conflict. Each prefix is its own `npm ci` so a
+        # failure names the version; the step is unconditional because the tests
+        # below require the fixture (`EVOLUTION_INCLUDE_FIXTURES=required`).
+        run: npm ci --prefix test/fixtures/include-compat/1.1.0 --ignore-scripts
+      - name: Install the Include 1.2.0 compat fixture
+        run: npm ci --prefix test/fixtures/include-compat/1.2.0 --ignore-scripts
       - name: Unit tests
+        # `required` turns a missing fixture into a failure. Without it the four
+        # real-package cases ("the old named import must not link on 1.2.0"
+        # included) register with a skip reason and the job stays green while the
+        # compatibility regression they exist for goes untested.
+        env:
+          EVOLUTION_INCLUDE_FIXTURES: required
         run: npm test
 
   package:
