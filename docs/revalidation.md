@@ -8,10 +8,11 @@
 `pending-revalidation` 并拒绝挂载——这是设计，不是 bug。
 
 `dsh-evolution-shared revalidate --evidence <json>` 接受证据并追加一个
-`revalidation` 世代，但**没有任何已发布脚本能为“已经处于 pending 的记录”产出这份证据**：
-官方验收 runner（`run-cross-entry.mjs` / `run-host-acceptance.mjs --cross-entry`）都是
-在全新隔离 home 里先发布自己的探针插件，再对那条新记录取证；它们不覆盖升级前就存在的记录。
-结果是每次宿主升级都要人工构造证据，这既是自动化闭环缺口，也容易诱使操作者手写 JSON。
+`revalidation` 世代。这份证据由 `scripts/acceptance/run-revalidation.mjs` 产出：它克隆数据根、
+用**当前宿主**启动真实 ACP / Web 消费入口，把“已经处于 pending 的记录”按当前宿主事实重新取证。
+官方安装验收 runner（`run-cross-entry.mjs` / `run-host-acceptance.mjs --cross-entry`）不覆盖这条路径——
+它们都在全新隔离 home 里先发布自己的探针插件，再对那条新记录取证，所以升级前就存在的记录仍须走本流程。
+取证不是采纳：证据必须与撤销状态快照一起人工审阅后才交给 `revalidate`，**不要手写证据 JSON**。
 
 ## 现在怎么做
 
