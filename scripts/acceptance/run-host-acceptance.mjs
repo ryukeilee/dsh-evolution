@@ -62,12 +62,27 @@ const INHERITED_ENV = Object.fromEntries(Object.entries(process.env).filter(([ke
 const EXPECTED_TOOL_COUNT = 12;
 
 /**
- * The experience-driven experiment acceptance runs its phases in separate
- * processes that share one `$DSH_HOME`. It needs the official batch tool
- * executor (`ctx.tools.execute({calls})`) that `0.2.2-rc.1` introduced; the
- * older declared hosts do not have that surface.
+ * The hosts this acceptance may extend with `--experience-evolution` and
+ * `--cross-entry`.
+ *
+ * The gate is a capability, not a version rank: both flags need the official
+ * batch tool executor `ctx.tools.execute({ agent, signal, calls })` and the
+ * official Include consumer the cross-entry phases mount through. Everything
+ * older than `0.2.2-rc.1` in the declared range publishes neither, so it stays
+ * on the base acceptance instead of being refused outright.
+ *
+ * `0.3.0-rc.1` is listed on evidence rather than on its version number: this
+ * acceptance's own probes ran inside a real `0.3.0-rc.1` boot and found
+ * `ctx.tools.execute` present and settling three real calls (including an
+ * unknown tool, reported as `isError: true`), the official Include consumer
+ * mounted and disposed, and the live doctor reporting `runtime.capabilities`
+ * and `runtime.internal-api` ok. Adding a host here is still gated on this job
+ * passing on it with no exemption: the list is the input to that run, never a
+ * substitute for it.
  */
-const EXPERIENCE_EVOLUTION_HOSTS = Object.freeze(['0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5']);
+const EXPERIENCE_EVOLUTION_HOSTS = Object.freeze([
+  '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1',
+]);
 const EXPERIENCE_EVOLUTION_PHASES = ['seed', 'invalid', 'restart', 'regression'];
 
 function parseArgs(argv) {

@@ -149,8 +149,12 @@ jobs:
         # host `hmr` row disabled: their startup window has an upstream
         # PluginManager/HMR transaction gap that is independent of this bundle
         # (see COMPATIBILITY.md), and the aspect this job covers is the
-        # deployment the operator runs.
-        host: ['0.2.0-rc.2', '0.2.1-alpha.1', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5']
+        # deployment the operator runs. `0.3.0-rc.1` also runs with `--no-hmr`,
+        # for the same reason the accepted deployment has it off and not because
+        # a host defect is claimed for it: this job covers the operator's
+        # deployment shape, and the bundle's own bootstrap does not depend on
+        # HMR being live.
+        host: ['0.2.0-rc.2', '0.2.1-alpha.1', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1']
         include:
           - host: '0.2.2-rc.1'
             acceptance_args: '--no-hmr --experience-evolution'
@@ -161,6 +165,8 @@ jobs:
           - host: '0.2.2-rc.4'
             acceptance_args: '--no-hmr --experience-evolution'
           - host: '0.2.2-rc.5'
+            acceptance_args: '--no-hmr --experience-evolution'
+          - host: '0.3.0-rc.1'
             acceptance_args: '--no-hmr --experience-evolution'
     steps:
       - uses: actions/checkout@v7
