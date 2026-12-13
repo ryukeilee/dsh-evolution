@@ -18,6 +18,7 @@ import {
   evaluateSharedRecord,
   hostCompatible,
   hostDigest,
+  probeSharedCapabilities,
   publishSharedRecord,
   readConsumerState,
   readDisableState,
@@ -31,6 +32,7 @@ import {
   validateSharedRecord,
   writeConsumerState,
 } from '../lib/promoted-sharing.js';
+import { withToolCatalogueCapability } from '../lib/cordis-compat.js';
 
 const HEX = (value) => crypto.createHash('sha256').update(value).digest('hex');
 const HOST = { profile: 'desktop', dsh: '0.2.2-rc.1', cordis: '4.1.0', include: '1.1.0', node: 'v24.21.0', capturedAt: '2026-01-01T00:00:00.000Z' };
@@ -472,4 +474,45 @@ test('consumerActivationRows discards malformed rows and keeps shaped activation
   );
   assert.deepEqual(consumerActivationRows(null), []);
   assert.deepEqual(consumerActivationRows({ plugins: 'not-an-array' }), []);
+});
+
+// 2026-12-13 审计（切片 A1）：`probeSharedCapabilities()` 曾自己实现了一份
+// 「工具目录方法是否存在」的判定，钉死在 0.3.0-rc.1 之前的方法名
+// （`typeof ctx.tools.schemas === 'function'`）。那是 `schemas`/`getAll` 重命名的
+// 第二份实现：在可读的 0.3.0-rc.1 宿主上返回 false，在会抛错的 `schemas()`
+// 宿主上返回 true。现在它复用 `lib/cordis-compat.js` 的唯一读取器。
+test('toolsRegistry is the one catalogue reader, not a pinned method name', () => {
+  const includeCapabilities = { entryResolver: true, treeAwait: true, liveRootEntries: true };
+  const fiber = { state: 'active', uid: 'u', inject: {}, inertia: null, store: {} };
+  const caps = (ctx) => probeSharedCapabilities({ ctx, includeCapabilities });
+
+  // Both published method generations are the same registry fact.
+  assert.equal(caps({ fiber, tools: { schemas: () => [{ name: 'read', parameters: {} }] } }).toolsRegistry, true);
+  assert.equal(caps({ fiber, tools: { getAll: () => [{ name: 'read', parameters: {} }] } }).toolsRegistry, true);
+  // The service can be reached through `ctx.get()` as well as `ctx.tools`.
+  assert.equal(caps({ fiber, get: (name) => (name === 'tools' ? { getAll: () => [] } : null) }).toolsRegistry, true);
+
+  // Readability, not presence: a broken read is not a usable tool surface.
+  assert.equal(caps({ fiber, tools: { schemas() { throw new Error('closed registry'); } } }).toolsRegistry, false);
+  assert.equal(caps({ fiber, tools: { schemas: () => null } }).toolsRegistry, false);
+  assert.equal(caps({ fiber, tools: { schemas: () => [null] } }).toolsRegistry, false);
+  assert.equal(caps({ fiber, tools: {} }).toolsRegistry, false);
+  assert.equal(caps({ fiber }).toolsRegistry, false);
+  assert.equal(caps(undefined).toolsRegistry, false);
+
+  // The probe keeps its exact shape: only the value of toolsRegistry changed.
+  assert.deepEqual(Object.keys(caps({ fiber })).sort(), ['fiberAwait', 'fiberLifecycle', 'include', 'toolsRegistry']);
+
+  // The live mount path re-derives the flag from the same reader, so the
+  // published probe can never disagree with the consumer's own decision.
+  for (const ctx of [
+    { fiber, tools: { schemas: () => [] } },
+    { fiber, tools: { getAll: () => [] } },
+    { fiber, tools: { schemas() { throw new Error('closed registry'); } } },
+    { fiber },
+  ]) {
+    const probed = caps(ctx);
+    assert.equal(withToolCatalogueCapability(probed, ctx).toolsRegistry, probed.toolsRegistry);
+  }
+  assert.equal(withToolCatalogueCapability(caps({ fiber, tools: { getAll: () => [] } }), { fiber }).toolsRegistry, false);
 });
