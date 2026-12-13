@@ -904,6 +904,62 @@ test('an interrupted import keeps its only copy; a published one is cleaned idem
   assert.equal(levelOf(again, 'migration.manifest'), 'ok');
 });
 
+test('the staging cleanup re-verifies the manifest it was offered for', async () => {
+  // The repair deletes the *source* of the publish, and the report that offered
+  // it may be older than the filesystem it described. A manifest edited in that
+  // window must not authorize the deletion: dropping an entry (the staged copy
+  // of that entry is then the only one left) or changing the schema both mean
+  // the manifest no longer names what is on disk.
+  const dropped = freshHome('migration-cleanup-dropped');
+  validManifest(dropped.paths, [
+    { target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+    { target: 'evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+  ]);
+  const stage = `${dropped.paths.dataRoot}.migration-aaaaaaaa-2222-3333-4444-555555555555`;
+  fs.mkdirSync(path.join(stage, 'legacy-source'), { recursive: true });
+  fs.writeFileSync(path.join(stage, 'legacy-source', 'only-copy.md'), 'the only copy\n');
+  const offered = await collectDiagnostics(baseOptions(dropped.home));
+  const repair = offered.repairs.find((entry) => entry.id === 'migration-staging-cleanup');
+  assert.equal(repair?.id, 'migration-staging-cleanup', 'a verified publish with a leftover stage offers the cleanup');
+  assert.equal(repair.safe, true);
+
+  const dropManifest = JSON.parse(fs.readFileSync(dropped.paths.migrationManifestPath, 'utf8'));
+  dropManifest.files = dropManifest.files.filter((file) => file.target !== 'legacy-source/preset/knowledge/evolution-memory.json');
+  fs.writeFileSync(dropped.paths.migrationManifestPath, JSON.stringify(dropManifest));
+  const droppedResult = await applyRepairs([repair], { paths: dropped.paths });
+  assert.equal(droppedResult[0].status, 'skipped', 'a file list that no longer matches its own importId cannot prove a release');
+  assert.match(droppedResult[0].detail, /no longer verifies/);
+  assert.match(droppedResult[0].detail, /importId does not match/);
+  assert.equal(fs.existsSync(path.join(stage, 'legacy-source', 'only-copy.md')), true, 'the staged copy is still the only remaining copy');
+
+  const reschemaed = freshHome('migration-cleanup-schema');
+  validManifest(reschemaed.paths, [{ target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' }]);
+  const schemaStage = `${reschemaed.paths.dataRoot}.migration-bbbbbbbb-2222-3333-4444-555555555555`;
+  fs.mkdirSync(schemaStage, { recursive: true });
+  const schemaReport = await collectDiagnostics(baseOptions(reschemaed.home));
+  const schemaRepair = schemaReport.repairs.find((entry) => entry.id === 'migration-staging-cleanup');
+  assert.equal(schemaRepair?.id, 'migration-staging-cleanup');
+  const schemaManifest = JSON.parse(fs.readFileSync(reschemaed.paths.migrationManifestPath, 'utf8'));
+  schemaManifest.schema = 2;
+  fs.writeFileSync(reschemaed.paths.migrationManifestPath, JSON.stringify(schemaManifest));
+  const schemaResult = await applyRepairs([schemaRepair], { paths: reschemaed.paths });
+  assert.equal(schemaResult[0].status, 'skipped', 'an unsupported manifest schema cannot prove a release');
+  assert.match(schemaResult[0].detail, /unsupported manifest schema 2/);
+  assert.equal(fs.existsSync(schemaStage), true);
+
+  // An unedited manifest still applies, so the re-verification is not a blanket
+  // refusal of the repair.
+  const intact = freshHome('migration-cleanup-intact');
+  validManifest(intact.paths, [{ target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' }]);
+  const intactStage = `${intact.paths.dataRoot}.migration-cccccccc-2222-3333-4444-555555555555`;
+  fs.mkdirSync(intactStage, { recursive: true });
+  const intactReport = await collectDiagnostics(baseOptions(intact.home));
+  const intactRepair = intactReport.repairs.find((entry) => entry.id === 'migration-staging-cleanup');
+  const intactResult = await applyRepairs([intactRepair], { paths: intact.paths });
+  assert.equal(intactResult[0].status, 'applied');
+  assert.equal(fs.existsSync(intactStage), false);
+});
+
 // ---------------------------------------------------------------------------
 // promotion
 // ---------------------------------------------------------------------------
