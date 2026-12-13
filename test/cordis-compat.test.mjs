@@ -22,6 +22,7 @@ import {
   fiberIsActive, fiberIsShuttingDown, FIBER_STATE_UNLOADING,
   serviceImpl, serviceImplSource, probeSurfaces, recordedSurfaces,
   registerIsolateKey, currentIsolateKey, publicServiceImplPath,
+  INCLUDE_ENTRY_YAML_CODEC,
   SURFACE_PRIVATE, SURFACE_PUBLIC, SURFACE_UNDOCUMENTED,
 } from '../lib/cordis-compat.js';
 import { inspectRuntime } from '../lib/orchestrator.js';
@@ -258,7 +259,7 @@ test('every recorded surface is classified and its class matches the shipped pac
   class Provider extends Service { constructor(c) { super(c, 'provider'); } }
   await ctx.plugin(Provider).await();
   const { probes, unavailable, advisoryUnavailable } = probeSurfaces(ctx, {
-    promotionRuntime: { capabilities: { entryResolver: true, treeAwait: true, liveRootEntries: true } },
+    promotionRuntime: { capabilities: { entryResolver: true, treeAwait: true, liveRootEntries: true, entryYamlCodec: INCLUDE_ENTRY_YAML_CODEC.PARSE_ENTRY_YAML } },
   });
 
   assert.equal(probes.length, recordedSurfaces().length);
@@ -316,7 +317,7 @@ test('every recorded surface is classified and its class matches the shipped pac
 test('a host that dropped a replaced private surface still reports it as satisfied', async () => {
   const ctx = new Context();
   Object.defineProperty(ctx.reflect, '_getImpl', { value: undefined, configurable: true });
-  const extra = { promotionRuntime: { capabilities: { entryResolver: true, treeAwait: true, liveRootEntries: true } } };
+  const extra = { promotionRuntime: { capabilities: { entryResolver: true, treeAwait: true, liveRootEntries: true, entryYamlCodec: INCLUDE_ENTRY_YAML_CODEC.PARSE_ENTRY_YAML } } };
   const { probes } = probeSurfaces(ctx, extra);
   const impl = probes.find((probe) => probe.api.includes('_getImpl'));
   assert.equal(impl.ok, true, 'the documented replacement must satisfy the surface on its own');
@@ -336,6 +337,52 @@ test('a host that dropped a replaced private surface still reports it as satisfi
       replacement: 'EntryTree.resolve(rowId) instead of EntryTree.store[rowId]',
     },
   ]);
+});
+
+test('the entry-YAML codec binding is recorded at mount and reported by the surface probe', async () => {
+  const ctx = new Context();
+  const codecSurface = (extra) => probeSurfaces(ctx, extra).probes.find((probe) => probe.api.includes('entry-YAML codec'));
+  const extra = (codec) => ({
+    promotionRuntime: {
+      capabilities: {
+        entryResolver: true, treeAwait: true, liveRootEntries: true,
+        ...(codec === undefined ? {} : { entryYamlCodec: codec }),
+      },
+    },
+  });
+
+  const modern = codecSurface(extra(INCLUDE_ENTRY_YAML_CODEC.PARSE_ENTRY_YAML));
+  assert.ok(modern, 'the entry-YAML codec must be a recorded surface');
+  assert.equal(modern.kind, SURFACE_PUBLIC);
+  assert.equal(modern.owner, '@deepseek-ai/cordis-plugin-include');
+  // Both families are supported, so the binding is reported rather than gated.
+  assert.equal(modern.required, false);
+  assert.equal(modern.ok, true);
+  assert.match(modern.resolution, /parseEntryYaml\(\)\/stringifyEntryYaml\(\) \(1\.2\)/);
+  assert.match(modern.contract, /1\.2\.0/);
+  assert.match(modern.contract, /REMOVED in 1\.2\.0/);
+  assert.match(modern.contract, /entryListSchema/);
+
+  const legacy = codecSurface(extra(INCLUDE_ENTRY_YAML_CODEC.ENTRY_LIST_SCHEMA));
+  assert.equal(legacy.ok, true);
+  assert.match(legacy.resolution, /entryListSchema \+ js-yaml load\/dump \(1\.1\)/);
+
+  // Nothing mounted, or an unrecognized binding: not claimed, and the reason is
+  // stated instead of guessed.
+  const unobservable = codecSurface(extra(undefined));
+  assert.equal(unobservable.ok, false);
+  assert.match(unobservable.resolution, /not observable/);
+  assert.equal(probeSurfaces(ctx, {}).probes.find((probe) => probe.api.includes('entry-YAML codec')).ok, false);
+
+  // A real mount records the binding it actually resolved, and the probe reads
+  // that value back.
+  const { compositionPath } = await promotedFixture('include-codec-surface');
+  const { runtime } = await mountedContext(compositionPath);
+  assert.ok(Object.values(INCLUDE_ENTRY_YAML_CODEC).includes(runtime.capabilities.entryYamlCodec));
+  const live = probeSurfaces(new Context(), { promotionRuntime: { capabilities: runtime.capabilities } })
+    .probes.find((probe) => probe.api.includes('entry-YAML codec'));
+  assert.equal(live.ok, true);
+  assert.equal(live.resolution.includes(`(${runtime.capabilities.entryYamlCodec})`), true);
 });
 
 test('the doctor CLI starts with no host package resolvable', async () => {
@@ -392,7 +439,16 @@ test('the promoted Include mount resolves and verifies through the documented lo
   const { compositionPath, moduleUrl, rowId } = await promotedFixture('include-mount');
   const { runtime } = await mountedContext(compositionPath);
 
-  assert.deepEqual(runtime.capabilities, { entryResolver: true, treeAwait: true, liveRootEntries: true });
+  // The codec expectation follows the installed official Include, so a later
+  // dependency bump to the 1.2 surface changes this value instead of hiding a
+  // wrong binding behind a hardcoded version string.
+  const installedInclude = await import('@deepseek-ai/cordis-plugin-include');
+  const expectedIncludeCodec = typeof installedInclude.parseEntryYaml === 'function'
+    ? INCLUDE_ENTRY_YAML_CODEC.PARSE_ENTRY_YAML
+    : INCLUDE_ENTRY_YAML_CODEC.ENTRY_LIST_SCHEMA;
+  assert.deepEqual(runtime.capabilities, {
+    entryResolver: true, treeAwait: true, liveRootEntries: true, entryYamlCodec: expectedIncludeCodec,
+  });
   assert.deepEqual(await runtime.verify(rowId, moduleUrl), { officialInclude: true, active: true });
   assert.deepEqual(await runtime.health(rowId, moduleUrl), { componentHealth: 'active', dependenciesPresent: true });
 
