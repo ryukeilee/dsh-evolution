@@ -41,6 +41,38 @@ function releaseWorkflowRuns() {
 }
 
 /**
+ * The effective matrix rows of a job, i.e. what GitHub actually schedules.
+ *
+ * `include` follows GitHub's rule: an entry is merged into every combination
+ * whose original values it does not overwrite, and only becomes a new
+ * combination when it cannot be merged. Every entry here picks a host that is
+ * already in `host`, so the result is one row per host with its extras.
+ */
+function matrixRows(job) {
+  const matrix = job.strategy?.matrix ?? {};
+  const baseKeys = Object.keys(matrix).filter((key) => key !== 'include');
+  const rows = baseKeys.length === 0 ? [{}] : expandCombinations(matrix, baseKeys);
+  for (const extra of matrix.include ?? []) {
+    let merged = false;
+    for (const row of rows) {
+      const compatible = Object.entries(extra).every(([key, value]) => !(key in row) || row[key] === value);
+      if (!compatible) continue;
+      Object.assign(row, Object.fromEntries(Object.entries(extra).filter(([key]) => !(key in row))));
+      merged = true;
+    }
+    if (!merged) rows.push({ ...extra });
+  }
+  return rows;
+}
+
+function expandCombinations(matrix, keys) {
+  return keys.reduce((rows, key) => {
+    const values = Array.isArray(matrix[key]) ? matrix[key] : [matrix[key]];
+    return rows.flatMap((row) => values.map((value) => ({ ...row, [key]: value })));
+  }, [{}]);
+}
+
+/**
  * `permissions: write-all` grants every scope to the workflow and to a job, so
  * no workflow here may request it. The check reads the parsed document: a
  * serialized workflow renders the value as `"permissions":"write-all"`, never
@@ -143,6 +175,37 @@ test('CI runs the unit tests, the package checks and both supported hosts', () =
   assert.match(acceptanceRuns, /treeContentDigest\(\)/);
   assert.equal(jobs['host-acceptance'].steps.some((step) => /pin\.contentSha256/.test(String(step.run))), false,
     'the acceptance job must not compare this tree\'s evidence with the pinned content');
+});
+
+test('every host acceptance entry runs on a Node the host itself declares', () => {
+  // `@deepseek-ai/dsh@0.3.0-rc.1` declares `engines.node: ^24.22.3 || >=26.13.1`.
+  // A compatibility verdict for that host on `22.19.0` would be produced on a
+  // runtime the host never claimed, so an engine difference there would read as
+  // a regression of this bundle. The matrix therefore carries a per-host
+  // override, and the setup step has to consult it - a value nothing reads is
+  // worse than no value, because it looks like the host was covered.
+  const job = loadWorkflow('ci.yml').jobs['host-acceptance'];
+  const rows = matrixRows(job);
+  const byHost = new Map(rows.map((row) => [row.host, row]));
+  const DEFAULT_NODE = '22.19.0';
+  const nodeOf = (host) => byHost.get(host)?.node ?? DEFAULT_NODE;
+
+  assert.deepEqual([...byHost.keys()].sort(), [...job.strategy.matrix.host].sort(),
+    'every declared host has exactly one effective matrix row');
+
+  // The host with the higher floor is pinned to the 24.x alias, which tracks
+  // that line; every other entry keeps the default the job always used.
+  assert.equal(nodeOf('0.3.0-rc.1'), '24.x');
+  for (const host of job.strategy.matrix.host.filter((value) => value !== '0.3.0-rc.1')) {
+    assert.equal(nodeOf(host), DEFAULT_NODE, `${host} keeps the default acceptance Node`);
+  }
+  // A matrix value only takes effect through the setup step, and the default
+  // has to be stated there rather than assumed from the runner image.
+  const setup = job.steps.find((step) => String(step.uses).startsWith('actions/setup-node@'));
+  assert.ok(setup, 'the host acceptance job configures Node');
+  const configured = String(setup.with?.['node-version']);
+  assert.match(configured, /matrix\.node/, 'the per-host Node choice must be read by the setup step');
+  assert.ok(configured.includes(`'${DEFAULT_NODE}'`), `the fallback must be ${DEFAULT_NODE}, not an image default`);
 });
 
 test('the unit test job provisions both official-Include fixtures and requires them', () => {
