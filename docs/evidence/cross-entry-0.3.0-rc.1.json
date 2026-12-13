@@ -1,0 +1,4458 @@
+{
+  "host": "0.3.0-rc.1",
+  "packageVersion": "0.3.0",
+  "tarball": "dist/dsh-evolution-0.3.0.tgz",
+  "tarballSha256": "cce3feca2f75063ed4498ccb7a7c8d64cced6187d95aad988570d6d54d5e481e",
+  "contentSha256": "8398eabec403e970388aa859a445994999d2d2010d4a25817963a76b4996e708",
+  "node": "v26.15.0",
+  "platform": "darwin-arm64",
+  "work": "<work>",
+  "hostLiveApply": "disabled",
+  "startedAt": "2026-12-13T11:52:45.859Z",
+  "steps": [
+    {
+      "name": "host-install",
+      "at": "2026-12-13T11:52:49.318Z",
+      "ok": true,
+      "code": 0,
+      "tail": [
+        "  @deepseek-ai/dsh-web-frontend@0.3.0-rc.1",
+        "  @deepseek-ai/dsh-workspace-changes@0.3.0-rc.1",
+        "  @deepseek-ai/dsh@0.3.0-rc.1",
+        "Done in 3.3s using pnpm v11.26.0"
+      ]
+    },
+    {
+      "name": "plugin-add",
+      "at": "2026-12-13T11:52:49.931Z",
+      "ok": true,
+      "code": 0,
+      "tail": [
+        "  Virtual store is at:             node_modules/.pnpm",
+        "Progress: resolved 4, reused 4, downloaded 0, added 4, done",
+        "Done in 403ms using pnpm v11.26.0"
+      ]
+    },
+    {
+      "name": "profile-lists-bundle",
+      "at": "2026-12-13T11:52:49.931Z",
+      "ok": true,
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "dsh-evolution"
+      ]
+    },
+    {
+      "name": "doctor-cli",
+      "at": "2026-12-13T11:52:50.061Z",
+      "ok": true,
+      "status": "degraded",
+      "exitCode": 1,
+      "hostVersion": "0.3.0-rc.1",
+      "verified": true,
+      "degraded": 2,
+      "blocked": 0
+    },
+    {
+      "name": "core-flow",
+      "at": "2026-12-13T11:52:53.077Z",
+      "ok": true,
+      "toolCount": 12,
+      "tools": [
+        "evolution_canary_observe",
+        "evolution_doctor",
+        "evolution_history",
+        "evolution_maintain",
+        "evolution_measure",
+        "evolution_plan",
+        "evolution_probe",
+        "evolution_promote",
+        "evolution_propose",
+        "evolution_revert",
+        "evolution_runtime_inspect",
+        "evolution_trial"
+      ],
+      "steps": [
+        {
+          "name": "runtime-stable",
+          "ok": true
+        },
+        {
+          "name": "evolution_doctor",
+          "ok": true
+        },
+        {
+          "name": "evolution_history",
+          "ok": true
+        },
+        {
+          "name": "evolution_maintain",
+          "ok": true
+        },
+        {
+          "name": "evolution_runtime_inspect",
+          "ok": true
+        },
+        {
+          "name": "evolution_propose",
+          "ok": true,
+          "phase": "proposed"
+        },
+        {
+          "name": "experience-recall",
+          "ok": true,
+          "matched": 0,
+          "limits": {
+            "maxEntries": 3,
+            "maxRecords": 12,
+            "maxText": 160,
+            "maxEvidenceRefs": 2,
+            "maxConsidered": 2000
+          }
+        },
+        {
+          "name": "evolution_runtime_inspect",
+          "ok": true
+        },
+        {
+          "name": "pre-trial-host-drift",
+          "ok": true
+        },
+        {
+          "name": "evolution_trial",
+          "ok": true,
+          "phase": "trial"
+        },
+        {
+          "name": "evolution_measure",
+          "ok": true,
+          "phase": "measured"
+        },
+        {
+          "name": "evolution_revert",
+          "ok": true,
+          "phase": "reverted",
+          "runtimeRecovered": true
+        },
+        {
+          "name": "evolution_runtime_inspect",
+          "ok": true
+        }
+      ],
+      "reverted": true,
+      "signatureDiff": {},
+      "memoryPersisted": true
+    },
+    {
+      "name": "lifecycle-verify",
+      "at": "2026-12-13T11:52:54.832Z",
+      "ok": true,
+      "result": {
+        "action": "verify",
+        "application": "applied",
+        "restartReason": null,
+        "mountedBefore": true,
+        "mountedAfter": true,
+        "selected": true,
+        "toolCount": 12,
+        "memoryUnchanged": true,
+        "liveApplyBefore": false,
+        "liveApplyAfter": false
+      }
+    },
+    {
+      "name": "lifecycle-disable",
+      "at": "2026-12-13T11:52:56.331Z",
+      "ok": true,
+      "result": {
+        "action": "disable",
+        "application": "restart-required",
+        "restartReason": "no-hmr",
+        "mountedBefore": true,
+        "mountedAfter": true,
+        "selected": false,
+        "toolCount": 12,
+        "memoryUnchanged": true,
+        "liveApplyBefore": false,
+        "liveApplyAfter": false
+      }
+    },
+    {
+      "name": "lifecycle-enable",
+      "at": "2026-12-13T11:52:57.796Z",
+      "ok": true,
+      "result": {
+        "action": "enable",
+        "application": "restart-required",
+        "restartReason": "no-hmr",
+        "mountedBefore": false,
+        "mountedAfter": false,
+        "selected": true,
+        "toolCount": 0,
+        "memoryUnchanged": true,
+        "liveApplyBefore": false,
+        "liveApplyAfter": false
+      }
+    },
+    {
+      "name": "lifecycle-verify",
+      "at": "2026-12-13T11:52:59.298Z",
+      "ok": true,
+      "result": {
+        "action": "verify",
+        "application": "applied",
+        "restartReason": null,
+        "mountedBefore": true,
+        "mountedAfter": true,
+        "selected": true,
+        "toolCount": 12,
+        "memoryUnchanged": true,
+        "liveApplyBefore": false,
+        "liveApplyAfter": false
+      }
+    },
+    {
+      "name": "plugin-remove",
+      "at": "2026-12-13T11:52:59.718Z",
+      "ok": true,
+      "code": 0,
+      "tail": [
+        "",
+        "Already up to date",
+        "Done in 235ms using pnpm v11.26.0"
+      ]
+    },
+    {
+      "name": "body-after-uninstall",
+      "at": "2026-12-13T11:53:01.156Z",
+      "ok": true,
+      "result": {
+        "bodyOk": true,
+        "evolutionAbsent": true,
+        "evolutionTools": 0
+      }
+    },
+    {
+      "name": "plugin-reinstall",
+      "at": "2026-12-13T11:53:01.777Z",
+      "ok": true,
+      "code": 0,
+      "tail": [
+        "  Virtual store is at:             node_modules/.pnpm",
+        "Progress: resolved 4, reused 4, downloaded 0, added 4, done",
+        "Done in 401ms using pnpm v11.26.0"
+      ]
+    },
+    {
+      "name": "core-flow-after-reinstall",
+      "at": "2026-12-13T11:53:04.564Z",
+      "ok": true,
+      "toolCount": 12,
+      "reverted": true,
+      "memoryEntriesBefore": 1,
+      "memoryEntriesAfter": 1,
+      "existingMemoryRetained": true,
+      "signatureDiff": {}
+    },
+    {
+      "name": "cli-upgrade",
+      "at": "2026-12-13T11:53:05.463Z",
+      "ok": true,
+      "code": 0,
+      "installedVersion": "0.3.1",
+      "tail": [
+        "+",
+        "Progress: resolved 5, reused 1, downloaded 1, added 1, done",
+        "Done in 315ms using pnpm v11.26.0"
+      ]
+    },
+    {
+      "name": "host-after-upgrade",
+      "at": "2026-12-13T11:53:07.057Z",
+      "ok": true,
+      "result": {
+        "action": "verify",
+        "application": "applied",
+        "restartReason": null,
+        "mountedBefore": true,
+        "mountedAfter": true,
+        "selected": true,
+        "toolCount": 12,
+        "memoryUnchanged": true,
+        "liveApplyBefore": false,
+        "liveApplyAfter": false
+      }
+    },
+    {
+      "name": "cli-rollback",
+      "at": "2026-12-13T11:53:07.601Z",
+      "ok": true,
+      "code": 0,
+      "installedVersion": "0.3.0",
+      "tail": [
+        "+",
+        "Progress: resolved 5, reused 2, downloaded 0, added 1, done",
+        "Done in 313ms using pnpm v11.26.0"
+      ]
+    },
+    {
+      "name": "host-after-rollback",
+      "at": "2026-12-13T11:53:09.169Z",
+      "ok": true,
+      "result": {
+        "action": "verify",
+        "application": "applied",
+        "restartReason": null,
+        "mountedBefore": true,
+        "mountedAfter": true,
+        "selected": true,
+        "toolCount": 12,
+        "memoryUnchanged": true,
+        "liveApplyBefore": false,
+        "liveApplyAfter": false
+      }
+    },
+    {
+      "name": "promotion-promote",
+      "at": "2026-12-13T11:53:11.976Z",
+      "ok": true,
+      "steps": [
+        {
+          "name": "runtime-stable",
+          "ok": true
+        },
+        {
+          "name": "evolution_propose",
+          "ok": true,
+          "phase": "proposed"
+        },
+        {
+          "name": "evolution_trial",
+          "ok": true,
+          "phase": "trial"
+        },
+        {
+          "name": "event:promotion_probe_stable",
+          "ok": true
+        },
+        {
+          "name": "evolution_measure",
+          "ok": true,
+          "phase": "measured"
+        },
+        {
+          "name": "evolution_promote",
+          "ok": false,
+          "phase": "awaiting-owner-confirmation"
+        },
+        {
+          "name": "evolution_promote",
+          "ok": true,
+          "phase": "canary-observing"
+        },
+        {
+          "name": "event:promotion_probe_stable",
+          "ok": true
+        },
+        {
+          "name": "evolution_canary_observe",
+          "ok": true,
+          "phase": "canary-observing"
+        }
+      ],
+      "committed": {
+        "pluginName": "dsh-evolution-promoted-d872c01317a2",
+        "pluginPath": "$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-d872c01317a2",
+        "moduleUrl": "file://$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-d872c01317a2/lib/index.js",
+        "adapter": "official-include",
+        "rowId": "evolution-promoted-d872c01317a2",
+        "archivePath": "$DSH_HOME/storages/evolution/archive/experiments/exp-mxlsboxt-1-3ed46110.md",
+        "presetId": "evolution",
+        "journalPath": "$DSH_HOME/storages/evolution/promotion/journal.json",
+        "promotionTimestamp": "2026-12-13T11:53:11.838Z",
+        "healthObservationWindow": 2
+      }
+    },
+    {
+      "name": "promotion-restart-and-rollback",
+      "at": "2026-12-13T11:53:14.653Z",
+      "ok": true,
+      "steps": [
+        {
+          "name": "event:promotion_probe_stable",
+          "ok": true
+        },
+        {
+          "name": "runtime-stable",
+          "ok": true
+        },
+        {
+          "name": "evolution_propose",
+          "ok": true,
+          "phase": "proposed"
+        },
+        {
+          "name": "evolution_trial",
+          "ok": true,
+          "phase": "trial"
+        },
+        {
+          "name": "event:promotion_probe_rollback",
+          "ok": true
+        },
+        {
+          "name": "evolution_measure",
+          "ok": true,
+          "phase": "measured"
+        },
+        {
+          "name": "evolution_promote",
+          "ok": false,
+          "phase": "awaiting-owner-confirmation"
+        },
+        {
+          "name": "evolution_promote",
+          "ok": true,
+          "phase": "canary-observing"
+        },
+        {
+          "name": "event:promotion_probe_rollback",
+          "ok": true
+        },
+        {
+          "name": "evolution_canary_observe",
+          "ok": false,
+          "phase": "rolled-back"
+        }
+      ],
+      "startupPhase": "stable",
+      "rolledBack": {
+        "pluginName": "dsh-evolution-promoted-d6ddad448edb",
+        "pluginPath": "$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-d6ddad448edb",
+        "moduleUrl": "file://$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-d6ddad448edb/lib/index.js",
+        "adapter": "official-include",
+        "rowId": "evolution-promoted-d6ddad448edb",
+        "archivePath": "$DSH_HOME/storages/evolution/archive/experiments/exp-mxlsbqy0-1-19d74678.md",
+        "presetId": "evolution",
+        "journalPath": "$DSH_HOME/storages/evolution/promotion/journal.json",
+        "promotionTimestamp": "2026-12-13T11:53:14.443Z",
+        "healthObservationWindow": 2
+      }
+    },
+    {
+      "name": "promotion-verify",
+      "at": "2026-12-13T11:53:15.774Z",
+      "ok": true,
+      "steps": [
+        {
+          "name": "event:promotion_probe_stable",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "name": "experiment-seed",
+      "at": "2026-12-13T11:53:19.255Z",
+      "ok": true,
+      "phase": "seed",
+      "experimentId": "exp-mxlsbuh4-1-97d6dd82",
+      "toolCount": 12,
+      "crossCheck": {
+        "ok": true,
+        "checks": {
+          "verificationExcluded": true,
+          "workflowFailuresPreserved": true,
+          "safetyPreflight": true,
+          "baselineTargetFailed": true,
+          "baselineControlSucceeded": true,
+          "candidateTargetSucceeded": true,
+          "candidateControlSucceeded": true,
+          "measureBenefit": true,
+          "canarySettled": true
+        },
+        "baseline": {
+          "total": 6,
+          "errors": 3,
+          "target": {
+            "total": 3,
+            "errors": 3
+          },
+          "control": {
+            "total": 3,
+            "errors": 0
+          }
+        },
+        "candidate": {
+          "total": 6,
+          "errors": 0,
+          "target": {
+            "total": 3,
+            "errors": 0
+          },
+          "control": {
+            "total": 3,
+            "errors": 0
+          }
+        },
+        "failure": []
+      }
+    },
+    {
+      "name": "experiment-invalid",
+      "at": "2026-12-13T11:53:22.742Z",
+      "ok": true,
+      "phase": "invalid",
+      "experimentId": "exp-mxlsbx6e-1-3f5fc7c5",
+      "toolCount": 12,
+      "crossCheck": {
+        "ok": true,
+        "checks": {
+          "safetyPreflight": true,
+          "baselineTargetFailed": true,
+          "candidateTargetUnimproved": true,
+          "gatesRefused": true,
+          "runtimeRecovered": true,
+          "claimReleased": true,
+          "strategyRefused": true
+        },
+        "baseline": {
+          "total": 6,
+          "errors": 3,
+          "target": {
+            "total": 3,
+            "errors": 3
+          },
+          "control": {
+            "total": 3,
+            "errors": 0
+          }
+        },
+        "candidate": {
+          "total": 6,
+          "errors": 3,
+          "target": {
+            "total": 3,
+            "errors": 3
+          },
+          "control": {
+            "total": 3,
+            "errors": 0
+          }
+        },
+        "failure": []
+      }
+    },
+    {
+      "name": "experiment-restart",
+      "at": "2026-12-13T11:53:23.878Z",
+      "ok": true,
+      "phase": "restart",
+      "experimentId": "exp-mxlsbuh4-1-97d6dd82",
+      "toolCount": 12,
+      "crossCheck": {
+        "ok": true,
+        "checks": {
+          "promotedToolExecuted": true,
+          "startupSettled": true,
+          "sharedConclusion": true,
+          "planSettled": true,
+          "durableEvidence": true
+        },
+        "failure": []
+      }
+    },
+    {
+      "name": "experiment-regression",
+      "at": "2026-12-13T11:53:27.204Z",
+      "ok": true,
+      "phase": "regression",
+      "experimentId": "exp-mxlsc0r1-1-16cbad95",
+      "toolCount": 12,
+      "crossCheck": {
+        "ok": true,
+        "checks": {
+          "safetyPreflight": true,
+          "baselineTargetFailed": true,
+          "baselineControlSucceeded": true,
+          "candidateTargetSucceeded": true,
+          "candidateControlRegressed": true,
+          "promotionRefused": true,
+          "runtimeRecovered": true
+        },
+        "baseline": {
+          "total": 6,
+          "errors": 3,
+          "target": {
+            "total": 3,
+            "errors": 3
+          },
+          "control": {
+            "total": 3,
+            "errors": 0
+          }
+        },
+        "candidate": {
+          "total": 6,
+          "errors": 3,
+          "target": {
+            "total": 3,
+            "errors": 0
+          },
+          "control": {
+            "total": 3,
+            "errors": 3
+          }
+        },
+        "failure": []
+      }
+    },
+    {
+      "name": "cross-entry-publish",
+      "at": "2026-12-13T11:53:33.053Z",
+      "ok": true,
+      "ids": {
+        "stable": "evolution-promoted-3effc1b9ac85",
+        "desktopOnly": "evolution-promoted-1c390c813d80",
+        "incompatible": "evolution-promoted-4be5daef70b2"
+      },
+      "approvedProfiles": [
+        "acp",
+        "web"
+      ],
+      "stable": {
+        "committedAt": "2026-12-13T11:53:29.998Z",
+        "promotionTimestamp": "2026-12-13T11:53:29.857Z",
+        "decision": "benefit",
+        "canary": {
+          "healthObservationWindow": 2,
+          "observations": 2,
+          "startupVerified": true
+        }
+      },
+      "desktopOnlySharedStatus": "desktop-only",
+      "incompatibleRequiredServices": [
+        "evolution"
+      ],
+      "indexUpdatedAt": "2026-12-13T11:53:33.027Z",
+      "services": {
+        "evolution": true,
+        "dynamicCordisRunner": true,
+        "tools": true
+      }
+    },
+    {
+      "name": "cross-entry-consumer",
+      "at": "2026-12-13T11:53:34.210Z",
+      "ok": true,
+      "profile": "web",
+      "kernelPresent": false,
+      "evolutionTools": 0,
+      "observedIndexUpdatedAt": "2026-12-13T11:53:33.027Z",
+      "indexUpdatedAt": "2026-12-13T11:53:33.027Z",
+      "rows": [
+        {
+          "id": "evolution-promoted-3effc1b9ac85",
+          "status": "active",
+          "reason": null,
+          "activatedAt": "2026-12-13T11:53:34.066Z",
+          "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+          "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+        },
+        {
+          "id": "evolution-promoted-4be5daef70b2",
+          "status": "skipped-incompatible",
+          "reason": "missing-service",
+          "activatedAt": null,
+          "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+          "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+        }
+      ],
+      "markerHits": {
+        "evolution-promoted-3effc1b9ac85": 1,
+        "evolution-promoted-4be5daef70b2": 0
+      },
+      "services": {
+        "evolution": false,
+        "dynamicCordisRunner": true,
+        "tools": true,
+        "evolutionExperience": true
+      }
+    },
+    {
+      "name": "cross-entry-consumer-restart",
+      "at": "2026-12-13T11:53:35.351Z",
+      "ok": true,
+      "rows": [
+        {
+          "id": "evolution-promoted-3effc1b9ac85",
+          "status": "active",
+          "reason": null,
+          "activatedAt": "2026-12-13T11:53:35.223Z",
+          "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+          "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+        },
+        {
+          "id": "evolution-promoted-4be5daef70b2",
+          "status": "skipped-incompatible",
+          "reason": "missing-service",
+          "activatedAt": null,
+          "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+          "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+        }
+      ],
+      "markerHits": {
+        "evolution-promoted-3effc1b9ac85": 1,
+        "evolution-promoted-4be5daef70b2": 0
+      },
+      "firstActivatedAt": "2026-12-13T11:53:34.066Z",
+      "secondActivatedAt": "2026-12-13T11:53:35.223Z"
+    },
+    {
+      "name": "cross-entry-consumer-kernel",
+      "at": "2026-12-13T11:53:36.547Z",
+      "ok": true,
+      "kernelPresent": true,
+      "evolutionTools": 12,
+      "rows": [
+        {
+          "id": "evolution-promoted-3effc1b9ac85",
+          "status": "disabled",
+          "reason": "publisher-profile",
+          "activatedAt": null,
+          "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+          "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+        },
+        {
+          "id": "evolution-promoted-4be5daef70b2",
+          "status": "disabled",
+          "reason": "publisher-profile",
+          "activatedAt": null,
+          "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+          "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+        }
+      ],
+      "markerHits": {
+        "evolution-promoted-3effc1b9ac85": 1
+      }
+    },
+    {
+      "name": "cross-entry-tampered-source",
+      "at": "2026-12-13T11:53:37.687Z",
+      "ok": true,
+      "rows": [
+        {
+          "id": "evolution-promoted-3effc1b9ac85",
+          "status": "skipped-invalid",
+          "reason": "source-digest-mismatch",
+          "activatedAt": null,
+          "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+          "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+        },
+        {
+          "id": "evolution-promoted-4be5daef70b2",
+          "status": "skipped-incompatible",
+          "reason": "missing-service",
+          "activatedAt": null,
+          "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+          "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+        }
+      ]
+    },
+    {
+      "name": "cross-entry-revoke",
+      "at": "2026-12-13T11:53:38.920Z",
+      "ok": true,
+      "code": 0,
+      "tail": [
+        "  ],",
+        "  \"restartGuidance\": \"Restart the consumer profile(s) web to unload a plugin that was revoked for that profile (ACP: start a new session; Web: restart the entry). HMR stays off; revocation alone cannot unload an already-mounted plugin.\"",
+        "}"
+      ]
+    },
+    {
+      "name": "cross-entry-enable",
+      "at": "2026-12-13T11:53:40.165Z",
+      "ok": true,
+      "code": 0,
+      "tail": [
+        "  ],",
+        "  \"restartGuidance\": \"Restart the consumer profile(s) web to load a plugin that is eligible again after operator enable (ACP: start a new session; Web: restart the entry). HMR stays off; the consumer only re-evaluates eligibility at start.\"",
+        "}"
+      ]
+    },
+    {
+      "name": "cross-entry-revalidation",
+      "at": "2026-12-13T11:53:43.587Z",
+      "ok": true,
+      "rows": [
+        {
+          "id": "evolution-promoted-3effc1b9ac85",
+          "status": "pending-revalidation",
+          "reason": "host-version-mismatch",
+          "activatedAt": null,
+          "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+          "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+        },
+        {
+          "id": "evolution-promoted-4be5daef70b2",
+          "status": "skipped-incompatible",
+          "reason": "missing-service",
+          "activatedAt": null,
+          "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+          "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+        }
+      ]
+    },
+    {
+      "name": "cross-entry-review-pending-revalidation",
+      "at": "2026-12-13T11:53:43.587Z",
+      "ok": true,
+      "summary": {
+        "phase": "review-pending",
+        "readOnly": true,
+        "status": "pending-revalidation",
+        "indexRecordCount": 2,
+        "truncated": false,
+        "primary": "revalidate",
+        "kind": "revalidate",
+        "hasBlockingStableIssue": true,
+        "incomplete": false,
+        "record": {
+          "id": "evolution-promoted-3effc1b9ac85",
+          "experimentId": "exp-mxlsc2tv-1-bc5e9bb2",
+          "pluginName": "dsh-evolution-promoted-3effc1b9ac85",
+          "approvedProfiles": [
+            "acp",
+            "web"
+          ],
+          "status": "pending-revalidation",
+          "action": "revalidate",
+          "source": "verified",
+          "value": {
+            "tier": "usage-unknown",
+            "installed": false,
+            "invoked": null,
+            "workflowInvocations": null,
+            "verificationInvocations": null,
+            "unattributedInvocations": null,
+            "capabilityAssessment": "unknown",
+            "experimentBenefit": false,
+            "benefitProvenance": "unproven",
+            "benefitBasis": "trial registered an executable marker and the durable restart gate is pending",
+            "productionBenefit": false,
+            "productionEvidence": null,
+            "usageSource": null,
+            "reasons": [
+              "no usage evidence was supplied for this plugin",
+              "no paired workflow comparison is recorded for this promotion; the benefit basis is caller-supplied evidence only"
+            ]
+          },
+          "hostCompatible": false,
+          "hostReason": "host-version-mismatch",
+          "revalidationGenerations": 0,
+          "publishedAt": "2026-12-13T11:53:30.067Z",
+          "host": {
+            "dsh": "9.9.9-simulated-upgrade",
+            "cordis": "4.2.0",
+            "include": "1.2.0",
+            "node": "v26.15.0",
+            "verifiedAt": "2026-12-13T11:53:29.838Z"
+          },
+          "profiles": [],
+          "reasons": [
+            "recorded host does not match the live host (host-version-mismatch)"
+          ]
+        },
+        "nextActions": [
+          {
+            "action": "revalidate",
+            "recordId": "evolution-promoted-3effc1b9ac85",
+            "why": "The record was verified on DSH 9.9.9-simulated-upgrade; the live host does not match (host-version-mismatch); verify it on a real isolated host instead of assuming compatibility.",
+            "evidence": "A real isolated-host cross-entry verification report for this exact plugin id and sourceSha256 on the current host.",
+            "command": "node \"/private$DSH_HOME/profiles/web/node_modules/dsh-evolution/scripts/shared-plugins.mjs\" revalidate --evidence <evidence.json>",
+            "forbidden": [
+              "edit or regenerate the promoted plugin source",
+              "weaken the recorded host identity"
+            ]
+          },
+          {
+            "action": "repair-stable",
+            "recordId": "evolution-promoted-4be5daef70b2",
+            "why": "acp: unverified (consumer-state-absent)",
+            "rootCauseHint": "read the consumer failure reason and the recorded experience before proposing the smallest fix"
+          },
+          {
+            "action": "operator-action",
+            "code": "usage-projection-absent",
+            "recordId": null,
+            "why": "no usage projection has been written for this data root (shared-plugins/usage.json is absent); all 2 published record(s) in scope are unmeasured (no projection exists for this data root); zero invocations for the affected records cannot be treated as measured while this gap remains; already recorded positive counts stay facts, and this never authorizes a retirement",
+            "issues": [
+              "absent"
+            ],
+            "status": "absent",
+            "missingRecordCount": 2,
+            "requiresOwnerAction": true,
+            "command": "node '/private$DSH_HOME/profiles/web/node_modules/dsh-evolution/docs/audit/replay/capability-usage.mjs' --home '$DSH_HOME' --data-root '$DSH_HOME/storages/evolution' --write --assessments '$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json'",
+            "templateCommand": "node '/private$DSH_HOME/profiles/web/node_modules/dsh-evolution/docs/audit/replay/capability-usage.mjs' --home '$DSH_HOME' --data-root '$DSH_HOME/storages/evolution' --template '$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json'",
+            "assessments": {
+              "flag": "--assessments",
+              "required": false,
+              "path": "$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json",
+              "templateFlag": "--template",
+              "format": "{ \"assessments\": { \"<recordId>\": \"unknown\" }, \"records\": [ ... ] }",
+              "note": "Generate the template with the template command, review each record, and edit assessments.<recordId> to \"self-contained\" or \"workflow-relevant\" where the source proves it. An unedited template (every value \"unknown\") is equivalent to no assessments file: capabilityAssessment stays \"unknown\" and no retirement recommendation can follow."
+            }
+          }
+        ],
+        "indexDigest": "7b22b24a7fceae4fc882b85c8c18600f9d962bb33f3b0b34f89562b88255f0f3",
+        "indexDigestAfter": "7b22b24a7fceae4fc882b85c8c18600f9d962bb33f3b0b34f89562b88255f0f3",
+        "steps": [
+          {
+            "name": "evolution_plan",
+            "ok": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "cross-entry-acp-install",
+      "at": "2026-12-13T11:53:45.319Z",
+      "ok": true,
+      "code": 0,
+      "tail": [
+        "  Virtual store is at:             node_modules/.pnpm",
+        "Progress: resolved 4, reused 4, downloaded 0, added 4, done",
+        "Done in 398ms using pnpm v11.26.0"
+      ]
+    },
+    {
+      "name": "cross-entry-acp-consumer",
+      "at": "2026-12-13T11:53:47.800Z",
+      "ok": true,
+      "profile": "acp",
+      "kernelPresent": false,
+      "evolutionTools": 0,
+      "observedIndexUpdatedAt": "2026-12-13T11:53:33.027Z",
+      "indexUpdatedAt": "2026-12-13T11:53:33.027Z",
+      "rows": [
+        {
+          "id": "evolution-promoted-3effc1b9ac85",
+          "status": "active",
+          "reason": null,
+          "activatedAt": "2026-12-13T11:53:46.244Z",
+          "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+          "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+        },
+        {
+          "id": "evolution-promoted-4be5daef70b2",
+          "status": "skipped-incompatible",
+          "reason": "missing-service",
+          "activatedAt": null,
+          "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+          "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+        }
+      ],
+      "markerHits": {
+        "evolution-promoted-3effc1b9ac85": 1,
+        "evolution-promoted-4be5daef70b2": 0
+      },
+      "services": {
+        "evolution": false,
+        "dynamicCordisRunner": false,
+        "tools": true,
+        "evolutionExperience": true
+      }
+    },
+    {
+      "name": "cross-entry-review-active",
+      "at": "2026-12-13T11:53:48.915Z",
+      "ok": true,
+      "summary": {
+        "phase": "review-active",
+        "readOnly": true,
+        "status": "incompatible",
+        "indexRecordCount": 2,
+        "truncated": false,
+        "primary": "repair-stable",
+        "kind": "repair-stable",
+        "hasBlockingStableIssue": true,
+        "incomplete": false,
+        "record": {
+          "id": "evolution-promoted-3effc1b9ac85",
+          "experimentId": "exp-mxlsc2tv-1-bc5e9bb2",
+          "pluginName": "dsh-evolution-promoted-3effc1b9ac85",
+          "approvedProfiles": [
+            "acp",
+            "web"
+          ],
+          "status": "active",
+          "action": null,
+          "source": "verified",
+          "value": {
+            "tier": "usage-unknown",
+            "installed": true,
+            "invoked": null,
+            "workflowInvocations": null,
+            "verificationInvocations": null,
+            "unattributedInvocations": null,
+            "capabilityAssessment": "unknown",
+            "experimentBenefit": false,
+            "benefitProvenance": "unproven",
+            "benefitBasis": "trial registered an executable marker and the durable restart gate is pending",
+            "productionBenefit": false,
+            "productionEvidence": null,
+            "usageSource": null,
+            "reasons": [
+              "no usage evidence was supplied for this plugin",
+              "no paired workflow comparison is recorded for this promotion; the benefit basis is caller-supplied evidence only"
+            ]
+          },
+          "hostCompatible": true,
+          "hostReason": null,
+          "revalidationGenerations": 0,
+          "publishedAt": "2026-12-13T11:53:30.067Z",
+          "host": {
+            "dsh": "0.3.0-rc.1",
+            "cordis": "4.2.0",
+            "include": "1.2.0",
+            "node": "v26.15.0",
+            "verifiedAt": "2026-12-13T11:53:29.838Z"
+          },
+          "profiles": [
+            {
+              "profile": "acp",
+              "status": "active",
+              "reason": null,
+              "current": true
+            },
+            {
+              "profile": "web",
+              "status": "active",
+              "reason": null,
+              "current": true
+            }
+          ],
+          "reasons": []
+        },
+        "nextActions": [
+          {
+            "action": "repair-stable",
+            "recordId": "evolution-promoted-4be5daef70b2",
+            "why": "acp: incompatible (missing-service)",
+            "rootCauseHint": "read the consumer failure reason and the recorded experience before proposing the smallest fix"
+          },
+          {
+            "action": "operator-action",
+            "code": "usage-projection-absent",
+            "recordId": null,
+            "why": "no usage projection has been written for this data root (shared-plugins/usage.json is absent); all 2 published record(s) in scope are unmeasured (no projection exists for this data root); zero invocations for the affected records cannot be treated as measured while this gap remains; already recorded positive counts stay facts, and this never authorizes a retirement",
+            "issues": [
+              "absent"
+            ],
+            "status": "absent",
+            "missingRecordCount": 2,
+            "requiresOwnerAction": true,
+            "command": "node '/private$DSH_HOME/profiles/web/node_modules/dsh-evolution/docs/audit/replay/capability-usage.mjs' --home '$DSH_HOME' --data-root '$DSH_HOME/storages/evolution' --write --assessments '$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json'",
+            "templateCommand": "node '/private$DSH_HOME/profiles/web/node_modules/dsh-evolution/docs/audit/replay/capability-usage.mjs' --home '$DSH_HOME' --data-root '$DSH_HOME/storages/evolution' --template '$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json'",
+            "assessments": {
+              "flag": "--assessments",
+              "required": false,
+              "path": "$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json",
+              "templateFlag": "--template",
+              "format": "{ \"assessments\": { \"<recordId>\": \"unknown\" }, \"records\": [ ... ] }",
+              "note": "Generate the template with the template command, review each record, and edit assessments.<recordId> to \"self-contained\" or \"workflow-relevant\" where the source proves it. An unedited template (every value \"unknown\") is equivalent to no assessments file: capabilityAssessment stays \"unknown\" and no retirement recommendation can follow."
+            }
+          }
+        ],
+        "indexDigest": "7a4e2b972a379bef19e43e3c56352e08b27e900b8083f2289c3a2204cb23c0db",
+        "indexDigestAfter": "7a4e2b972a379bef19e43e3c56352e08b27e900b8083f2289c3a2204cb23c0db",
+        "steps": [
+          {
+            "name": "evolution_plan",
+            "ok": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "cross-entry-revalidate-adopt",
+      "at": "2026-12-13T11:53:49.006Z",
+      "ok": true,
+      "code": 0,
+      "adoptedFrom": "pending-revalidation",
+      "tail": "{\"ok\":true,\"adopted\":[{\"id\":\"evolution-promoted-3effc1b9ac85\",\"profiles\":[\"acp\",\"web\"],\"hostIdentityUpdated\":true,\"status\":\"updated\"}],\"host\":{\"dsh\":\"0.3.0-rc.1\",\"cordis\":\"4.2.0\",\"include\":\"1.2.0\",\"node\":\"v26.15.0\"},\"evidenceSha256\":\"e3488ff055aefb1a2f52b8ec6e175dd9e86b8f7b87bb42e2fe31ed405f3c54f6\",\"pendingRestartProfiles\":[\"acp\",\"web\"],\"pendingRestartDetails\":[{\"profile\":\"acp\",\"reason\":\"index-stale\"},{\"profile\":\"web\",\"reason\":\"index-stale\"}],\"restartGuidance\":\"Restart the consumer profile(s) acp, web to load the current shared index (ACP: start a new session; Web: restart the entry). HMR stays off; a restart is the only way to unload an index that was already loaded.\"}"
+    },
+    {
+      "name": "cross-entry-review-revalidated",
+      "at": "2026-12-13T11:53:51.263Z",
+      "ok": true,
+      "summary": {
+        "phase": "review-revalidated",
+        "readOnly": true,
+        "status": "incompatible",
+        "indexRecordCount": 2,
+        "truncated": false,
+        "primary": "repair-stable",
+        "kind": "repair-stable",
+        "hasBlockingStableIssue": true,
+        "incomplete": false,
+        "record": {
+          "id": "evolution-promoted-3effc1b9ac85",
+          "experimentId": "exp-mxlsc2tv-1-bc5e9bb2",
+          "pluginName": "dsh-evolution-promoted-3effc1b9ac85",
+          "approvedProfiles": [
+            "acp",
+            "web"
+          ],
+          "status": "restart-required",
+          "action": "restart-consumer",
+          "source": "verified",
+          "value": {
+            "tier": "usage-unknown",
+            "installed": true,
+            "invoked": null,
+            "workflowInvocations": null,
+            "verificationInvocations": null,
+            "unattributedInvocations": null,
+            "capabilityAssessment": "unknown",
+            "experimentBenefit": false,
+            "benefitProvenance": "unproven",
+            "benefitBasis": "trial registered an executable marker and the durable restart gate is pending",
+            "productionBenefit": false,
+            "productionEvidence": null,
+            "usageSource": null,
+            "reasons": [
+              "no usage evidence was supplied for this plugin",
+              "no paired workflow comparison is recorded for this promotion; the benefit basis is caller-supplied evidence only"
+            ]
+          },
+          "hostCompatible": true,
+          "hostReason": null,
+          "revalidationGenerations": 1,
+          "publishedAt": "2026-12-13T11:53:30.067Z",
+          "host": {
+            "dsh": "0.3.0-rc.1",
+            "cordis": "4.2.0",
+            "include": "1.2.0",
+            "node": "v26.15.0",
+            "verifiedAt": "2026-12-13T11:53:48.996Z"
+          },
+          "profiles": [
+            {
+              "profile": "acp",
+              "status": "restart-required",
+              "reason": "index-changed-since-consumer-start",
+              "current": true
+            },
+            {
+              "profile": "web",
+              "status": "active",
+              "reason": null,
+              "current": true
+            }
+          ],
+          "reasons": [
+            "acp: restart-required (index-changed-since-consumer-start)"
+          ]
+        },
+        "nextActions": [
+          {
+            "action": "repair-stable",
+            "recordId": "evolution-promoted-4be5daef70b2",
+            "why": "acp: incompatible (missing-service)",
+            "rootCauseHint": "read the consumer failure reason and the recorded experience before proposing the smallest fix"
+          },
+          {
+            "action": "operator-action",
+            "code": "usage-projection-absent",
+            "recordId": null,
+            "why": "no usage projection has been written for this data root (shared-plugins/usage.json is absent); all 2 published record(s) in scope are unmeasured (no projection exists for this data root); zero invocations for the affected records cannot be treated as measured while this gap remains; already recorded positive counts stay facts, and this never authorizes a retirement",
+            "issues": [
+              "absent"
+            ],
+            "status": "absent",
+            "missingRecordCount": 2,
+            "requiresOwnerAction": true,
+            "command": "node '/private$DSH_HOME/profiles/web/node_modules/dsh-evolution/docs/audit/replay/capability-usage.mjs' --home '$DSH_HOME' --data-root '$DSH_HOME/storages/evolution' --write --assessments '$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json'",
+            "templateCommand": "node '/private$DSH_HOME/profiles/web/node_modules/dsh-evolution/docs/audit/replay/capability-usage.mjs' --home '$DSH_HOME' --data-root '$DSH_HOME/storages/evolution' --template '$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json'",
+            "assessments": {
+              "flag": "--assessments",
+              "required": false,
+              "path": "$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json",
+              "templateFlag": "--template",
+              "format": "{ \"assessments\": { \"<recordId>\": \"unknown\" }, \"records\": [ ... ] }",
+              "note": "Generate the template with the template command, review each record, and edit assessments.<recordId> to \"self-contained\" or \"workflow-relevant\" where the source proves it. An unedited template (every value \"unknown\") is equivalent to no assessments file: capabilityAssessment stays \"unknown\" and no retirement recommendation can follow."
+            }
+          },
+          {
+            "action": "restart-consumer",
+            "recordId": "evolution-promoted-3effc1b9ac85",
+            "why": "acp: restart-required (index-changed-since-consumer-start)"
+          }
+        ],
+        "indexDigest": "3dd5b94d739bcf7da18489d95d56a5a2835c58c5f20e8103f8d21ad7d5f2b121",
+        "indexDigestAfter": "3dd5b94d739bcf7da18489d95d56a5a2835c58c5f20e8103f8d21ad7d5f2b121",
+        "steps": [
+          {
+            "name": "evolution_plan",
+            "ok": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "doctor-final",
+      "at": "2026-12-13T11:53:51.540Z",
+      "ok": true,
+      "status": "degraded",
+      "exitCode": 1,
+      "findings": [
+        {
+          "id": "runtime.capabilities",
+          "level": "not-evaluated",
+          "summary": "Live Cordis capabilities are not observable outside a running host session."
+        },
+        {
+          "id": "runtime.registration",
+          "level": "not-evaluated",
+          "summary": "Live tool registration is not observable outside a running host session."
+        },
+        {
+          "id": "runtime.internal-api",
+          "level": "not-evaluated",
+          "summary": "Introspection probes were not exercised outside a running host session."
+        },
+        {
+          "id": "promotion.sharing",
+          "level": "degraded",
+          "summary": "Shared plugins are published, with 0 compatibility problem(s), 0 failed and 2 inactive consumer activation(s). Consumer profile(s) acp have not loaded the current shared index and still need a restart."
+        },
+        {
+          "id": "promotion.usage",
+          "level": "degraded",
+          "summary": "no usage projection has been written for this data root (shared-plugins/usage.json is absent); all 2 published record(s) in scope are unmeasured because no projection exists for this data root. Recorded positive counts remain facts."
+        }
+      ]
+    }
+  ],
+  "experienceEvolution": {
+    "seed": {
+      "ok": true,
+      "phase": "seed",
+      "experimentId": "exp-mxlsbuh4-1-97d6dd82",
+      "toolCount": 12,
+      "store": {
+        "before": {
+          "events": 7,
+          "knowledge": 5
+        },
+        "after": {
+          "events": 11,
+          "knowledge": 6
+        },
+        "seededFailures": 4,
+        "baselineWorkflowEvents": 0,
+        "occurrencesAfterBaseline": 4
+      },
+      "plan": {
+        "selected": {
+          "problemKey": "tool probe healthcheck",
+          "problem": "tool probe healthcheck",
+          "occurrences": 4,
+          "failureModes": [],
+          "attribution": "unattributed",
+          "origin": "unknown",
+          "observedAttempts": 4,
+          "observedSuccesses": 0,
+          "observedFailureRate": 1,
+          "rateBasis": "observed-window",
+          "loss": null,
+          "improvement": "tool",
+          "hook": null,
+          "baselinePath": null,
+          "verificationKind": "capability-probe",
+          "improvementReason": "未观测到可替代的恢复路径；通过官方工具注册补齐能力，并以隔离 Trial 验证。",
+          "regressionCount": 0,
+          "firstSeen": "2026-12-13T11:53:16.871Z",
+          "lastSeen": "2026-12-13T11:53:16.874Z",
+          "evidenceRefs": [
+            "observations:2ecb01d1ae7f66f7bee0a652de7a79fe9884701a70dcd7c9af9dde3ec07f9324",
+            "observations:bc05205891d5171ca8ade92f11fa514f4bb544ce0ad312937c0cbe771caef833",
+            "observations:ddda96be68f047542f41748b60041a32bda794c5681c49518de486208d3d46a6"
+          ],
+          "priorAttempts": [],
+          "provenIneffective": [],
+          "knownResolution": null,
+          "applicability": {
+            "dsh": "0.3.0-rc.1",
+            "cordis": "4.2.0",
+            "evolution": "0.3.0"
+          },
+          "applicabilityVerified": true,
+          "requiresNewHypothesis": false,
+          "risk": "low",
+          "whyCordisPlugin": "通过官方 Cordis 工具注册补齐缺失能力，再以隔离 Trial 验证。",
+          "expectedImprovement": "提高 tool probe healthcheck 的 successRate 并降低 errorCount；probeControlStable 对照不得回归。",
+          "acceptanceMetrics": [
+            {
+              "name": "successRate",
+              "direction": "higher"
+            },
+            {
+              "name": "errorCount",
+              "direction": "lower"
+            },
+            {
+              "name": "probeControlStable",
+              "direction": "stable"
+            }
+          ],
+          "rollbackConditions": [
+            "任一 acceptance metric 相比基线变差时回滚 tool probe healthcheck 的变更",
+            "probeControlStable 出现回归时立即回滚",
+            "dispose 后运行时恢复校验未通过时回滚并保留现场"
+          ],
+          "score": 0.5833,
+          "experienceRecall": {
+            "query": {
+              "problem": "tool probe healthcheck",
+              "target": "tool probe healthcheck",
+              "tokens": 3
+            },
+            "resolved": [],
+            "failures": [
+              {
+                "source": "knowledge",
+                "key": "knowledge:d433057f96e43b75f01654fdd1db59f6",
+                "problem": "official operation failure host operation failure",
+                "scope": "tool probe healthcheck",
+                "issueType": "",
+                "strategy": "",
+                "failureMode": "",
+                "rootCause": "",
+                "recoveryStatus": "",
+                "recoveryTool": "",
+                "state": "LEARNING",
+                "lastOutcome": "failure",
+                "decision": "failure",
+                "successCount": 0,
+                "failureCount": 4,
+                "successRate": 0,
+                "fitnessMean": null,
+                "regressionCount": 0,
+                "occurrences": 4,
+                "firstSeen": "2026-12-13T11:53:16.871Z",
+                "lastSeen": "2026-12-13T11:53:16.874Z",
+                "evidenceRefs": [
+                  "observations:2ecb01d1ae7f66f7bee0a652de7a79fe9884701a70dcd7c9af9dde3ec07f9324",
+                  "observations:bc05205891d5171ca8ade92f11fa514f4bb544ce0ad312937c0cbe771caef833"
+                ],
+                "prevention": "",
+                "coverage": 1,
+                "exact": false,
+                "score": 0.6
+              }
+            ],
+            "candidates": [],
+            "duplicate": null,
+            "advice": [
+              "failed: prior attempts did not succeed (official operation failure host operation failure); require a new hypothesis with new evidence before repeating."
+            ],
+            "counts": {
+              "matched": 1,
+              "returned": 1,
+              "duplicates": 0
+            },
+            "sources": [
+              {
+                "source": "failure-memory",
+                "considered": 3,
+                "scanned": 3,
+                "matched": 0,
+                "duplicates": 0,
+                "dropped": 0,
+                "truncated": false,
+                "available": true
+              },
+              {
+                "source": "shared-knowledge",
+                "considered": 6,
+                "scanned": 6,
+                "matched": 1,
+                "duplicates": 0,
+                "dropped": 0,
+                "truncated": false,
+                "available": true
+              },
+              {
+                "source": "knowledge",
+                "considered": 6,
+                "scanned": 6,
+                "matched": 0,
+                "duplicates": 0,
+                "dropped": 0,
+                "truncated": false,
+                "available": true
+              }
+            ],
+            "unavailable": [],
+            "sourceErrors": [],
+            "truncated": false,
+            "limits": {
+              "maxEntries": 3,
+              "maxRecords": 12,
+              "maxText": 160,
+              "maxEvidenceRefs": 2,
+              "maxConsidered": 2000
+            }
+          }
+        },
+        "problemKey": "tool probe healthcheck",
+        "occurrences": 4,
+        "versions": {
+          "host": "0.3.0-rc.1",
+          "cordis": "4.2.0",
+          "evolution": "0.3.0"
+        },
+        "sources": {
+          "shared": 6,
+          "failureMemory": 3,
+          "truncated": false,
+          "errors": []
+        }
+      },
+      "probes": {
+        "baseline": {
+          "scenarioDigest": "sha256:8aa67fc47930d3205ce42b082303d7f0c1855fd4075163a920bb1e6d75975f75",
+          "safety": {
+            "checked": true,
+            "policy": "official-concurrency-safe",
+            "steps": [
+              {
+                "name": "probe_healthcheck",
+                "role": "target"
+              },
+              {
+                "name": "probe_control",
+                "role": "control"
+              }
+            ],
+            "absent": []
+          },
+          "samples": [
+            {
+              "index": 0,
+              "name": "probe_healthcheck",
+              "role": "target",
+              "repetition": 0,
+              "callId": null,
+              "isError": true,
+              "code": "TOOL_ERROR",
+              "valueDigest": null,
+              "at": null
+            },
+            {
+              "index": 1,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 0,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518",
+              "at": null
+            },
+            {
+              "index": 2,
+              "name": "probe_healthcheck",
+              "role": "target",
+              "repetition": 1,
+              "callId": null,
+              "isError": true,
+              "code": "TOOL_ERROR",
+              "valueDigest": null,
+              "at": null
+            },
+            {
+              "index": 3,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 1,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518",
+              "at": null
+            },
+            {
+              "index": 4,
+              "name": "probe_healthcheck",
+              "role": "target",
+              "repetition": 2,
+              "callId": null,
+              "isError": true,
+              "code": "TOOL_ERROR",
+              "valueDigest": null,
+              "at": null
+            },
+            {
+              "index": 5,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 2,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518",
+              "at": null
+            }
+          ],
+          "summary": {
+            "total": 6,
+            "errors": 3,
+            "target": {
+              "total": 3,
+              "errors": 3
+            },
+            "control": {
+              "total": 3,
+              "errors": 0
+            }
+          }
+        },
+        "candidate": {
+          "scenarioDigest": "sha256:8aa67fc47930d3205ce42b082303d7f0c1855fd4075163a920bb1e6d75975f75",
+          "safety": {
+            "checked": true,
+            "policy": "official-concurrency-safe",
+            "steps": [
+              {
+                "name": "probe_healthcheck",
+                "role": "target"
+              },
+              {
+                "name": "probe_control",
+                "role": "control"
+              }
+            ],
+            "absent": []
+          },
+          "samples": [
+            {
+              "index": 0,
+              "name": "probe_healthcheck",
+              "role": "target",
+              "repetition": 0,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:132cddbdfa77ff08110ae7f43fa40b839ddb3b7ceb54a4eb8b8b6b4a691e1ea0",
+              "at": null
+            },
+            {
+              "index": 1,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 0,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518",
+              "at": null
+            },
+            {
+              "index": 2,
+              "name": "probe_healthcheck",
+              "role": "target",
+              "repetition": 1,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:132cddbdfa77ff08110ae7f43fa40b839ddb3b7ceb54a4eb8b8b6b4a691e1ea0",
+              "at": null
+            },
+            {
+              "index": 3,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 1,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518",
+              "at": null
+            },
+            {
+              "index": 4,
+              "name": "probe_healthcheck",
+              "role": "target",
+              "repetition": 2,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:132cddbdfa77ff08110ae7f43fa40b839ddb3b7ceb54a4eb8b8b6b4a691e1ea0",
+              "at": null
+            },
+            {
+              "index": 5,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 2,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518",
+              "at": null
+            }
+          ],
+          "summary": {
+            "total": 6,
+            "errors": 0,
+            "target": {
+              "total": 3,
+              "errors": 0
+            },
+            "control": {
+              "total": 3,
+              "errors": 0
+            }
+          }
+        }
+      },
+      "measure": {
+        "gates": {
+          "realBenefit": true,
+          "measuredEvidence": true,
+          "repeatable": true,
+          "regressionTest": true,
+          "reversible": true,
+          "cleanupEvidence": true,
+          "noOrphans": true,
+          "runtimeRecovered": false,
+          "eligible": true
+        },
+        "decision": {
+          "version": 1,
+          "kind": "benefit",
+          "source": "measure",
+          "at": "2026-12-13T11:53:18.949Z",
+          "observationAt": "2026-12-13T11:53:18.944Z",
+          "eligible": true,
+          "reasons": [
+            "measured behavior improved and the correctness control stayed stable"
+          ],
+          "gates": {
+            "realBenefit": true,
+            "measuredEvidence": true,
+            "repeatable": true,
+            "regressionTest": true,
+            "reversible": true,
+            "cleanupEvidence": true,
+            "noOrphans": true,
+            "runtimeRecovered": false
+          },
+          "probe": {
+            "benefit": true,
+            "regression": false,
+            "controlStable": true,
+            "repeatable": true,
+            "targetImproved": 1,
+            "scenarioId": "experience-evolution-seed-v1",
+            "scenarioDigest": "sha256:8aa67fc47930d3205ce42b082303d7f0c1855fd4075163a920bb1e6d75975f75",
+            "sampleDigest": {
+              "baseline": "sha256:488f6d9045460a6679631718a66cd2fe16c5b18acb9671988d544adcac6a6e4d",
+              "candidate": "sha256:cfe1ff6a80c168f31fc6873879ccab2d3b36172a7d414a953df051bb65515837"
+            }
+          }
+        },
+        "beforeMetrics": {
+          "successRate": 0.5,
+          "errorCount": 3
+        },
+        "afterMetrics": {
+          "successRate": 1,
+          "errorCount": 0
+        },
+        "comparison": {
+          "benefit": true,
+          "benefitKind": "tool-improvement",
+          "workflowBenefit": false,
+          "regression": false,
+          "controlStable": true,
+          "repeatable": true,
+          "targetImproved": 1,
+          "measurementInvalid": false,
+          "transportFailed": false,
+          "unmeasured": false,
+          "before": {
+            "executions": 6,
+            "successes": 3,
+            "errors": 3,
+            "successRate": 0.5,
+            "transports": {
+              "direct": 6,
+              "run_code": 0
+            },
+            "transportFailed": false,
+            "unmeasured": false,
+            "outputUnmeasurable": false,
+            "perStep": [
+              {
+                "index": 0,
+                "step": "probe_healthcheck",
+                "role": "target",
+                "executions": 3,
+                "successes": 0,
+                "errors": 3,
+                "codes": [
+                  "TOOL_ERROR"
+                ],
+                "digests": []
+              },
+              {
+                "index": 1,
+                "step": "probe_control",
+                "role": "control",
+                "executions": 3,
+                "successes": 3,
+                "errors": 0,
+                "codes": [],
+                "digests": [
+                  "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518"
+                ]
+              }
+            ]
+          },
+          "after": {
+            "executions": 6,
+            "successes": 6,
+            "errors": 0,
+            "successRate": 1,
+            "transports": {
+              "direct": 6,
+              "run_code": 0
+            },
+            "transportFailed": false,
+            "unmeasured": false,
+            "outputUnmeasurable": false,
+            "perStep": [
+              {
+                "index": 0,
+                "step": "probe_healthcheck",
+                "role": "target",
+                "executions": 3,
+                "successes": 3,
+                "errors": 0,
+                "codes": [],
+                "digests": [
+                  "sha256:132cddbdfa77ff08110ae7f43fa40b839ddb3b7ceb54a4eb8b8b6b4a691e1ea0"
+                ]
+              },
+              {
+                "index": 1,
+                "step": "probe_control",
+                "role": "control",
+                "executions": 3,
+                "successes": 3,
+                "errors": 0,
+                "codes": [],
+                "digests": [
+                  "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518"
+                ]
+              }
+            ]
+          },
+          "beforeMetrics": {
+            "successRate": 0.5,
+            "errorCount": 3
+          },
+          "afterMetrics": {
+            "successRate": 1,
+            "errorCount": 0
+          },
+          "sampleDigest": {
+            "baseline": "sha256:488f6d9045460a6679631718a66cd2fe16c5b18acb9671988d544adcac6a6e4d",
+            "candidate": "sha256:cfe1ff6a80c168f31fc6873879ccab2d3b36172a7d414a953df051bb65515837"
+          },
+          "reasons": [],
+          "steps": [
+            {
+              "index": 0,
+              "step": "probe_healthcheck",
+              "role": "target",
+              "executions": 3,
+              "baselineSuccesses": 0,
+              "candidateSuccesses": 3
+            },
+            {
+              "index": 1,
+              "step": "probe_control",
+              "role": "control",
+              "executions": 3,
+              "baselineSuccesses": 3,
+              "candidateSuccesses": 3
+            }
+          ]
+        }
+      },
+      "canary": {
+        "first": "canary-observing",
+        "second": "stable"
+      },
+      "refused": null,
+      "revert": null,
+      "trialGone": null,
+      "duplicateProposal": null,
+      "claimReleased": null,
+      "conclusionRecallable": null,
+      "promotedTool": null,
+      "startupPhase": null,
+      "history": null,
+      "planSettled": null,
+      "durableEvidence": null,
+      "controlRestored": null
+    },
+    "invalid": {
+      "ok": true,
+      "phase": "invalid",
+      "experimentId": "exp-mxlsbx6e-1-3f5fc7c5",
+      "toolCount": 12,
+      "store": {
+        "before": {
+          "events": 13,
+          "knowledge": 8
+        },
+        "after": {
+          "events": 17,
+          "knowledge": 9
+        },
+        "seededFailures": 4
+      },
+      "plan": null,
+      "probes": {
+        "baseline": {
+          "scenarioDigest": "sha256:08332ced6216d66a4259369928fba3b9d20fb4c998d0eb6a69220addfd69b599",
+          "safety": {
+            "checked": true,
+            "policy": "official-concurrency-safe",
+            "steps": [
+              {
+                "name": "probe_invalid_fix",
+                "role": "target"
+              },
+              {
+                "name": "probe_control",
+                "role": "control"
+              }
+            ],
+            "absent": []
+          },
+          "samples": [
+            {
+              "index": 0,
+              "name": "probe_invalid_fix",
+              "role": "target",
+              "repetition": 0,
+              "callId": null,
+              "isError": true,
+              "code": "TOOL_ERROR",
+              "valueDigest": null,
+              "at": null
+            },
+            {
+              "index": 1,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 0,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518",
+              "at": null
+            },
+            {
+              "index": 2,
+              "name": "probe_invalid_fix",
+              "role": "target",
+              "repetition": 1,
+              "callId": null,
+              "isError": true,
+              "code": "TOOL_ERROR",
+              "valueDigest": null,
+              "at": null
+            },
+            {
+              "index": 3,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 1,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518",
+              "at": null
+            },
+            {
+              "index": 4,
+              "name": "probe_invalid_fix",
+              "role": "target",
+              "repetition": 2,
+              "callId": null,
+              "isError": true,
+              "code": "TOOL_ERROR",
+              "valueDigest": null,
+              "at": null
+            },
+            {
+              "index": 5,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 2,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518",
+              "at": null
+            }
+          ],
+          "summary": {
+            "total": 6,
+            "errors": 3,
+            "target": {
+              "total": 3,
+              "errors": 3
+            },
+            "control": {
+              "total": 3,
+              "errors": 0
+            }
+          }
+        },
+        "candidate": {
+          "scenarioDigest": "sha256:08332ced6216d66a4259369928fba3b9d20fb4c998d0eb6a69220addfd69b599",
+          "safety": {
+            "checked": true,
+            "policy": "official-concurrency-safe",
+            "steps": [
+              {
+                "name": "probe_invalid_fix",
+                "role": "target"
+              },
+              {
+                "name": "probe_control",
+                "role": "control"
+              }
+            ],
+            "absent": []
+          },
+          "samples": [
+            {
+              "index": 0,
+              "name": "probe_invalid_fix",
+              "role": "target",
+              "repetition": 0,
+              "callId": null,
+              "isError": true,
+              "code": "TOOL_ERROR",
+              "valueDigest": null,
+              "at": null
+            },
+            {
+              "index": 1,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 0,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518",
+              "at": null
+            },
+            {
+              "index": 2,
+              "name": "probe_invalid_fix",
+              "role": "target",
+              "repetition": 1,
+              "callId": null,
+              "isError": true,
+              "code": "TOOL_ERROR",
+              "valueDigest": null,
+              "at": null
+            },
+            {
+              "index": 3,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 1,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518",
+              "at": null
+            },
+            {
+              "index": 4,
+              "name": "probe_invalid_fix",
+              "role": "target",
+              "repetition": 2,
+              "callId": null,
+              "isError": true,
+              "code": "TOOL_ERROR",
+              "valueDigest": null,
+              "at": null
+            },
+            {
+              "index": 5,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 2,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518",
+              "at": null
+            }
+          ],
+          "summary": {
+            "total": 6,
+            "errors": 3,
+            "target": {
+              "total": 3,
+              "errors": 3
+            },
+            "control": {
+              "total": 3,
+              "errors": 0
+            }
+          }
+        }
+      },
+      "measure": {
+        "gates": {
+          "realBenefit": false,
+          "measuredEvidence": false,
+          "repeatable": true,
+          "regressionTest": true,
+          "reversible": true,
+          "cleanupEvidence": true,
+          "noOrphans": true,
+          "runtimeRecovered": false,
+          "eligible": false
+        },
+        "decision": {
+          "version": 1,
+          "kind": "no-benefit",
+          "source": "measure",
+          "at": "2026-12-13T11:53:22.454Z",
+          "observationAt": "2026-12-13T11:53:22.448Z",
+          "eligible": false,
+          "reasons": [
+            "candidate did not improve any target step over the baseline"
+          ],
+          "gates": {
+            "realBenefit": false,
+            "measuredEvidence": false,
+            "repeatable": true,
+            "regressionTest": true,
+            "reversible": true,
+            "cleanupEvidence": true,
+            "noOrphans": true,
+            "runtimeRecovered": false
+          },
+          "probe": {
+            "benefit": false,
+            "regression": false,
+            "controlStable": true,
+            "repeatable": true,
+            "targetImproved": 0,
+            "scenarioId": "experience-evolution-invalid-v1",
+            "scenarioDigest": "sha256:08332ced6216d66a4259369928fba3b9d20fb4c998d0eb6a69220addfd69b599",
+            "sampleDigest": {
+              "baseline": "sha256:af3e49555854bd0964c203549ae4f19ee519a3527307262239390af999a3002c",
+              "candidate": "sha256:567aa2747268d4510598f1939942fdb53fcb4a3dbb15f024f355916f6bf198c6"
+            }
+          }
+        },
+        "comparison": {
+          "benefit": false,
+          "benefitKind": null,
+          "workflowBenefit": false,
+          "regression": false,
+          "controlStable": true,
+          "repeatable": true,
+          "targetImproved": 0,
+          "measurementInvalid": false,
+          "transportFailed": false,
+          "unmeasured": false,
+          "before": {
+            "executions": 6,
+            "successes": 3,
+            "errors": 3,
+            "successRate": 0.5,
+            "transports": {
+              "direct": 6,
+              "run_code": 0
+            },
+            "transportFailed": false,
+            "unmeasured": false,
+            "outputUnmeasurable": false,
+            "perStep": [
+              {
+                "index": 0,
+                "step": "probe_invalid_fix",
+                "role": "target",
+                "executions": 3,
+                "successes": 0,
+                "errors": 3,
+                "codes": [
+                  "TOOL_ERROR"
+                ],
+                "digests": []
+              },
+              {
+                "index": 1,
+                "step": "probe_control",
+                "role": "control",
+                "executions": 3,
+                "successes": 3,
+                "errors": 0,
+                "codes": [],
+                "digests": [
+                  "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518"
+                ]
+              }
+            ]
+          },
+          "after": {
+            "executions": 6,
+            "successes": 3,
+            "errors": 3,
+            "successRate": 0.5,
+            "transports": {
+              "direct": 6,
+              "run_code": 0
+            },
+            "transportFailed": false,
+            "unmeasured": false,
+            "outputUnmeasurable": false,
+            "perStep": [
+              {
+                "index": 0,
+                "step": "probe_invalid_fix",
+                "role": "target",
+                "executions": 3,
+                "successes": 0,
+                "errors": 3,
+                "codes": [
+                  "TOOL_ERROR"
+                ],
+                "digests": []
+              },
+              {
+                "index": 1,
+                "step": "probe_control",
+                "role": "control",
+                "executions": 3,
+                "successes": 3,
+                "errors": 0,
+                "codes": [],
+                "digests": [
+                  "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518"
+                ]
+              }
+            ]
+          },
+          "beforeMetrics": {
+            "successRate": 0.5,
+            "errorCount": 3
+          },
+          "afterMetrics": {
+            "successRate": 0.5,
+            "errorCount": 3
+          },
+          "sampleDigest": {
+            "baseline": "sha256:af3e49555854bd0964c203549ae4f19ee519a3527307262239390af999a3002c",
+            "candidate": "sha256:567aa2747268d4510598f1939942fdb53fcb4a3dbb15f024f355916f6bf198c6"
+          },
+          "reasons": [
+            "candidate did not improve any target step over the baseline"
+          ],
+          "steps": [
+            {
+              "index": 0,
+              "step": "probe_invalid_fix",
+              "role": "target",
+              "executions": 3,
+              "baselineSuccesses": 0,
+              "candidateSuccesses": 0
+            },
+            {
+              "index": 1,
+              "step": "probe_control",
+              "role": "control",
+              "executions": 3,
+              "baselineSuccesses": 3,
+              "candidateSuccesses": 3
+            }
+          ]
+        }
+      },
+      "canary": null,
+      "refused": {
+        "reason": "promotion-gate",
+        "phase": "measured"
+      },
+      "revert": {
+        "ok": true,
+        "runtimeRecovered": true
+      },
+      "trialGone": {
+        "dynamicPlugins": 0,
+        "claimsReleased": true
+      },
+      "duplicateProposal": {
+        "reason": "strategy-already-proven-ineffective",
+        "strategyFingerprint": "d387e503e0f6ebd2"
+      },
+      "claimReleased": true,
+      "conclusionRecallable": true,
+      "promotedTool": null,
+      "startupPhase": null,
+      "history": null,
+      "planSettled": null,
+      "durableEvidence": null,
+      "controlRestored": null
+    },
+    "restart": {
+      "ok": true,
+      "phase": "restart",
+      "experimentId": "exp-mxlsbuh4-1-97d6dd82",
+      "toolCount": 12,
+      "store": null,
+      "plan": {
+        "settled": true,
+        "selected": null,
+        "noneReason": "insufficient-evidence",
+        "rejectedResolved": true
+      },
+      "probes": {},
+      "measure": null,
+      "canary": null,
+      "refused": null,
+      "revert": null,
+      "trialGone": null,
+      "duplicateProposal": null,
+      "claimReleased": null,
+      "conclusionRecallable": null,
+      "promotedTool": {
+        "name": "probe_healthcheck",
+        "executed": true,
+        "markerMatched": true
+      },
+      "startupPhase": "none",
+      "history": {
+        "sharedSources": 1,
+        "successes": 3,
+        "records": {
+          "resolved": 2,
+          "failures": 3,
+          "candidates": 1
+        }
+      },
+      "planSettled": true,
+      "durableEvidence": {
+        "sidecar": true,
+        "markdown": true,
+        "scenarioDigest": true,
+        "decision": true,
+        "applicability": {
+          "dsh": "0.3.0-rc.1",
+          "cordis": "4.2.0"
+        }
+      },
+      "controlRestored": null
+    },
+    "regression": {
+      "ok": true,
+      "phase": "regression",
+      "experimentId": "exp-mxlsc0r1-1-16cbad95",
+      "toolCount": 12,
+      "store": {
+        "before": {
+          "events": 19,
+          "knowledge": 11
+        },
+        "after": {
+          "events": 22,
+          "knowledge": 12
+        },
+        "seededFailures": 3
+      },
+      "plan": null,
+      "probes": {
+        "baseline": {
+          "scenarioDigest": "sha256:f73894378ad75e709b4027f04451bee5bbcdad859f1d3bdc5b457999f8008572",
+          "safety": {
+            "checked": true,
+            "policy": "official-concurrency-safe",
+            "steps": [
+              {
+                "name": "probe_regression_fix",
+                "role": "target"
+              },
+              {
+                "name": "probe_control",
+                "role": "control"
+              }
+            ],
+            "absent": []
+          },
+          "samples": [
+            {
+              "index": 0,
+              "name": "probe_regression_fix",
+              "role": "target",
+              "repetition": 0,
+              "callId": null,
+              "isError": true,
+              "code": "TOOL_ERROR",
+              "valueDigest": null,
+              "at": null
+            },
+            {
+              "index": 1,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 0,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518",
+              "at": null
+            },
+            {
+              "index": 2,
+              "name": "probe_regression_fix",
+              "role": "target",
+              "repetition": 1,
+              "callId": null,
+              "isError": true,
+              "code": "TOOL_ERROR",
+              "valueDigest": null,
+              "at": null
+            },
+            {
+              "index": 3,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 1,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518",
+              "at": null
+            },
+            {
+              "index": 4,
+              "name": "probe_regression_fix",
+              "role": "target",
+              "repetition": 2,
+              "callId": null,
+              "isError": true,
+              "code": "TOOL_ERROR",
+              "valueDigest": null,
+              "at": null
+            },
+            {
+              "index": 5,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 2,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518",
+              "at": null
+            }
+          ],
+          "summary": {
+            "total": 6,
+            "errors": 3,
+            "target": {
+              "total": 3,
+              "errors": 3
+            },
+            "control": {
+              "total": 3,
+              "errors": 0
+            }
+          }
+        },
+        "candidate": {
+          "scenarioDigest": "sha256:f73894378ad75e709b4027f04451bee5bbcdad859f1d3bdc5b457999f8008572",
+          "safety": {
+            "checked": true,
+            "policy": "official-concurrency-safe",
+            "steps": [
+              {
+                "name": "probe_regression_fix",
+                "role": "target"
+              },
+              {
+                "name": "probe_control",
+                "role": "control"
+              }
+            ],
+            "absent": []
+          },
+          "samples": [
+            {
+              "index": 0,
+              "name": "probe_regression_fix",
+              "role": "target",
+              "repetition": 0,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:1df962a43b0be475209e07e385f33df4280964053b9f79d7caac48bda24fe697",
+              "at": null
+            },
+            {
+              "index": 1,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 0,
+              "callId": null,
+              "isError": true,
+              "code": "TOOL_ERROR",
+              "valueDigest": null,
+              "at": null
+            },
+            {
+              "index": 2,
+              "name": "probe_regression_fix",
+              "role": "target",
+              "repetition": 1,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:1df962a43b0be475209e07e385f33df4280964053b9f79d7caac48bda24fe697",
+              "at": null
+            },
+            {
+              "index": 3,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 1,
+              "callId": null,
+              "isError": true,
+              "code": "TOOL_ERROR",
+              "valueDigest": null,
+              "at": null
+            },
+            {
+              "index": 4,
+              "name": "probe_regression_fix",
+              "role": "target",
+              "repetition": 2,
+              "callId": null,
+              "isError": false,
+              "code": null,
+              "valueDigest": "sha256:1df962a43b0be475209e07e385f33df4280964053b9f79d7caac48bda24fe697",
+              "at": null
+            },
+            {
+              "index": 5,
+              "name": "probe_control",
+              "role": "control",
+              "repetition": 2,
+              "callId": null,
+              "isError": true,
+              "code": "TOOL_ERROR",
+              "valueDigest": null,
+              "at": null
+            }
+          ],
+          "summary": {
+            "total": 6,
+            "errors": 3,
+            "target": {
+              "total": 3,
+              "errors": 0
+            },
+            "control": {
+              "total": 3,
+              "errors": 3
+            }
+          }
+        }
+      },
+      "measure": {
+        "gates": {
+          "realBenefit": false,
+          "measuredEvidence": false,
+          "repeatable": true,
+          "regressionTest": false,
+          "reversible": true,
+          "cleanupEvidence": true,
+          "noOrphans": true,
+          "runtimeRecovered": false,
+          "eligible": false
+        },
+        "decision": {
+          "version": 1,
+          "kind": "regression",
+          "source": "measure",
+          "at": "2026-12-13T11:53:27.086Z",
+          "observationAt": "2026-12-13T11:53:27.081Z",
+          "eligible": false,
+          "reasons": [
+            "probe_control: candidate succeeded 0/3 vs baseline 3/3",
+            "probe_control: correctness control no longer succeeds"
+          ],
+          "gates": {
+            "realBenefit": false,
+            "measuredEvidence": false,
+            "repeatable": true,
+            "regressionTest": false,
+            "reversible": true,
+            "cleanupEvidence": true,
+            "noOrphans": true,
+            "runtimeRecovered": false
+          },
+          "probe": {
+            "benefit": false,
+            "regression": true,
+            "controlStable": false,
+            "repeatable": true,
+            "targetImproved": 1,
+            "scenarioId": "experience-evolution-regression-v1",
+            "scenarioDigest": "sha256:f73894378ad75e709b4027f04451bee5bbcdad859f1d3bdc5b457999f8008572",
+            "sampleDigest": {
+              "baseline": "sha256:69369adbbfb90d664377edf1f462f583ee5529608680b5e4550ee49fe0285b9c",
+              "candidate": "sha256:200870b712b964c6d43908a026fae6c4e43e1f03c5d218267db571b8ce3103bb"
+            }
+          }
+        },
+        "comparison": {
+          "benefit": false,
+          "benefitKind": null,
+          "workflowBenefit": false,
+          "regression": true,
+          "controlStable": false,
+          "repeatable": true,
+          "targetImproved": 1,
+          "measurementInvalid": false,
+          "transportFailed": false,
+          "unmeasured": false,
+          "before": {
+            "executions": 6,
+            "successes": 3,
+            "errors": 3,
+            "successRate": 0.5,
+            "transports": {
+              "direct": 6,
+              "run_code": 0
+            },
+            "transportFailed": false,
+            "unmeasured": false,
+            "outputUnmeasurable": false,
+            "perStep": [
+              {
+                "index": 0,
+                "step": "probe_regression_fix",
+                "role": "target",
+                "executions": 3,
+                "successes": 0,
+                "errors": 3,
+                "codes": [
+                  "TOOL_ERROR"
+                ],
+                "digests": []
+              },
+              {
+                "index": 1,
+                "step": "probe_control",
+                "role": "control",
+                "executions": 3,
+                "successes": 3,
+                "errors": 0,
+                "codes": [],
+                "digests": [
+                  "sha256:58dea8d3047acca273b89ec2daa26abcd61abd219b43491357243ccb0d8ce518"
+                ]
+              }
+            ]
+          },
+          "after": {
+            "executions": 6,
+            "successes": 3,
+            "errors": 3,
+            "successRate": 0.5,
+            "transports": {
+              "direct": 6,
+              "run_code": 0
+            },
+            "transportFailed": false,
+            "unmeasured": false,
+            "outputUnmeasurable": false,
+            "perStep": [
+              {
+                "index": 0,
+                "step": "probe_regression_fix",
+                "role": "target",
+                "executions": 3,
+                "successes": 3,
+                "errors": 0,
+                "codes": [],
+                "digests": [
+                  "sha256:1df962a43b0be475209e07e385f33df4280964053b9f79d7caac48bda24fe697"
+                ]
+              },
+              {
+                "index": 1,
+                "step": "probe_control",
+                "role": "control",
+                "executions": 3,
+                "successes": 0,
+                "errors": 3,
+                "codes": [
+                  "TOOL_ERROR"
+                ],
+                "digests": []
+              }
+            ]
+          },
+          "beforeMetrics": {
+            "successRate": 0.5,
+            "errorCount": 3
+          },
+          "afterMetrics": {
+            "successRate": 0.5,
+            "errorCount": 3
+          },
+          "sampleDigest": {
+            "baseline": "sha256:69369adbbfb90d664377edf1f462f583ee5529608680b5e4550ee49fe0285b9c",
+            "candidate": "sha256:200870b712b964c6d43908a026fae6c4e43e1f03c5d218267db571b8ce3103bb"
+          },
+          "reasons": [
+            "probe_control: candidate succeeded 0/3 vs baseline 3/3",
+            "probe_control: correctness control no longer succeeds"
+          ],
+          "steps": [
+            {
+              "index": 0,
+              "step": "probe_regression_fix",
+              "role": "target",
+              "executions": 3,
+              "baselineSuccesses": 0,
+              "candidateSuccesses": 3
+            },
+            {
+              "index": 1,
+              "step": "probe_control",
+              "role": "control",
+              "executions": 3,
+              "baselineSuccesses": 3,
+              "candidateSuccesses": 0
+            }
+          ]
+        }
+      },
+      "canary": null,
+      "refused": {
+        "reason": "domain-evaluator-rollback",
+        "phase": "measured"
+      },
+      "revert": {
+        "ok": true,
+        "runtimeRecovered": true
+      },
+      "trialGone": {
+        "dynamicPlugins": 0,
+        "claimsReleased": true
+      },
+      "duplicateProposal": null,
+      "claimReleased": null,
+      "conclusionRecallable": null,
+      "promotedTool": null,
+      "startupPhase": null,
+      "history": null,
+      "planSettled": null,
+      "durableEvidence": null,
+      "controlRestored": true
+    }
+  },
+  "hostVersion": "0.3.0-rc.1",
+  "hostModules": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/cordis-plugin-include": "1.2.0",
+    "@deepseek-ai/cordis-plugin-loader": "1.2.0",
+    "@deepseek-ai/dsh": "0.3.0-rc.1",
+    "js-yaml": "4.3.3",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-cordis-host-runner": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-storage-json": "0.3.0-rc.1"
+  },
+  "doctor": {
+    "status": "degraded",
+    "coverage": {
+      "evaluated": [
+        "plugin.home",
+        "plugin.package",
+        "plugin.patch",
+        "plugin.support-matrix",
+        "host.install",
+        "host.profile-version-consistency",
+        "host.cli",
+        "host.version",
+        "host.modules",
+        "compat.legacy-adapters",
+        "capabilities.known-limits",
+        "data.root",
+        "state.memory",
+        "state.archives",
+        "state.event-bridge",
+        "migration.manifest",
+        "state.domain",
+        "state.ownership",
+        "data.key",
+        "promotion.journal",
+        "promotion.composition",
+        "promotion.pointer",
+        "promotion.sharing",
+        "promotion.usage"
+      ],
+      "notEvaluated": [
+        {
+          "id": "host.composition",
+          "reason": "profile is incomplete; doctor will not initialize it"
+        },
+        {
+          "id": "runtime.capabilities",
+          "reason": "cli mode without a live context"
+        },
+        {
+          "id": "runtime.registration",
+          "reason": "cli mode without a live context"
+        },
+        {
+          "id": "runtime.internal-api",
+          "reason": "cli mode without a live context"
+        },
+        {
+          "id": "state.retention-floor",
+          "reason": "not observable in this mode"
+        }
+      ]
+    },
+    "degradedCapabilities": [
+      {
+        "id": "evaluator-advisory",
+        "impact": "The domain evaluator records a decision and hard-vetoes a detected regression, but promotionGates remains the production authority; independent host baseline/test metrics are not wired in.",
+        "resolution": "Provide a DSH host surface that supplies independent baseline/test metrics for an experiment."
+      },
+      {
+        "id": "continuous-and-governance-not-wired",
+        "impact": "lib/dockyard-domain/continuous and lib/dockyard-domain/governance are pure domain modules covered by unit tests and are not started by the orchestrator live loop.",
+        "resolution": "Wire them into the live loop behind an explicit opt-in once the loop is designed."
+      },
+      {
+        "id": "host-only-promotion",
+        "impact": "Client halves are rejected; promoted host code runs through a cooperative Function(hostCode)() gate that is not a security sandbox.",
+        "resolution": "Requires an approval-aware durable composition contract from the host."
+      },
+      {
+        "id": "legacy-compat-adapters",
+        "impact": "lib/compat/legacy-startup-drift.js and the legacy preset/default-path handling stay present but disabled by default.",
+        "resolution": "Remove once no supported DSH layout publishes the legacy drift engine or preset layout."
+      },
+      {
+        "id": "internal-api-dependency",
+        "impact": "Two introspection surfaces are private to Cordis by its own rule: ctx.events._hooks (no public listener enumeration exists) and the ctx.reflect._getImpl() fallback (used only when the documented ctx.reflect.store + Context.isolate path is absent). FiberState.ACTIVE is not importable (const enum, erased at runtime), so ACTIVE is decided from documented lifecycle fields. The official loader/Include members used for the mounted promoted row (EntryTree.resolve/root, Entry.fiber/options/disabled) are public but undocumented.",
+        "resolution": "Replace ctx.events._hooks once the host publishes a public listener enumeration; every other surface already goes through a documented or explicitly classified path recorded in lib/cordis-compat.js."
+      }
+    ],
+    "levels": {
+      "plugin.home": "ok",
+      "plugin.package": "ok",
+      "plugin.patch": "ok",
+      "plugin.support-matrix": "ok",
+      "host.install": "ok",
+      "host.profile-version-consistency": "ok",
+      "host.cli": "ok",
+      "host.version": "ok",
+      "host.modules": "ok",
+      "host.composition": "not-evaluated",
+      "runtime.capabilities": "not-evaluated",
+      "runtime.registration": "not-evaluated",
+      "runtime.internal-api": "not-evaluated",
+      "compat.legacy-adapters": "ok",
+      "capabilities.known-limits": "ok",
+      "data.root": "degraded",
+      "state.memory": "ok",
+      "state.archives": "ok",
+      "state.event-bridge": "ok",
+      "migration.manifest": "ok",
+      "state.domain": "ok",
+      "state.retention-floor": "not-evaluated",
+      "state.ownership": "ok",
+      "data.key": "degraded",
+      "promotion.journal": "ok",
+      "promotion.composition": "ok",
+      "promotion.pointer": "ok",
+      "promotion.sharing": "ok",
+      "promotion.usage": "ok"
+    },
+    "findings": [
+      {
+        "id": "host.composition",
+        "level": "not-evaluated",
+        "summary": "The composed loader tree was not dumped because the profile is not fully initialized."
+      },
+      {
+        "id": "runtime.capabilities",
+        "level": "not-evaluated",
+        "summary": "Live Cordis capabilities are not observable outside a running host session."
+      },
+      {
+        "id": "runtime.registration",
+        "level": "not-evaluated",
+        "summary": "Live tool registration is not observable outside a running host session."
+      },
+      {
+        "id": "runtime.internal-api",
+        "level": "not-evaluated",
+        "summary": "Introspection probes were not exercised outside a running host session."
+      },
+      {
+        "id": "data.root",
+        "level": "degraded",
+        "summary": "The Evolution data root is not initialized yet: data root is not initialized yet (created on first run)."
+      },
+      {
+        "id": "state.retention-floor",
+        "level": "not-evaluated",
+        "summary": "Event log retention continuity: domain-unverified."
+      },
+      {
+        "id": "data.key",
+        "level": "degraded",
+        "summary": "The event bridge key is absent; no key-derived MAC is on disk (every artifact is absent or empty), so the next start creates the key, exactly as the runtime does whenever the path is free."
+      }
+    ]
+  },
+  "memoryShaAfterCore": "e5ad97fc4d9d0ab4a36ce366de5ea605aa1a08b34e94f7d5e6c86595f9cff3a2",
+  "memoryShaBeforeUninstall": "e5ad97fc4d9d0ab4a36ce366de5ea605aa1a08b34e94f7d5e6c86595f9cff3a2",
+  "memoryEntriesAtUninstall": 1,
+  "memoryEntriesAfterReinstall": 1,
+  "memoryShaAfterReinstall": "b335e84b91c9983ce858ac4014b6d1fa9efdb985a63e1fcc6f6e436c29973c97",
+  "upgradeRollback": {
+    "from": "0.3.0",
+    "to": "0.3.1",
+    "preservedUserData": true
+  },
+  "promotion": {
+    "promote": {
+      "ok": true,
+      "committed": {
+        "pluginName": "dsh-evolution-promoted-d872c01317a2",
+        "pluginPath": "$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-d872c01317a2",
+        "moduleUrl": "file://$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-d872c01317a2/lib/index.js",
+        "adapter": "official-include",
+        "rowId": "evolution-promoted-d872c01317a2",
+        "archivePath": "$DSH_HOME/storages/evolution/archive/experiments/exp-mxlsboxt-1-3ed46110.md",
+        "presetId": "evolution",
+        "journalPath": "$DSH_HOME/storages/evolution/promotion/journal.json",
+        "promotionTimestamp": "2026-12-13T11:53:11.838Z",
+        "healthObservationWindow": 2
+      }
+    },
+    "restart-and-rollback": {
+      "ok": true,
+      "startupPhase": "stable",
+      "rolledBack": {
+        "pluginName": "dsh-evolution-promoted-d6ddad448edb",
+        "pluginPath": "$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-d6ddad448edb",
+        "moduleUrl": "file://$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-d6ddad448edb/lib/index.js",
+        "adapter": "official-include",
+        "rowId": "evolution-promoted-d6ddad448edb",
+        "archivePath": "$DSH_HOME/storages/evolution/archive/experiments/exp-mxlsbqy0-1-19d74678.md",
+        "presetId": "evolution",
+        "journalPath": "$DSH_HOME/storages/evolution/promotion/journal.json",
+        "promotionTimestamp": "2026-12-13T11:53:14.443Z",
+        "healthObservationWindow": 2
+      }
+    },
+    "verify": {
+      "ok": true
+    }
+  },
+  "crossEntry": {
+    "publisherProfile": "web",
+    "publisherProfileNote": "isolated host acceptance boots the full Evolution kernel on the web profile; no Desktop binary in CI",
+    "markers": {
+      "stable": "cross-entry/probe/stable",
+      "incompatible": "cross-entry/probe/incompatible"
+    },
+    "indexPath": "$DSH_HOME/storages/evolution/shared-plugins/published.json",
+    "index": {
+      "updatedAt": "2026-12-13T11:53:33.027Z",
+      "digest": "7a4e2b972a379bef19e43e3c56352e08b27e900b8083f2289c3a2204cb23c0db",
+      "records": [
+        {
+          "id": "evolution-promoted-3effc1b9ac85",
+          "approvedProfiles": [
+            "acp",
+            "web"
+          ],
+          "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+          "stable": {
+            "committedAt": "2026-12-13T11:53:29.998Z",
+            "promotionTimestamp": "2026-12-13T11:53:29.857Z",
+            "decision": "benefit",
+            "canary": {
+              "healthObservationWindow": 2,
+              "observations": 2,
+              "startupVerified": true
+            }
+          },
+          "host": {
+            "dsh": "0.3.0-rc.1",
+            "cordis": "4.2.0",
+            "include": "1.2.0",
+            "node": "v26.15.0",
+            "verifiedAt": "2026-12-13T11:53:29.838Z"
+          }
+        },
+        {
+          "id": "evolution-promoted-4be5daef70b2",
+          "approvedProfiles": [
+            "acp",
+            "web"
+          ],
+          "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+          "stable": {
+            "committedAt": "2026-12-13T11:53:32.960Z",
+            "promotionTimestamp": "2026-12-13T11:53:32.826Z",
+            "decision": "benefit",
+            "canary": {
+              "healthObservationWindow": 2,
+              "observations": 2,
+              "startupVerified": true
+            }
+          },
+          "host": {
+            "dsh": "0.3.0-rc.1",
+            "cordis": "4.2.0",
+            "include": "1.2.0",
+            "node": "v26.15.0",
+            "verifiedAt": "2026-12-13T11:53:32.807Z"
+          }
+        }
+      ]
+    },
+    "publish": {
+      "steps": [
+        {
+          "name": "runtime-stable",
+          "ok": true
+        },
+        {
+          "name": "evolution_propose",
+          "ok": true,
+          "phase": "proposed"
+        },
+        {
+          "name": "evolution_trial",
+          "ok": true,
+          "phase": "trial"
+        },
+        {
+          "name": "event:cross-entry/probe/stable",
+          "ok": true,
+          "listeners": 1,
+          "hits": 1
+        },
+        {
+          "name": "evolution_measure",
+          "ok": true,
+          "phase": "measured"
+        },
+        {
+          "name": "evolution_promote",
+          "ok": false,
+          "phase": "awaiting-owner-confirmation"
+        },
+        {
+          "name": "evolution_promote",
+          "ok": true,
+          "phase": "canary-observing"
+        },
+        {
+          "name": "event:cross-entry/probe/stable",
+          "ok": true,
+          "listeners": 1,
+          "hits": 1
+        },
+        {
+          "name": "evolution_canary_observe",
+          "ok": true,
+          "phase": "canary-observing",
+          "stable": false
+        },
+        {
+          "name": "evolution_canary_observe",
+          "ok": true,
+          "phase": "stable",
+          "stable": true
+        },
+        {
+          "name": "runtime-stable",
+          "ok": true
+        },
+        {
+          "name": "evolution_propose",
+          "ok": true,
+          "phase": "proposed"
+        },
+        {
+          "name": "evolution_trial",
+          "ok": true,
+          "phase": "trial"
+        },
+        {
+          "name": "event:cross-entry/probe/desktop-only",
+          "ok": true,
+          "listeners": 1,
+          "hits": 1
+        },
+        {
+          "name": "evolution_measure",
+          "ok": true,
+          "phase": "measured"
+        },
+        {
+          "name": "evolution_promote",
+          "ok": true,
+          "phase": "canary-observing"
+        },
+        {
+          "name": "event:cross-entry/probe/desktop-only",
+          "ok": true,
+          "listeners": 1,
+          "hits": 1
+        },
+        {
+          "name": "evolution_canary_observe",
+          "ok": true,
+          "phase": "canary-observing",
+          "stable": false
+        },
+        {
+          "name": "evolution_canary_observe",
+          "ok": true,
+          "phase": "stable",
+          "stable": true
+        },
+        {
+          "name": "runtime-stable",
+          "ok": true
+        },
+        {
+          "name": "evolution_propose",
+          "ok": true,
+          "phase": "proposed"
+        },
+        {
+          "name": "evolution_trial",
+          "ok": true,
+          "phase": "trial"
+        },
+        {
+          "name": "event:cross-entry/probe/incompatible",
+          "ok": true,
+          "listeners": 1,
+          "hits": 1
+        },
+        {
+          "name": "evolution_measure",
+          "ok": true,
+          "phase": "measured"
+        },
+        {
+          "name": "evolution_promote",
+          "ok": false,
+          "phase": "awaiting-owner-confirmation"
+        },
+        {
+          "name": "evolution_promote",
+          "ok": true,
+          "phase": "canary-observing"
+        },
+        {
+          "name": "event:cross-entry/probe/incompatible",
+          "ok": true,
+          "listeners": 1,
+          "hits": 1
+        },
+        {
+          "name": "evolution_canary_observe",
+          "ok": true,
+          "phase": "canary-observing",
+          "stable": false
+        },
+        {
+          "name": "evolution_canary_observe",
+          "ok": true,
+          "phase": "stable",
+          "stable": true
+        }
+      ],
+      "services": {
+        "evolution": true,
+        "dynamicCordisRunner": true,
+        "tools": true
+      },
+      "candidates": {
+        "stable": {
+          "experimentId": "exp-mxlsc2tv-1-bc5e9bb2",
+          "id": "evolution-promoted-3effc1b9ac85",
+          "pluginName": "dsh-evolution-promoted-3effc1b9ac85",
+          "trialPluginName": "cross_entry_probe_stable",
+          "moduleUrl": "file://$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-3effc1b9ac85/lib/index.js",
+          "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+          "manifestSha256": "0ccd58e1ddfe2a1345d34fe2391fcc340266411e5a6457eb6337c3e7acc28eec",
+          "approvedProfiles": [
+            "acp",
+            "web"
+          ],
+          "requiredServices": [],
+          "requiredCapabilities": [
+            "fiberLifecycle",
+            "fiberAwait",
+            "include"
+          ],
+          "host": {
+            "dsh": "0.3.0-rc.1",
+            "cordis": "4.2.0",
+            "include": "1.2.0",
+            "node": "v26.15.0",
+            "verifiedAt": "2026-12-13T11:53:29.838Z"
+          },
+          "stable": {
+            "committedAt": "2026-12-13T11:53:29.998Z",
+            "promotionTimestamp": "2026-12-13T11:53:29.857Z",
+            "decision": "benefit",
+            "canary": {
+              "healthObservationWindow": 2,
+              "observations": 2,
+              "startupVerified": true
+            }
+          },
+          "marker": "cross-entry/probe/stable",
+          "hits": {
+            "trial": 1,
+            "promoted": 1
+          },
+          "gates": {
+            "publishedAtConfirmationGate": false,
+            "publishedBeforeCanaryCommit": false,
+            "publishedAfterFirstObservation": false
+          },
+          "sharedStatus": "published"
+        },
+        "desktopOnly": {
+          "experimentId": "exp-mxlsc3zv-2-12d33c42",
+          "id": "evolution-promoted-1c390c813d80",
+          "pluginName": "dsh-evolution-promoted-1c390c813d80",
+          "trialPluginName": "cross_entry_probe_desktop-only",
+          "marker": "cross-entry/probe/desktop-only",
+          "hits": {
+            "trial": 1,
+            "promoted": 1
+          },
+          "sharedStatus": "desktop-only",
+          "published": false
+        },
+        "incompatible": {
+          "experimentId": "exp-mxlsc54o-3-47b9360b",
+          "id": "evolution-promoted-4be5daef70b2",
+          "pluginName": "dsh-evolution-promoted-4be5daef70b2",
+          "trialPluginName": "cross_entry_probe_incompatible",
+          "moduleUrl": "file://$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-4be5daef70b2/lib/index.js",
+          "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+          "manifestSha256": "e8248de7f4ccbaa4922151ac8f1965cac3a3a7280486295077fd85406a07ecca",
+          "approvedProfiles": [
+            "acp",
+            "web"
+          ],
+          "requiredServices": [
+            "evolution"
+          ],
+          "requiredCapabilities": [
+            "fiberLifecycle",
+            "fiberAwait",
+            "include"
+          ],
+          "host": {
+            "dsh": "0.3.0-rc.1",
+            "cordis": "4.2.0",
+            "include": "1.2.0",
+            "node": "v26.15.0",
+            "verifiedAt": "2026-12-13T11:53:32.807Z"
+          },
+          "stable": {
+            "committedAt": "2026-12-13T11:53:32.960Z",
+            "promotionTimestamp": "2026-12-13T11:53:32.826Z",
+            "decision": "benefit",
+            "canary": {
+              "healthObservationWindow": 2,
+              "observations": 2,
+              "startupVerified": true
+            }
+          },
+          "marker": "cross-entry/probe/incompatible",
+          "hits": {
+            "trial": 1,
+            "promoted": 1
+          },
+          "gates": {
+            "publishedAtConfirmationGate": false,
+            "publishedBeforeCanaryCommit": false,
+            "publishedAfterFirstObservation": false
+          },
+          "sharedStatus": "published"
+        }
+      }
+    },
+    "consumer": {
+      "initial": {
+        "profile": "web",
+        "dataRoot": "$DSH_HOME/storages/evolution",
+        "indexPath": "$DSH_HOME/storages/evolution/shared-plugins/published.json",
+        "statePath": "$DSH_HOME/storages/evolution/shared-plugins/consumers/web.json",
+        "startedAt": "2026-12-13T11:53:34.015Z",
+        "consumerStateUpdatedAt": "2026-12-13T11:53:34.067Z",
+        "observedIndexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexDigest": "7a4e2b972a379bef19e43e3c56352e08b27e900b8083f2289c3a2204cb23c0db",
+        "publishedIds": [
+          "evolution-promoted-3effc1b9ac85",
+          "evolution-promoted-4be5daef70b2"
+        ],
+        "toolNames": [
+          "team_task_create",
+          "team_task_list",
+          "team_task_get",
+          "team_task_update"
+        ],
+        "toolCalls": null,
+        "kernelPresent": false,
+        "evolutionTools": 0,
+        "evolutionToolNames": [],
+        "kernelOnlyTools": [],
+        "probeInstances": 1,
+        "processVersions": {
+          "node": "26.15.0",
+          "electron": null,
+          "chrome": null
+        },
+        "expectKernel": false,
+        "services": {
+          "evolution": false,
+          "dynamicCordisRunner": true,
+          "tools": true,
+          "evolutionExperience": true
+        },
+        "rows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "active",
+            "reason": null,
+            "activatedAt": "2026-12-13T11:53:34.066Z",
+            "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null,
+            "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          }
+        ],
+        "markerHits": {
+          "evolution-promoted-3effc1b9ac85": 1,
+          "evolution-promoted-4be5daef70b2": 0
+        },
+        "markerListeners": {
+          "evolution-promoted-3effc1b9ac85": 1,
+          "evolution-promoted-4be5daef70b2": 0
+        },
+        "consumerRows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "active",
+            "reason": null,
+            "activatedAt": "2026-12-13T11:53:34.066Z"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null
+          }
+        ]
+      },
+      "restart": {
+        "profile": "web",
+        "dataRoot": "$DSH_HOME/storages/evolution",
+        "indexPath": "$DSH_HOME/storages/evolution/shared-plugins/published.json",
+        "statePath": "$DSH_HOME/storages/evolution/shared-plugins/consumers/web.json",
+        "startedAt": "2026-12-13T11:53:35.158Z",
+        "consumerStateUpdatedAt": "2026-12-13T11:53:35.223Z",
+        "observedIndexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexDigest": "7a4e2b972a379bef19e43e3c56352e08b27e900b8083f2289c3a2204cb23c0db",
+        "publishedIds": [
+          "evolution-promoted-3effc1b9ac85",
+          "evolution-promoted-4be5daef70b2"
+        ],
+        "toolNames": [
+          "team_task_create",
+          "team_task_list",
+          "team_task_get",
+          "team_task_update"
+        ],
+        "toolCalls": null,
+        "kernelPresent": false,
+        "evolutionTools": 0,
+        "evolutionToolNames": [],
+        "kernelOnlyTools": [],
+        "probeInstances": 1,
+        "processVersions": {
+          "node": "26.15.0",
+          "electron": null,
+          "chrome": null
+        },
+        "expectKernel": false,
+        "services": {
+          "evolution": false,
+          "dynamicCordisRunner": true,
+          "tools": true,
+          "evolutionExperience": true
+        },
+        "rows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "active",
+            "reason": null,
+            "activatedAt": "2026-12-13T11:53:35.223Z",
+            "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null,
+            "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          }
+        ],
+        "markerHits": {
+          "evolution-promoted-3effc1b9ac85": 1,
+          "evolution-promoted-4be5daef70b2": 0
+        },
+        "markerListeners": {
+          "evolution-promoted-3effc1b9ac85": 1,
+          "evolution-promoted-4be5daef70b2": 0
+        },
+        "consumerRows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "active",
+            "reason": null,
+            "activatedAt": "2026-12-13T11:53:35.223Z"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null
+          }
+        ]
+      },
+      "kernelCombined": {
+        "profile": "web",
+        "dataRoot": "$DSH_HOME/storages/evolution",
+        "indexPath": "$DSH_HOME/storages/evolution/shared-plugins/published.json",
+        "statePath": "$DSH_HOME/storages/evolution/shared-plugins/consumers/web.json",
+        "startedAt": "2026-12-13T11:53:36.354Z",
+        "consumerStateUpdatedAt": "2026-12-13T11:53:36.439Z",
+        "observedIndexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexDigest": "7a4e2b972a379bef19e43e3c56352e08b27e900b8083f2289c3a2204cb23c0db",
+        "publishedIds": [
+          "evolution-promoted-3effc1b9ac85",
+          "evolution-promoted-4be5daef70b2"
+        ],
+        "toolNames": [
+          "evolution_doctor",
+          "evolution_history",
+          "evolution_maintain",
+          "evolution_runtime_inspect",
+          "evolution_plan",
+          "evolution_propose",
+          "evolution_trial",
+          "evolution_probe",
+          "evolution_measure",
+          "evolution_revert",
+          "evolution_promote",
+          "evolution_canary_observe",
+          "team_task_create",
+          "team_task_list",
+          "team_task_get",
+          "team_task_update"
+        ],
+        "toolCalls": null,
+        "kernelPresent": true,
+        "evolutionTools": 12,
+        "evolutionToolNames": [
+          "evolution_doctor",
+          "evolution_history",
+          "evolution_maintain",
+          "evolution_runtime_inspect",
+          "evolution_plan",
+          "evolution_propose",
+          "evolution_trial",
+          "evolution_probe",
+          "evolution_measure",
+          "evolution_revert",
+          "evolution_promote",
+          "evolution_canary_observe"
+        ],
+        "kernelOnlyTools": [
+          "evolution_doctor",
+          "evolution_maintain",
+          "evolution_runtime_inspect",
+          "evolution_plan",
+          "evolution_propose",
+          "evolution_trial",
+          "evolution_probe",
+          "evolution_measure",
+          "evolution_revert",
+          "evolution_promote",
+          "evolution_canary_observe"
+        ],
+        "probeInstances": 1,
+        "processVersions": {
+          "node": "26.15.0",
+          "electron": null,
+          "chrome": null
+        },
+        "expectKernel": true,
+        "services": {
+          "evolution": true,
+          "dynamicCordisRunner": true,
+          "tools": true,
+          "evolutionExperience": true
+        },
+        "rows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "disabled",
+            "reason": "publisher-profile",
+            "activatedAt": null,
+            "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "disabled",
+            "reason": "publisher-profile",
+            "activatedAt": null,
+            "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          }
+        ],
+        "markerHits": {
+          "evolution-promoted-3effc1b9ac85": 1
+        },
+        "markerListeners": {
+          "evolution-promoted-3effc1b9ac85": 1
+        },
+        "consumerRows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "disabled",
+            "reason": "publisher-profile",
+            "activatedAt": null
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "disabled",
+            "reason": "publisher-profile",
+            "activatedAt": null
+          }
+        ]
+      },
+      "tampered": {
+        "profile": "web",
+        "dataRoot": "$DSH_HOME/storages/evolution",
+        "indexPath": "$DSH_HOME/storages/evolution/shared-plugins/published.json",
+        "statePath": "$DSH_HOME/storages/evolution/shared-plugins/consumers/web.json",
+        "startedAt": "2026-12-13T11:53:37.496Z",
+        "consumerStateUpdatedAt": "2026-12-13T11:53:37.549Z",
+        "observedIndexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexDigest": "7a4e2b972a379bef19e43e3c56352e08b27e900b8083f2289c3a2204cb23c0db",
+        "publishedIds": [
+          "evolution-promoted-3effc1b9ac85",
+          "evolution-promoted-4be5daef70b2"
+        ],
+        "toolNames": [
+          "team_task_create",
+          "team_task_list",
+          "team_task_get",
+          "team_task_update"
+        ],
+        "toolCalls": null,
+        "kernelPresent": false,
+        "evolutionTools": 0,
+        "evolutionToolNames": [],
+        "kernelOnlyTools": [],
+        "probeInstances": 1,
+        "processVersions": {
+          "node": "26.15.0",
+          "electron": null,
+          "chrome": null
+        },
+        "expectKernel": false,
+        "services": {
+          "evolution": false,
+          "dynamicCordisRunner": true,
+          "tools": true,
+          "evolutionExperience": true
+        },
+        "rows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "skipped-invalid",
+            "reason": "source-digest-mismatch",
+            "activatedAt": null,
+            "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null,
+            "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          }
+        ],
+        "markerHits": {},
+        "markerListeners": {},
+        "consumerRows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "skipped-invalid",
+            "reason": "source-digest-mismatch",
+            "activatedAt": null
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null
+          }
+        ]
+      },
+      "sourceRestored": {
+        "profile": "web",
+        "dataRoot": "$DSH_HOME/storages/evolution",
+        "indexPath": "$DSH_HOME/storages/evolution/shared-plugins/published.json",
+        "statePath": "$DSH_HOME/storages/evolution/shared-plugins/consumers/web.json",
+        "startedAt": "2026-12-13T11:53:38.638Z",
+        "consumerStateUpdatedAt": "2026-12-13T11:53:38.697Z",
+        "observedIndexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexDigest": "7a4e2b972a379bef19e43e3c56352e08b27e900b8083f2289c3a2204cb23c0db",
+        "publishedIds": [
+          "evolution-promoted-3effc1b9ac85",
+          "evolution-promoted-4be5daef70b2"
+        ],
+        "toolNames": [
+          "team_task_create",
+          "team_task_list",
+          "team_task_get",
+          "team_task_update"
+        ],
+        "toolCalls": null,
+        "kernelPresent": false,
+        "evolutionTools": 0,
+        "evolutionToolNames": [],
+        "kernelOnlyTools": [],
+        "probeInstances": 1,
+        "processVersions": {
+          "node": "26.15.0",
+          "electron": null,
+          "chrome": null
+        },
+        "expectKernel": false,
+        "services": {
+          "evolution": false,
+          "dynamicCordisRunner": true,
+          "tools": true,
+          "evolutionExperience": true
+        },
+        "rows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "active",
+            "reason": null,
+            "activatedAt": "2026-12-13T11:53:38.697Z",
+            "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null,
+            "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          }
+        ],
+        "markerHits": {
+          "evolution-promoted-3effc1b9ac85": 1,
+          "evolution-promoted-4be5daef70b2": 0
+        },
+        "markerListeners": {
+          "evolution-promoted-3effc1b9ac85": 1,
+          "evolution-promoted-4be5daef70b2": 0
+        },
+        "consumerRows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "active",
+            "reason": null,
+            "activatedAt": "2026-12-13T11:53:38.697Z"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null
+          }
+        ]
+      },
+      "revoked": {
+        "profile": "web",
+        "dataRoot": "$DSH_HOME/storages/evolution",
+        "indexPath": "$DSH_HOME/storages/evolution/shared-plugins/published.json",
+        "statePath": "$DSH_HOME/storages/evolution/shared-plugins/consumers/web.json",
+        "startedAt": "2026-12-13T11:53:39.883Z",
+        "consumerStateUpdatedAt": "2026-12-13T11:53:39.933Z",
+        "observedIndexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexDigest": "7a4e2b972a379bef19e43e3c56352e08b27e900b8083f2289c3a2204cb23c0db",
+        "publishedIds": [
+          "evolution-promoted-3effc1b9ac85",
+          "evolution-promoted-4be5daef70b2"
+        ],
+        "toolNames": [
+          "team_task_create",
+          "team_task_list",
+          "team_task_get",
+          "team_task_update"
+        ],
+        "toolCalls": null,
+        "kernelPresent": false,
+        "evolutionTools": 0,
+        "evolutionToolNames": [],
+        "kernelOnlyTools": [],
+        "probeInstances": 1,
+        "processVersions": {
+          "node": "26.15.0",
+          "electron": null,
+          "chrome": null
+        },
+        "expectKernel": false,
+        "services": {
+          "evolution": false,
+          "dynamicCordisRunner": true,
+          "tools": true,
+          "evolutionExperience": true
+        },
+        "rows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "disabled",
+            "reason": "operator-disabled",
+            "activatedAt": null,
+            "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null,
+            "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          }
+        ],
+        "markerHits": {},
+        "markerListeners": {},
+        "consumerRows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "disabled",
+            "reason": "operator-disabled",
+            "activatedAt": null
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null
+          }
+        ]
+      },
+      "reenabled": {
+        "profile": "web",
+        "dataRoot": "$DSH_HOME/storages/evolution",
+        "indexPath": "$DSH_HOME/storages/evolution/shared-plugins/published.json",
+        "statePath": "$DSH_HOME/storages/evolution/shared-plugins/consumers/web.json",
+        "startedAt": "2026-12-13T11:53:41.116Z",
+        "consumerStateUpdatedAt": "2026-12-13T11:53:41.171Z",
+        "observedIndexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexDigest": "7a4e2b972a379bef19e43e3c56352e08b27e900b8083f2289c3a2204cb23c0db",
+        "publishedIds": [
+          "evolution-promoted-3effc1b9ac85",
+          "evolution-promoted-4be5daef70b2"
+        ],
+        "toolNames": [
+          "team_task_create",
+          "team_task_list",
+          "team_task_get",
+          "team_task_update"
+        ],
+        "toolCalls": null,
+        "kernelPresent": false,
+        "evolutionTools": 0,
+        "evolutionToolNames": [],
+        "kernelOnlyTools": [],
+        "probeInstances": 1,
+        "processVersions": {
+          "node": "26.15.0",
+          "electron": null,
+          "chrome": null
+        },
+        "expectKernel": false,
+        "services": {
+          "evolution": false,
+          "dynamicCordisRunner": true,
+          "tools": true,
+          "evolutionExperience": true
+        },
+        "rows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "active",
+            "reason": null,
+            "activatedAt": "2026-12-13T11:53:41.171Z",
+            "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null,
+            "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          }
+        ],
+        "markerHits": {
+          "evolution-promoted-3effc1b9ac85": 1,
+          "evolution-promoted-4be5daef70b2": 0
+        },
+        "markerListeners": {
+          "evolution-promoted-3effc1b9ac85": 1,
+          "evolution-promoted-4be5daef70b2": 0
+        },
+        "consumerRows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "active",
+            "reason": null,
+            "activatedAt": "2026-12-13T11:53:41.171Z"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null
+          }
+        ]
+      },
+      "revalidation": {
+        "profile": "web",
+        "dataRoot": "$DSH_HOME/storages/evolution",
+        "indexPath": "$DSH_HOME/storages/evolution/shared-plugins/published.json",
+        "statePath": "$DSH_HOME/storages/evolution/shared-plugins/consumers/web.json",
+        "startedAt": "2026-12-13T11:53:42.265Z",
+        "consumerStateUpdatedAt": "2026-12-13T11:53:42.324Z",
+        "observedIndexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexDigest": "7b22b24a7fceae4fc882b85c8c18600f9d962bb33f3b0b34f89562b88255f0f3",
+        "publishedIds": [
+          "evolution-promoted-3effc1b9ac85",
+          "evolution-promoted-4be5daef70b2"
+        ],
+        "toolNames": [
+          "team_task_create",
+          "team_task_list",
+          "team_task_get",
+          "team_task_update"
+        ],
+        "toolCalls": null,
+        "kernelPresent": false,
+        "evolutionTools": 0,
+        "evolutionToolNames": [],
+        "kernelOnlyTools": [],
+        "probeInstances": 1,
+        "processVersions": {
+          "node": "26.15.0",
+          "electron": null,
+          "chrome": null
+        },
+        "expectKernel": false,
+        "services": {
+          "evolution": false,
+          "dynamicCordisRunner": true,
+          "tools": true,
+          "evolutionExperience": true
+        },
+        "rows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "pending-revalidation",
+            "reason": "host-version-mismatch",
+            "activatedAt": null,
+            "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null,
+            "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          }
+        ],
+        "markerHits": {},
+        "markerListeners": {},
+        "consumerRows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "pending-revalidation",
+            "reason": "host-version-mismatch",
+            "activatedAt": null
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null
+          }
+        ]
+      },
+      "indexRestored": {
+        "profile": "web",
+        "dataRoot": "$DSH_HOME/storages/evolution",
+        "indexPath": "$DSH_HOME/storages/evolution/shared-plugins/published.json",
+        "statePath": "$DSH_HOME/storages/evolution/shared-plugins/consumers/web.json",
+        "startedAt": "2026-12-13T11:53:44.540Z",
+        "consumerStateUpdatedAt": "2026-12-13T11:53:44.593Z",
+        "observedIndexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexDigest": "7a4e2b972a379bef19e43e3c56352e08b27e900b8083f2289c3a2204cb23c0db",
+        "publishedIds": [
+          "evolution-promoted-3effc1b9ac85",
+          "evolution-promoted-4be5daef70b2"
+        ],
+        "toolNames": [
+          "team_task_create",
+          "team_task_list",
+          "team_task_get",
+          "team_task_update"
+        ],
+        "toolCalls": null,
+        "kernelPresent": false,
+        "evolutionTools": 0,
+        "evolutionToolNames": [],
+        "kernelOnlyTools": [],
+        "probeInstances": 1,
+        "processVersions": {
+          "node": "26.15.0",
+          "electron": null,
+          "chrome": null
+        },
+        "expectKernel": false,
+        "services": {
+          "evolution": false,
+          "dynamicCordisRunner": true,
+          "tools": true,
+          "evolutionExperience": true
+        },
+        "rows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "active",
+            "reason": null,
+            "activatedAt": "2026-12-13T11:53:44.592Z",
+            "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null,
+            "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          }
+        ],
+        "markerHits": {
+          "evolution-promoted-3effc1b9ac85": 1,
+          "evolution-promoted-4be5daef70b2": 0
+        },
+        "markerListeners": {
+          "evolution-promoted-3effc1b9ac85": 1,
+          "evolution-promoted-4be5daef70b2": 0
+        },
+        "consumerRows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "active",
+            "reason": null,
+            "activatedAt": "2026-12-13T11:53:44.592Z"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null
+          }
+        ]
+      }
+    },
+    "preserved": {
+      "promotedSources": {
+        "stable": {
+          "path": "$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-3effc1b9ac85/lib/index.js",
+          "sha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a"
+        },
+        "incompatible": {
+          "path": "$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-4be5daef70b2/lib/index.js",
+          "sha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16"
+        },
+        "desktopOnly": {
+          "path": "$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-1c390c813d80/lib/index.js",
+          "sha256": "a6f275fcf5688b4936520f5d6d897b11482368998ee2d3ae6b8f32f93b50e30d"
+        }
+      },
+      "archives": [
+        {
+          "experimentId": "exp-mxlsc2tv-1-bc5e9bb2",
+          "archive": true,
+          "sidecar": true
+        },
+        {
+          "experimentId": "exp-mxlsc54o-3-47b9360b",
+          "archive": true,
+          "sidecar": true
+        },
+        {
+          "experimentId": "exp-mxlsc3zv-2-12d33c42",
+          "archive": true,
+          "sidecar": true
+        }
+      ],
+      "sharedExperience": {
+        "present": true,
+        "sha256": "cfbaa3a3556795da4f5cb3fa038bca8c41172e5c6f54f670038c55050724ef55"
+      },
+      "memory": {
+        "present": true,
+        "sha256": "eaa8d4868c4c4ab1ffbec4bf4ab27617cf46b0f5c4dfff8019144feadd3e3b78"
+      },
+      "after": {
+        "promotedSources": {
+          "stable": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+          "incompatible": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+          "desktopOnly": "a6f275fcf5688b4936520f5d6d897b11482368998ee2d3ae6b8f32f93b50e30d"
+        },
+        "sharedExperience": "cfbaa3a3556795da4f5cb3fa038bca8c41172e5c6f54f670038c55050724ef55",
+        "memory": "eaa8d4868c4c4ab1ffbec4bf4ab27617cf46b0f5c4dfff8019144feadd3e3b78"
+      }
+    },
+    "acp": {
+      "installedProfile": "acp",
+      "consumerStatePath": "$DSH_HOME/storages/evolution/shared-plugins/consumers/acp.json",
+      "consumerStatePresent": true,
+      "result": {
+        "ok": true,
+        "profile": "acp",
+        "dataRoot": "$DSH_HOME/storages/evolution",
+        "indexPath": "$DSH_HOME/storages/evolution/shared-plugins/published.json",
+        "statePath": "$DSH_HOME/storages/evolution/shared-plugins/consumers/acp.json",
+        "startedAt": "2026-12-13T11:53:47.687Z",
+        "consumerStateUpdatedAt": "2026-12-13T11:53:46.244Z",
+        "observedIndexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexUpdatedAt": "2026-12-13T11:53:33.027Z",
+        "indexDigest": "7a4e2b972a379bef19e43e3c56352e08b27e900b8083f2289c3a2204cb23c0db",
+        "publishedIds": [
+          "evolution-promoted-3effc1b9ac85",
+          "evolution-promoted-4be5daef70b2"
+        ],
+        "toolNames": [
+          "job_output",
+          "job_list",
+          "job_kill",
+          "todo_write",
+          "get_goal",
+          "create_goal",
+          "update_goal",
+          "read",
+          "write",
+          "edit",
+          "apply_patch",
+          "glob",
+          "grep",
+          "skill",
+          "bash",
+          "read_image",
+          "list_agents",
+          "wait_agent",
+          "send_message",
+          "subagent",
+          "subagent_fork",
+          "workflow",
+          "web_search",
+          "web_fetch",
+          "exit_plan_mode",
+          "team_task_create",
+          "team_task_list",
+          "team_task_get",
+          "team_task_update"
+        ],
+        "toolCalls": null,
+        "kernelPresent": false,
+        "evolutionTools": 0,
+        "evolutionToolNames": [],
+        "kernelOnlyTools": [],
+        "probeInstances": 1,
+        "processVersions": {
+          "node": "26.15.0",
+          "electron": null,
+          "chrome": null
+        },
+        "expectKernel": false,
+        "services": {
+          "evolution": false,
+          "dynamicCordisRunner": false,
+          "tools": true,
+          "evolutionExperience": true
+        },
+        "rows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "active",
+            "reason": null,
+            "activatedAt": "2026-12-13T11:53:46.244Z",
+            "sourceSha256": "6971d4bca6ae91f0b7c6d9727d11b52a97f46961ef2ee32f18f9caf98913840a",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null,
+            "sourceSha256": "1e465277b8823123399cb47ae68989d00e28eacc01bff02854ed601eb1598f16",
+            "hostDigest": "9ae1198099bdf8aa7f1557394e22b9a74a5e5954c5f08c05af1471d326f775ab"
+          }
+        ],
+        "markerHits": {
+          "evolution-promoted-3effc1b9ac85": 1,
+          "evolution-promoted-4be5daef70b2": 0
+        },
+        "markerListeners": {
+          "evolution-promoted-3effc1b9ac85": 1,
+          "evolution-promoted-4be5daef70b2": 0
+        },
+        "consumerRows": [
+          {
+            "id": "evolution-promoted-3effc1b9ac85",
+            "status": "active",
+            "reason": null,
+            "activatedAt": "2026-12-13T11:53:46.244Z"
+          },
+          {
+            "id": "evolution-promoted-4be5daef70b2",
+            "status": "skipped-incompatible",
+            "reason": "missing-service",
+            "activatedAt": null
+          }
+        ]
+      }
+    },
+    "review": {
+      "active": {
+        "phase": "review-active",
+        "readOnly": true,
+        "status": "incompatible",
+        "indexRecordCount": 2,
+        "truncated": false,
+        "primary": "repair-stable",
+        "kind": "repair-stable",
+        "hasBlockingStableIssue": true,
+        "incomplete": false,
+        "record": {
+          "id": "evolution-promoted-3effc1b9ac85",
+          "experimentId": "exp-mxlsc2tv-1-bc5e9bb2",
+          "pluginName": "dsh-evolution-promoted-3effc1b9ac85",
+          "approvedProfiles": [
+            "acp",
+            "web"
+          ],
+          "status": "active",
+          "action": null,
+          "source": "verified",
+          "value": {
+            "tier": "usage-unknown",
+            "installed": true,
+            "invoked": null,
+            "workflowInvocations": null,
+            "verificationInvocations": null,
+            "unattributedInvocations": null,
+            "capabilityAssessment": "unknown",
+            "experimentBenefit": false,
+            "benefitProvenance": "unproven",
+            "benefitBasis": "trial registered an executable marker and the durable restart gate is pending",
+            "productionBenefit": false,
+            "productionEvidence": null,
+            "usageSource": null,
+            "reasons": [
+              "no usage evidence was supplied for this plugin",
+              "no paired workflow comparison is recorded for this promotion; the benefit basis is caller-supplied evidence only"
+            ]
+          },
+          "hostCompatible": true,
+          "hostReason": null,
+          "revalidationGenerations": 0,
+          "publishedAt": "2026-12-13T11:53:30.067Z",
+          "host": {
+            "dsh": "0.3.0-rc.1",
+            "cordis": "4.2.0",
+            "include": "1.2.0",
+            "node": "v26.15.0",
+            "verifiedAt": "2026-12-13T11:53:29.838Z"
+          },
+          "profiles": [
+            {
+              "profile": "acp",
+              "status": "active",
+              "reason": null,
+              "current": true
+            },
+            {
+              "profile": "web",
+              "status": "active",
+              "reason": null,
+              "current": true
+            }
+          ],
+          "reasons": []
+        },
+        "nextActions": [
+          {
+            "action": "repair-stable",
+            "recordId": "evolution-promoted-4be5daef70b2",
+            "why": "acp: incompatible (missing-service)",
+            "rootCauseHint": "read the consumer failure reason and the recorded experience before proposing the smallest fix"
+          },
+          {
+            "action": "operator-action",
+            "code": "usage-projection-absent",
+            "recordId": null,
+            "why": "no usage projection has been written for this data root (shared-plugins/usage.json is absent); all 2 published record(s) in scope are unmeasured (no projection exists for this data root); zero invocations for the affected records cannot be treated as measured while this gap remains; already recorded positive counts stay facts, and this never authorizes a retirement",
+            "issues": [
+              "absent"
+            ],
+            "status": "absent",
+            "missingRecordCount": 2,
+            "requiresOwnerAction": true,
+            "command": "node '/private$DSH_HOME/profiles/web/node_modules/dsh-evolution/docs/audit/replay/capability-usage.mjs' --home '$DSH_HOME' --data-root '$DSH_HOME/storages/evolution' --write --assessments '$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json'",
+            "templateCommand": "node '/private$DSH_HOME/profiles/web/node_modules/dsh-evolution/docs/audit/replay/capability-usage.mjs' --home '$DSH_HOME' --data-root '$DSH_HOME/storages/evolution' --template '$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json'",
+            "assessments": {
+              "flag": "--assessments",
+              "required": false,
+              "path": "$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json",
+              "templateFlag": "--template",
+              "format": "{ \"assessments\": { \"<recordId>\": \"unknown\" }, \"records\": [ ... ] }",
+              "note": "Generate the template with the template command, review each record, and edit assessments.<recordId> to \"self-contained\" or \"workflow-relevant\" where the source proves it. An unedited template (every value \"unknown\") is equivalent to no assessments file: capabilityAssessment stays \"unknown\" and no retirement recommendation can follow."
+            }
+          }
+        ],
+        "indexDigest": "7a4e2b972a379bef19e43e3c56352e08b27e900b8083f2289c3a2204cb23c0db",
+        "indexDigestAfter": "7a4e2b972a379bef19e43e3c56352e08b27e900b8083f2289c3a2204cb23c0db",
+        "steps": [
+          {
+            "name": "evolution_plan",
+            "ok": true
+          }
+        ]
+      },
+      "pendingRevalidation": {
+        "phase": "review-pending",
+        "readOnly": true,
+        "status": "pending-revalidation",
+        "indexRecordCount": 2,
+        "truncated": false,
+        "primary": "revalidate",
+        "kind": "revalidate",
+        "hasBlockingStableIssue": true,
+        "incomplete": false,
+        "record": {
+          "id": "evolution-promoted-3effc1b9ac85",
+          "experimentId": "exp-mxlsc2tv-1-bc5e9bb2",
+          "pluginName": "dsh-evolution-promoted-3effc1b9ac85",
+          "approvedProfiles": [
+            "acp",
+            "web"
+          ],
+          "status": "pending-revalidation",
+          "action": "revalidate",
+          "source": "verified",
+          "value": {
+            "tier": "usage-unknown",
+            "installed": false,
+            "invoked": null,
+            "workflowInvocations": null,
+            "verificationInvocations": null,
+            "unattributedInvocations": null,
+            "capabilityAssessment": "unknown",
+            "experimentBenefit": false,
+            "benefitProvenance": "unproven",
+            "benefitBasis": "trial registered an executable marker and the durable restart gate is pending",
+            "productionBenefit": false,
+            "productionEvidence": null,
+            "usageSource": null,
+            "reasons": [
+              "no usage evidence was supplied for this plugin",
+              "no paired workflow comparison is recorded for this promotion; the benefit basis is caller-supplied evidence only"
+            ]
+          },
+          "hostCompatible": false,
+          "hostReason": "host-version-mismatch",
+          "revalidationGenerations": 0,
+          "publishedAt": "2026-12-13T11:53:30.067Z",
+          "host": {
+            "dsh": "9.9.9-simulated-upgrade",
+            "cordis": "4.2.0",
+            "include": "1.2.0",
+            "node": "v26.15.0",
+            "verifiedAt": "2026-12-13T11:53:29.838Z"
+          },
+          "profiles": [],
+          "reasons": [
+            "recorded host does not match the live host (host-version-mismatch)"
+          ]
+        },
+        "nextActions": [
+          {
+            "action": "revalidate",
+            "recordId": "evolution-promoted-3effc1b9ac85",
+            "why": "The record was verified on DSH 9.9.9-simulated-upgrade; the live host does not match (host-version-mismatch); verify it on a real isolated host instead of assuming compatibility.",
+            "evidence": "A real isolated-host cross-entry verification report for this exact plugin id and sourceSha256 on the current host.",
+            "command": "node \"/private$DSH_HOME/profiles/web/node_modules/dsh-evolution/scripts/shared-plugins.mjs\" revalidate --evidence <evidence.json>",
+            "forbidden": [
+              "edit or regenerate the promoted plugin source",
+              "weaken the recorded host identity"
+            ]
+          },
+          {
+            "action": "repair-stable",
+            "recordId": "evolution-promoted-4be5daef70b2",
+            "why": "acp: unverified (consumer-state-absent)",
+            "rootCauseHint": "read the consumer failure reason and the recorded experience before proposing the smallest fix"
+          },
+          {
+            "action": "operator-action",
+            "code": "usage-projection-absent",
+            "recordId": null,
+            "why": "no usage projection has been written for this data root (shared-plugins/usage.json is absent); all 2 published record(s) in scope are unmeasured (no projection exists for this data root); zero invocations for the affected records cannot be treated as measured while this gap remains; already recorded positive counts stay facts, and this never authorizes a retirement",
+            "issues": [
+              "absent"
+            ],
+            "status": "absent",
+            "missingRecordCount": 2,
+            "requiresOwnerAction": true,
+            "command": "node '/private$DSH_HOME/profiles/web/node_modules/dsh-evolution/docs/audit/replay/capability-usage.mjs' --home '$DSH_HOME' --data-root '$DSH_HOME/storages/evolution' --write --assessments '$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json'",
+            "templateCommand": "node '/private$DSH_HOME/profiles/web/node_modules/dsh-evolution/docs/audit/replay/capability-usage.mjs' --home '$DSH_HOME' --data-root '$DSH_HOME/storages/evolution' --template '$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json'",
+            "assessments": {
+              "flag": "--assessments",
+              "required": false,
+              "path": "$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json",
+              "templateFlag": "--template",
+              "format": "{ \"assessments\": { \"<recordId>\": \"unknown\" }, \"records\": [ ... ] }",
+              "note": "Generate the template with the template command, review each record, and edit assessments.<recordId> to \"self-contained\" or \"workflow-relevant\" where the source proves it. An unedited template (every value \"unknown\") is equivalent to no assessments file: capabilityAssessment stays \"unknown\" and no retirement recommendation can follow."
+            }
+          }
+        ],
+        "indexDigest": "7b22b24a7fceae4fc882b85c8c18600f9d962bb33f3b0b34f89562b88255f0f3",
+        "indexDigestAfter": "7b22b24a7fceae4fc882b85c8c18600f9d962bb33f3b0b34f89562b88255f0f3",
+        "steps": [
+          {
+            "name": "evolution_plan",
+            "ok": true
+          }
+        ]
+      },
+      "revalidated": {
+        "phase": "review-revalidated",
+        "readOnly": true,
+        "status": "incompatible",
+        "indexRecordCount": 2,
+        "truncated": false,
+        "primary": "repair-stable",
+        "kind": "repair-stable",
+        "hasBlockingStableIssue": true,
+        "incomplete": false,
+        "record": {
+          "id": "evolution-promoted-3effc1b9ac85",
+          "experimentId": "exp-mxlsc2tv-1-bc5e9bb2",
+          "pluginName": "dsh-evolution-promoted-3effc1b9ac85",
+          "approvedProfiles": [
+            "acp",
+            "web"
+          ],
+          "status": "restart-required",
+          "action": "restart-consumer",
+          "source": "verified",
+          "value": {
+            "tier": "usage-unknown",
+            "installed": true,
+            "invoked": null,
+            "workflowInvocations": null,
+            "verificationInvocations": null,
+            "unattributedInvocations": null,
+            "capabilityAssessment": "unknown",
+            "experimentBenefit": false,
+            "benefitProvenance": "unproven",
+            "benefitBasis": "trial registered an executable marker and the durable restart gate is pending",
+            "productionBenefit": false,
+            "productionEvidence": null,
+            "usageSource": null,
+            "reasons": [
+              "no usage evidence was supplied for this plugin",
+              "no paired workflow comparison is recorded for this promotion; the benefit basis is caller-supplied evidence only"
+            ]
+          },
+          "hostCompatible": true,
+          "hostReason": null,
+          "revalidationGenerations": 1,
+          "publishedAt": "2026-12-13T11:53:30.067Z",
+          "host": {
+            "dsh": "0.3.0-rc.1",
+            "cordis": "4.2.0",
+            "include": "1.2.0",
+            "node": "v26.15.0",
+            "verifiedAt": "2026-12-13T11:53:48.996Z"
+          },
+          "profiles": [
+            {
+              "profile": "acp",
+              "status": "restart-required",
+              "reason": "index-changed-since-consumer-start",
+              "current": true
+            },
+            {
+              "profile": "web",
+              "status": "active",
+              "reason": null,
+              "current": true
+            }
+          ],
+          "reasons": [
+            "acp: restart-required (index-changed-since-consumer-start)"
+          ]
+        },
+        "nextActions": [
+          {
+            "action": "repair-stable",
+            "recordId": "evolution-promoted-4be5daef70b2",
+            "why": "acp: incompatible (missing-service)",
+            "rootCauseHint": "read the consumer failure reason and the recorded experience before proposing the smallest fix"
+          },
+          {
+            "action": "operator-action",
+            "code": "usage-projection-absent",
+            "recordId": null,
+            "why": "no usage projection has been written for this data root (shared-plugins/usage.json is absent); all 2 published record(s) in scope are unmeasured (no projection exists for this data root); zero invocations for the affected records cannot be treated as measured while this gap remains; already recorded positive counts stay facts, and this never authorizes a retirement",
+            "issues": [
+              "absent"
+            ],
+            "status": "absent",
+            "missingRecordCount": 2,
+            "requiresOwnerAction": true,
+            "command": "node '/private$DSH_HOME/profiles/web/node_modules/dsh-evolution/docs/audit/replay/capability-usage.mjs' --home '$DSH_HOME' --data-root '$DSH_HOME/storages/evolution' --write --assessments '$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json'",
+            "templateCommand": "node '/private$DSH_HOME/profiles/web/node_modules/dsh-evolution/docs/audit/replay/capability-usage.mjs' --home '$DSH_HOME' --data-root '$DSH_HOME/storages/evolution' --template '$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json'",
+            "assessments": {
+              "flag": "--assessments",
+              "required": false,
+              "path": "$DSH_HOME/storages/evolution/shared-plugins/usage-assessments.json",
+              "templateFlag": "--template",
+              "format": "{ \"assessments\": { \"<recordId>\": \"unknown\" }, \"records\": [ ... ] }",
+              "note": "Generate the template with the template command, review each record, and edit assessments.<recordId> to \"self-contained\" or \"workflow-relevant\" where the source proves it. An unedited template (every value \"unknown\") is equivalent to no assessments file: capabilityAssessment stays \"unknown\" and no retirement recommendation can follow."
+            }
+          },
+          {
+            "action": "restart-consumer",
+            "recordId": "evolution-promoted-3effc1b9ac85",
+            "why": "acp: restart-required (index-changed-since-consumer-start)"
+          }
+        ],
+        "indexDigest": "3dd5b94d739bcf7da18489d95d56a5a2835c58c5f20e8103f8d21ad7d5f2b121",
+        "indexDigestAfter": "3dd5b94d739bcf7da18489d95d56a5a2835c58c5f20e8103f8d21ad7d5f2b121",
+        "steps": [
+          {
+            "name": "evolution_plan",
+            "ok": true
+          }
+        ]
+      },
+      "revalidateAdoption": {
+        "code": 0,
+        "adoptedFrom": "pending-revalidation",
+        "revalidationGenerations": 1,
+        "adoptedIndexDigest": "3dd5b94d739bcf7da18489d95d56a5a2835c58c5f20e8103f8d21ad7d5f2b121",
+        "consumerObservedIndexUpdatedAt": "2026-12-13T11:53:48.997Z"
+      }
+    }
+  },
+  "ok": true,
+  "finishedAt": "2026-12-13T11:53:51.541Z"
+}
