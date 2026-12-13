@@ -185,6 +185,27 @@ function validManifest(paths, files) {
   return { entries, importId };
 }
 
+/** One import attempt's own staging directory: the importer writes the files and
+ *  then a manifest *inside* the stage, and preserves the directory on failure.
+ *  The manifest here describes the staged copies, exactly as a real one does. */
+function stageCopy(stage, files) {
+  const entries = files.map((file) => ({
+    target: file.target,
+    sha256: sha256(file.content),
+    bytes: Buffer.byteLength(file.content),
+  })).sort((left, right) => left.target.localeCompare(right.target));
+  const importId = sha256(JSON.stringify(entries));
+  for (const file of files) {
+    const output = path.join(stage, file.target);
+    fs.mkdirSync(path.dirname(output), { recursive: true });
+    fs.writeFileSync(output, file.content);
+  }
+  fs.writeFileSync(path.join(stage, 'migration-manifest.json'), JSON.stringify({
+    schema: 1, importId, importedAt: new Date().toISOString(), files: entries,
+    boundaries: ['No legacy promoted code execution'],
+  }, null, 2));
+}
+
 function baseOptions(home, extra = {}) {
   // Host discovery is not what these fault-injection fixtures test. Pin the
   // repository's installed CLI so a developer's global `dsh` (or its absence)
@@ -893,9 +914,12 @@ test('an interrupted import keeps its only copy; a published one is cleaned idem
   assert.equal(fs.existsSync(stageDir), true);
 
   const published = freshHome('migration-published');
-  validManifest(published.paths, [{ target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' }]);
+  const publishedFiles = [{ target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' }];
+  validManifest(published.paths, publishedFiles);
   const publishedStage = `${published.paths.dataRoot}.migration-99999999-2222-3333-4444-555555555555`;
-  fs.mkdirSync(publishedStage, { recursive: true });
+  // A stage left by a successful publish carries its own manifest and its files
+  // match the published copies, which is what proves it is redundant.
+  stageCopy(publishedStage, publishedFiles);
   const repaired = await runDiagnostics({ ...baseOptions(published.home), repair: true });
   assert.deepEqual(repaired.repairsApplied.map((entry) => entry.status), ['applied']);
   assert.equal(fs.existsSync(publishedStage), false);
@@ -948,16 +972,31 @@ test('the staging cleanup re-verifies the manifest it was offered for', async ()
   assert.equal(fs.existsSync(schemaStage), true);
 
   // An unedited manifest still applies, so the re-verification is not a blanket
-  // refusal of the repair.
+  // refusal of the repair. Each staged directory must now prove its own copy is
+  // already covered by the published root: the importer writes a manifest inside
+  // every attempt's directory and keeps that directory when an attempt fails, so
+  // a stage from another source is not described by the current manifest and may
+  // still hold the only copy of what it names.
   const intact = freshHome('migration-cleanup-intact');
-  validManifest(intact.paths, [{ target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' }]);
-  const intactStage = `${intact.paths.dataRoot}.migration-cccccccc-2222-3333-4444-555555555555`;
-  fs.mkdirSync(intactStage, { recursive: true });
+  const published = [
+    { target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+    { target: 'evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+  ];
+  validManifest(intact.paths, published);
+  const coveredStage = `${intact.paths.dataRoot}.migration-cccccccc-2222-3333-4444-555555555555`;
+  stageCopy(coveredStage, published);
+  const foreignStage = `${intact.paths.dataRoot}.migration-dddddddd-2222-3333-4444-555555555555`;
+  fs.mkdirSync(path.join(foreignStage, 'legacy-source'), { recursive: true });
+  fs.writeFileSync(path.join(foreignStage, 'legacy-source', 'only-copy.md'), 'the only copy\n');
   const intactReport = await collectDiagnostics(baseOptions(intact.home));
   const intactRepair = intactReport.repairs.find((entry) => entry.id === 'migration-staging-cleanup');
   const intactResult = await applyRepairs([intactRepair], { paths: intact.paths });
   assert.equal(intactResult[0].status, 'applied');
-  assert.equal(fs.existsSync(intactStage), false);
+  assert.match(intactResult[0].detail, /removed .*cccccccc/);
+  assert.match(intactResult[0].detail, /retained 1 unproven stage/);
+  assert.equal(fs.existsSync(coveredStage), false, 'a stage whose own manifest is fully covered by the published root is redundant');
+  assert.equal(fs.existsSync(path.join(foreignStage, 'legacy-source', 'only-copy.md')), true,
+    'a stage the current manifest cannot speak for is left in place; it may be the only copy');
 });
 
 // ---------------------------------------------------------------------------

@@ -52,8 +52,9 @@ $DSH_HOME/storages/evolution/desktop-tasks/
 
 任务请求（schemaVersion 1）由 `lib/desktop-task-protocol.js` 校验，计划字段以该模块的
 `TASK_SCHEMA` / `WORKLOAD_SCHEMA` 为准。下面是一个 context-policy 计划：`improvement` 必须显式声明，
-`verification.task` 与 `verification.functionalCheck` 必填，且不得声明 `targetTool` / `samples` /
-`workload`。tool 形态（`improvement` 缺省为 `"tool"`）反过来：不声明 `task` / `functionalCheck`，
+`verification.task` 与 `verification.functionalCheck` 必填，且通常不得声明 `targetTool` / `samples` /
+`workload`（唯一例外：`verification.task.mode` 为 `repair` 时必须声明 `repetitions` 为 5 的
+`workload`）。tool 形态（`improvement` 缺省为 `"tool"`）反过来：不声明 `task` / `functionalCheck`，
 而声明 `targetTool` 与 1–5 个 `samples`。`task.mode` 缺省 `efficiency`；`repair` 额外要求
 `workload.repetitions` 为 5。
 

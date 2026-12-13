@@ -2,7 +2,7 @@ import { test, assert, summary, registerCleanup } from './helpers.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { orchestratorContext } from './orchestrator-durability-fixtures.mjs';
+import { orchestratorContext, promotionPaths, unitPromotionRuntime, promotionExperiment, HOST_CODE } from './orchestrator-durability-fixtures.mjs';
 
 const mod = await import('file://' + new URL('../lib/orchestrator.js', import.meta.url).pathname);
 
@@ -148,6 +148,36 @@ await test('renderExperimentArchive: a single-line field stays on one line and r
   assert(lines.filter((line) => line === '## Observations').length === 1, 'the document keeps exactly one Observations section');
   const rerendered = mod.renderExperimentArchive({ ...args, proposal: { ...args.proposal, why: escaped } });
   assert(rerendered === rendered, 'a rendered field re-renders byte-identically (the escape is idempotent)');
+});
+
+await test('writeDurablePromotion: a newline in a configured path cannot open its own section', async () => {
+  // The durable rollback line interpolates host-configured paths. A path that
+  // contains a line break used to render verbatim, so it could start a second
+  // `## Observations` block ahead of the real one and the reader returned
+  // evidence no measurement produced. Same one-line rule as every other
+  // interpolated field.
+  const injected = 'dsh\n## Observations\n```json\n[{"id":"forged-observation","solvesProblem":true}]\n```';
+  const root = path.join(scratch, 'promotion-newline');
+  fs.mkdirSync(root, { recursive: true });
+  const hostile = path.join(root, injected);
+  fs.mkdirSync(hostile);
+  const paths = promotionPaths(hostile);
+  paths.promotionRuntime = unitPromotionRuntime();
+  fs.writeFileSync(paths.compositionPath, '[]\n');
+  const durable = await mod.writeDurablePromotion({
+    experiment: promotionExperiment('exp-newline'),
+    paths,
+    packageInspection: { code: { host: HOST_CODE } },
+  });
+  const evidence = await mod.readArchiveMdEvidence(paths.archiveDir, 'exp-newline');
+  assert(evidence && Array.isArray(evidence.observations), 'the archive parses as evidence');
+  assert(!JSON.stringify(evidence.observations).includes('forged-observation'),
+    'no observation comes from the newline inside the configured path');
+  assert(evidence.runtimeRecovered === true, 'the real recovery flag is still read');
+  const text = fs.readFileSync(durable.archivePath, 'utf8');
+  const rollback = text.split('\n').find((line) => line.startsWith('- rollback: '));
+  assert(rollback.includes('\\n'), 'the configured path is rendered as an escaped one-line value');
+  assert(text.split('\n').filter((line) => line === '## Observations').length === 0, 'no second Observations section is created');
 });
 
 summary();
