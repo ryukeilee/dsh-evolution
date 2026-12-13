@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { runPromotionProbe } from './promotion-probe.mjs';
+import { readToolCatalogue } from '../../../lib/cordis-compat.js';
 
 export const inject = ['agents', 'tools', 'agentPresets', 'evolutionExperience'];
 export function apply(ctx) {
@@ -31,7 +32,7 @@ export function apply(ctx) {
       setup: agentCtx => { ctx.agentPresets.composeFrom(agentCtx, parent.agent.ctx); } });
     let evidence;
     try {
-      const read = ctx.tools.schemas(parent.agent).find(tool => /read.*file|file.*read|^read$/.test(tool.name));
+      const read = readToolCatalogue(ctx, { scope: parent.agent }).tools.find(tool => /read.*file|file.*read|^read$/.test(tool.name));
       if (!read) throw new Error('Official file reading tool missing');
       const definition = ctx.tools.get(read.name, parent.agent);
       const args = Object.fromEntries(Object.keys(definition.parameters.properties || {}).filter(key => /path/.test(key))
@@ -54,7 +55,7 @@ export function apply(ctx) {
       evidence = { node: process.version, simulatedEvents: false, actualTool: read.name,
         ...(startup ? { startupPhase: startup.phase ?? startup.status } : {}),
         before, afterParent, afterRepeatCallId, afterChild, experimentsBefore, experimentsAfter: core?.experiments.size ?? 0,
-        corePresent: Boolean(core), historyTools: ctx.tools.schemas().filter(tool => tool.name === 'evolution_history').length,
+        corePresent: Boolean(core), historyTools: readToolCatalogue(ctx).tools.filter(tool => tool.name === 'evolution_history').length,
         sharedRecallRecords: recalled.failures.length + recalled.resolved.length + recalled.candidates.length,
         sharedRecallOccurrences: recalled.failures.reduce((n, row) => n + row.occurrences, 0),
         externalModelCalls: 0 };

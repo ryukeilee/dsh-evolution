@@ -1,6 +1,7 @@
 // Real new-session execution proof. Only the acceptance's isolated profile loads this.
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import { readToolCatalogue } from '../../../lib/cordis-compat.js';
 export const inject = ['tools', 'agents'];
 export function apply(ctx) {
   const receipt = process.env.EVOLUTION_WORKFLOW_RECEIPT;
@@ -9,7 +10,7 @@ export function apply(ctx) {
     try {
       const name = process.env.EVOLUTION_WORKFLOW_TOOL;
       const profile = process.env.EVOLUTION_WORKFLOW_PROFILE;
-      const schemas = ctx.tools.schemas();
+      const schemas = readToolCatalogue(ctx).tools;
       if (schemas.filter((tool) => tool.name === name).length !== 1) throw new Error('published tool is not registered exactly once');
       const kernel = schemas.some((tool) => tool.name === 'evolution_trial');
       if (kernel !== (profile === 'desktop')) throw new Error('unexpected kernel role');

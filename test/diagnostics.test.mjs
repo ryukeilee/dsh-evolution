@@ -194,20 +194,25 @@ function baseOptions(home, extra = {}) {
 }
 
 /** A context that satisfies every required runtime surface. */
-function healthyCtx({ missingServices = [], missingMethods = [], missingTools = [], hideInternalApi = false } = {}) {
+function healthyCtx({ missingServices = [], missingMethods = [], missingTools = [], hideInternalApi = false, catalogue = 'schemas' } = {}) {
   const definitions = new Map(EVOLUTION_TOOL_NAMES.map((name) => [name, { name, execute: () => null }]));
   for (const name of missingTools) definitions.delete(name);
+  const rows = () => [...definitions.values()].map((definition) => ({ name: definition.name, description: '', parameters: { type: 'object', properties: {} } }));
   const ctx = {
     tools: {
       register: () => null,
       get: (name) => definitions.get(name) ?? undefined,
-      schemas: () => [],
     },
     on: () => null,
     effect: () => null,
     systemPrompt: { section: () => null },
     get: (name) => (missingServices.includes(name) ? undefined : { name }),
   };
+  // The host range publishes one of the two catalogue methods: `schemas()` on
+  // every earlier release, `getAll()` from 0.3.0-rc.1. `both` and `none` are the
+  // shapes the doctor has to classify without guessing.
+  if (catalogue === 'schemas' || catalogue === 'both') ctx.tools.schemas = rows;
+  if (catalogue === 'getAll' || catalogue === 'both') ctx.tools.getAll = rows;
   ctx.systemPrompt = missingServices.includes('systemPrompt') ? undefined : { name: 'systemPrompt', section: () => null };
   for (const name of ['dynamicCordisRunner', 'loader', 'storageDomain']) {
     if (!missingServices.includes(name)) ctx[name] = { name };
@@ -354,6 +359,44 @@ test('a missing required runtime service is blocked', async () => {
   const report = await collectDiagnostics(liveOptions(home, { ctx: healthyCtx({ missingServices: ['storageDomain'] }) }));
   assert.equal(levelOf(report, 'runtime.capabilities'), 'blocked');
   assert.ok(checkOf(report, 'runtime.capabilities').evidence.missingServices.includes('storageDomain'));
+});
+
+test('the doctor reports which tool catalogue method the host publishes', async () => {
+  const { home } = freshHome('catalogue-methods');
+  const cases = [
+    ['schemas', 'schemas', 'ok'],
+    ['getAll', 'getAll', 'ok'],
+    ['both', 'getAll', 'ok'],
+  ];
+  for (const [catalogue, expected, level] of cases) {
+    const report = await collectDiagnostics(liveOptions(home, { ctx: healthyCtx({ catalogue }) }));
+    const check = checkOf(report, 'runtime.capabilities');
+    assert.equal(check.level, level, `${catalogue} must be functional`);
+    assert.equal(check.evidence.toolCatalogue, expected, `${catalogue} must name the method that answered`);
+    const entry = check.evidence.methods.find((method) => method.path === 'ctx.tools.getAll()/ctx.tools.schemas()');
+    assert.deepEqual(entry, { path: 'ctx.tools.getAll()/ctx.tools.schemas()', ok: true, resolution: expected });
+    assert.equal(check.evidence.missingMethods.includes('ctx.tools.getAll()/ctx.tools.schemas()'), false);
+    // The introspection probe reads the same decision instead of a second one.
+    const introspected = checkOf(report, 'runtime.internal-api').evidence.probes
+      .find((probe) => probe.api.includes('visible tool catalogue'));
+    assert.equal(introspected.ok, true);
+    assert.match(introspected.resolution, new RegExp(`ctx\\.tools\\.${expected}\\(\\)`));
+  }
+});
+
+test('a host with no tool catalogue method is blocked, not silently degraded', async () => {
+  const { home } = freshHome('catalogue-absent');
+  const report = await collectDiagnostics(liveOptions(home, { ctx: healthyCtx({ catalogue: 'none' }) }));
+  const check = checkOf(report, 'runtime.capabilities');
+  assert.equal(check.level, 'blocked');
+  assert.equal(check.evidence.toolCatalogue, null);
+  assert.equal(check.evidence.missingMethods.includes('ctx.tools.getAll()/ctx.tools.schemas()'), true);
+  assert.match(check.summary, /ctx\.tools\.getAll\(\)\/ctx\.tools\.schemas\(\)/);
+  assert.equal(exitCodeFor(report), 2);
+  const introspected = checkOf(report, 'runtime.internal-api').evidence.probes
+    .find((probe) => probe.api.includes('visible tool catalogue'));
+  assert.equal(introspected.ok, false);
+  assert.match(introspected.resolution, /unavailable/);
 });
 
 test('incomplete tool registration is blocked and names the missing tools', async () => {

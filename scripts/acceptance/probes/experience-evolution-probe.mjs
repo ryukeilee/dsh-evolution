@@ -35,6 +35,7 @@
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { readToolCatalogue } from '../../../lib/cordis-compat.js';
 
 /** The tool surface the bundle registers (lib/registration.js#EVOLUTION_TOOLS). */
 const EXPECTED_EVOLUTION_TOOL_COUNT = 12;
@@ -125,7 +126,7 @@ export function apply(ctx) {
     throw new Error(`timed out waiting for ${label}`);
   }
 
-  const evolutionTools = () => ctx.tools.schemas().filter((tool) => tool.name.startsWith('evolution_')).map((tool) => tool.name).sort();
+  const evolutionTools = () => readToolCatalogue(ctx).tools.filter((tool) => tool.name.startsWith('evolution_')).map((tool) => tool.name).sort();
 
   /** The official registry pipeline: one settled real call per entry. */
   async function officialCalls(agent, calls) {
@@ -652,7 +653,9 @@ export function apply(ctx) {
     const state = await readState();
 
     const names = evolutionTools();
-    const toolSchemas = (() => { try { return ctx.tools.schemas(agent); } catch { return ctx.tools.schemas(); } })();
+    // One scoped read through the shared protocol: a scope that the host rejects is
+    // a failure here, never a reason to fall back to the global catalogue.
+    const toolSchemas = readToolCatalogue(ctx, { scope: agent }).tools;
     const promotedVisible = toolSchemas.some((tool) => tool.name === state.targetTool) || names.includes(state.targetTool);
     if (!promotedVisible) throw new Error(`the promoted tool ${state.targetTool} is not registered after the restart`);
     const executed = await officialCalls(agent, [{ callId: 'experience-restart-tool', name: state.targetTool, arguments: {} }]);

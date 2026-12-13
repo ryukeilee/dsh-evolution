@@ -21,6 +21,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import { readToolCatalogue } from '../../../lib/cordis-compat.js';
+
 export const inject = ['evolution', 'agents', 'tools'];
 
 export function apply(ctx) {
@@ -57,7 +59,7 @@ export async function runPromotionProbe(ctx, onStep = () => {}) {
 
   async function run() {
     onStep('waiting-for-core-tools');
-    await waitFor(() => Boolean(ctx.get('evolution')) && ctx.tools.schemas().filter((tool) => tool.name.startsWith('evolution_')).length === 12, 'the evolution service and 12 tools');
+    await waitFor(() => Boolean(ctx.get('evolution')) && readToolCatalogue(ctx).tools.filter((tool) => tool.name.startsWith('evolution_')).length === 12, 'the evolution service and 12 tools');
     const command = process.env.EVOLUTION_PROMOTION_COMMAND || 'promote';
     const handle = await ctx.agents.create({
       sessionId: `promotion-probe-${command}-${Date.now()}`,

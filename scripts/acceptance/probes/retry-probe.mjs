@@ -30,6 +30,8 @@
  * output against the pinned `0.2.0` build and against a build of this change is
  * recorded in `docs/evidence/revert-retry-20261102-real-host.json`.
  */
+import { readToolCatalogue } from '../../../lib/cordis-compat.js';
+
 export const inject = ['evolution', 'agents', 'tools'];
 
 export function apply(ctx) {
@@ -56,7 +58,7 @@ export function apply(ctx) {
   }
 
   async function run() {
-    const names = () => ctx.tools.schemas().filter((tool) => tool.name.startsWith('evolution_')).map((tool) => tool.name).sort();
+    const names = () => readToolCatalogue(ctx).tools.filter((tool) => tool.name.startsWith('evolution_')).map((tool) => tool.name).sort();
     await waitFor(() => Boolean(ctx.get('evolution')) && names().length === 12, 'the evolution service and all 12 tools');
     const handle = await ctx.agents.create({
       sessionId: `evolution-retry-probe-${Date.now()}`,

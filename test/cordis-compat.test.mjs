@@ -24,6 +24,8 @@ import {
   registerIsolateKey, currentIsolateKey, publicServiceImplPath,
   INCLUDE_ENTRY_YAML_CODEC,
   SURFACE_PRIVATE, SURFACE_PUBLIC, SURFACE_UNDOCUMENTED,
+  TOOL_CATALOGUE_API, readToolCatalogue, toolCatalogueApi, toolCatalogueAvailable,
+  withToolCatalogueCapability,
 } from '../lib/cordis-compat.js';
 import { inspectRuntime } from '../lib/orchestrator.js';
 import { mountPromotedInclude } from '../lib/promotion-include.js';
@@ -298,7 +300,7 @@ test('every recorded surface is classified and its class matches the shipped pac
   // services a live session binds; nothing cordis-owned and nothing the
   // documented replacement covers is missing.
   assert.deepEqual(unavailable, [
-    'ctx.tools.schemas() (visible tools)',
+    'ctx.tools.getAll()/ctx.tools.schemas() (visible tool catalogue)',
     'dynamicCordisRunner.snapshot()',
   ]);
   assert.deepEqual(advisoryUnavailable, [
@@ -337,6 +339,318 @@ test('a host that dropped a replaced private surface still reports it as satisfi
       replacement: 'EntryTree.resolve(rowId) instead of EntryTree.store[rowId]',
     },
   ]);
+});
+
+// ---------------------------------------------------------------------------
+// the tool catalogue protocol
+// ---------------------------------------------------------------------------
+
+/**
+ * One definition set, in the two shapes the host range produces: `schemas()`
+ * answers with the model-facing projection, `getAll()` with the full definition
+ * objects (execute callbacks, presenters and every other private field).
+ */
+const catalogueDefinitions = () => [
+  { name: 'alpha_tool', description: 'first', parameters: { type: 'object', properties: { a: { type: 'string' } } } },
+  { name: 'beta_tool', description: 'second', parameters: { type: 'object', properties: {} }, deferLoading: true },
+  { name: 'gamma_tool', description: 'third', parameters: { type: 'object', properties: { p: { type: 'array', items: { type: 'string' } } } }, deferLoading: false },
+];
+
+/** The projection every host before 0.3.0-rc.1 already applied in `schemas()`. */
+const legacyProjection = (definition) => ({
+  name: definition.name,
+  description: definition.description,
+  parameters: structuredClone(definition.parameters),
+  ...(definition.deferLoading === true ? { deferLoading: true } : {}),
+});
+
+const fullDefinitions = () => catalogueDefinitions().map((definition) => ({
+  ...definition,
+  execute: async () => 'never called',
+  presenter: 'private-presenter',
+  output: { schema: { type: 'object' } },
+  isConcurrencySafe: () => true,
+}));
+
+const catalogueHost = (tools) => ({ tools });
+
+test('the catalogue reader selects by presence across every host shape', () => {
+  const calls = [];
+  const legacyRows = catalogueDefinitions().map(legacyProjection);
+  const legacy = catalogueHost({ schemas: (scope, toolSet) => { calls.push(['schemas', scope, toolSet]); return legacyRows; } });
+  const fromLegacy = readToolCatalogue(legacy);
+  assert.equal(fromLegacy.api, TOOL_CATALOGUE_API.SCHEMAS);
+  assert.deepEqual(fromLegacy.tools.map((tool) => tool.name), ['alpha_tool', 'beta_tool', 'gamma_tool']);
+  // Rows the host already projected and detached are returned as they came:
+  // re-snapshotting them would re-derive bytes that host froze.
+  assert.equal(fromLegacy.tools[0].parameters, legacyRows[0].parameters);
+  assert.equal(toolCatalogueApi(legacy), TOOL_CATALOGUE_API.SCHEMAS);
+  assert.equal(toolCatalogueAvailable(legacy), true);
+
+  const modern = catalogueHost({ getAll: () => fullDefinitions() });
+  const fromModern = readToolCatalogue(modern);
+  assert.equal(fromModern.api, TOOL_CATALOGUE_API.GET_ALL);
+  assert.deepEqual(fromModern.tools.map((tool) => tool.name), ['alpha_tool', 'beta_tool', 'gamma_tool']);
+  assert.equal(toolCatalogueApi(modern), TOOL_CATALOGUE_API.GET_ALL);
+
+  // Both present: `getAll()` answers and the legacy method is never touched.
+  const both = catalogueHost({
+    getAll: () => fullDefinitions(),
+    schemas: () => { throw new Error('schemas() must not be used when getAll() exists'); },
+  });
+  assert.equal(readToolCatalogue(both).api, TOOL_CATALOGUE_API.GET_ALL);
+  assert.equal(toolCatalogueApi(both), TOOL_CATALOGUE_API.GET_ALL);
+
+  // Neither present: an explicit failure, never an empty catalogue.
+  for (const host of [catalogueHost({}), catalogueHost({ schemas: 'not-a-function' }), {}]) {
+    assert.equal(toolCatalogueApi(host), null);
+    assert.equal(toolCatalogueAvailable(host), false);
+    assert.throws(() => readToolCatalogue(host), (error) => error.code === 'E_TOOL_CATALOGUE_UNAVAILABLE');
+  }
+
+  // A partial stub reachable through `ctx.get('tools')` cannot mask the real
+  // registry behind `ctx.tools`.
+  const masked = { get: () => ({ name: 'tools' }), tools: { getAll: () => fullDefinitions() } };
+  assert.equal(readToolCatalogue(masked).api, TOOL_CATALOGUE_API.GET_ALL);
+});
+
+test('the caller scope and the legacy ToolSet are passed through unchanged', () => {
+  const calls = [];
+  const scope = { agent: 'the-caller-scope' };
+  const rows = catalogueDefinitions().map(legacyProjection);
+  const scoped = catalogueHost({
+    schemas: (...args) => { calls.push(args); return rows; },
+  });
+
+  readToolCatalogue(scoped, { scope });
+  readToolCatalogue(scoped);
+  assert.equal(calls[0][0], scope, 'the caller scope is passed through by identity');
+  assert.equal(calls[0].length, 1, 'an unspecified scope is never invented');
+  assert.equal(calls[1][0], undefined);
+
+  // A legacy ToolSet keeps the host\'s own filtering semantics: the filtered
+  // answer contains no extra tool.
+  const filtered = catalogueHost({
+    schemas: (...args) => {
+      calls.push(args);
+      const toolSet = args[1];
+      return toolSet === undefined ? rows : rows.filter((row) => toolSet.has(row.name));
+    },
+  });
+  const subset = readToolCatalogue(filtered, { scope, toolSet: new Set(['alpha_tool']) });
+  assert.deepEqual(subset.tools.map((tool) => tool.name), ['alpha_tool']);
+  assert.deepEqual(calls.at(-1), [scope, new Set(['alpha_tool'])]);
+
+  // `getAll()` has no equivalent filter, so an explicit ToolSet is refused
+  // instead of silently returning the larger unfiltered set.
+  let modernCalls = 0;
+  const modern = catalogueHost({ getAll: () => { modernCalls += 1; return fullDefinitions(); } });
+  assert.throws(
+    () => readToolCatalogue(modern, { scope, toolSet: new Set(['alpha_tool']) }),
+    (error) => error.code === 'E_TOOL_CATALOGUE_TOOLSET_UNSUPPORTED',
+  );
+  assert.equal(modernCalls, 0, 'a refused ToolSet never reaches the registry');
+});
+
+test('both host generations produce the same projection, in the host order', () => {
+  const legacy = readToolCatalogue(catalogueHost({ schemas: () => catalogueDefinitions().map(legacyProjection) }));
+  const modern = readToolCatalogue(catalogueHost({ getAll: () => fullDefinitions() }));
+  assert.deepEqual(modern.tools, legacy.tools);
+
+  // The allowlist is exactly name/description/parameters, plus deferLoading only
+  // when it is exactly true.
+  assert.deepEqual(Object.keys(modern.tools[0]), ['name', 'description', 'parameters']);
+  assert.deepEqual(Object.keys(modern.tools[1]), ['name', 'description', 'parameters', 'deferLoading']);
+  assert.equal(Object.hasOwn(modern.tools[2], 'deferLoading'), false, 'deferLoading: false is omitted, not copied');
+  assert.equal('execute' in modern.tools[0], false);
+  assert.equal('presenter' in modern.tools[0], false);
+  assert.equal('output' in modern.tools[0], false);
+  assert.equal('isConcurrencySafe' in modern.tools[0], false);
+
+  // The host owns ordering and conflict decisions: two rows sharing a name are
+  // reported twice, in the order the registry returned them.
+  const conflicted = readToolCatalogue(catalogueHost({ getAll: () => [
+    { name: 'twin', description: 'late', parameters: {} },
+    { name: 'other', description: 'middle', parameters: {} },
+    { name: 'twin', description: 'early', parameters: {} },
+  ] }));
+  assert.deepEqual(conflicted.tools.map((tool) => `${tool.name}:${tool.description}`), ['twin:late', 'other:middle', 'twin:early']);
+});
+
+test('parameters are snapshotted losslessly, detached, and keep an own __proto__ key', async () => {
+  const { snapshotJsonValue } = await import('@deepseek-ai/dsh-util-values');
+  const protoPayload = () => JSON.parse('{"type":"object","properties":{"__proto__":{"type":"string"},"plain":{"type":"number"}}}');
+  const deep = () => ({ type: 'object', properties: { a: { items: { properties: { b: { type: 'array', items: { type: 'string' } } } } } } });
+  const cases = [
+    ['proto-key', protoPayload()],
+    ['deep', deep()],
+    ['array-root', [1, 'two', null, { three: true }]],
+    ['scalar-root', 'text'],
+    ['null-root', null],
+    ['null-prototype', Object.assign(Object.create(null), { a: 1 })],
+  ];
+  for (const [label, parameters] of cases) {
+    const { tools } = readToolCatalogue(catalogueHost({ getAll: () => [{ name: `tool_${label}`, description: label, parameters }] }));
+    const projected = tools[0].parameters;
+    // Differential against the official snapshot the host itself uses.
+    assert.deepEqual(projected, snapshotJsonValue(parameters), `${label} must equal the official lossless snapshot`);
+    assert.equal(JSON.stringify(projected), JSON.stringify(snapshotJsonValue(parameters)), `${label} must be byte-identical`);
+  }
+
+  // An own `__proto__` data key stays an own data key: it is neither dropped nor
+  // turned into the prototype of the projected tree (invariant 12).
+  const payload = protoPayload();
+  const { tools } = readToolCatalogue(catalogueHost({ getAll: () => [{ name: 'proto_tool', description: 'proto', parameters: payload }] }));
+  const projected = tools[0].parameters;
+  assert.equal(Object.getPrototypeOf(projected), Object.prototype);
+  const properties = projected.properties;
+  assert.equal(Object.getPrototypeOf(properties), Object.prototype);
+  assert.equal(Object.hasOwn(properties, '__proto__'), true, 'the key must survive as an own data property');
+  assert.deepEqual(Object.keys(properties), ['__proto__', 'plain']);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(properties, '__proto__')?.value, { type: 'string' });
+  assert.deepEqual(properties.plain, { type: 'number' });
+
+  // The snapshot is detached: later edits to the live definition cannot reach
+  // the projected catalogue.
+  const live = deep();
+  const read = readToolCatalogue(catalogueHost({ getAll: () => [{ name: 'detached_tool', parameters: live }] })).tools[0].parameters;
+  live.properties.a.added = { type: 'boolean' };
+  live.mutated = true;
+  assert.equal('added' in read.properties.a, false);
+  assert.equal('mutated' in read, false);
+  assert.notEqual(read, live);
+});
+
+test('a value that is not lossless JSON is refused instead of approximated', () => {
+  const cyclic = { type: 'object' };
+  cyclic.self = cyclic;
+  class Exotic { constructor() { this.a = 1; } }
+  const nonEnumerable = {};
+  Object.defineProperty(nonEnumerable, 'hidden', { value: 1, enumerable: false });
+  const sparse = [1, , 3];
+  const rejected = [
+    ['function', { fn: () => null }],
+    ['undefined', { missing: undefined }],
+    ['bigint', { big: 1n }],
+    ['symbol-key', { [Symbol('s')]: 1 }],
+    ['nan', { n: Number.NaN }],
+    ['infinity', { n: Number.POSITIVE_INFINITY }],
+    ['negative-zero', { n: -0 }],
+    ['cycle', cyclic],
+    ['class-instance', new Exotic()],
+    ['non-enumerable', nonEnumerable],
+    ['sparse-array', sparse],
+    ['undefined-root', undefined],
+  ];
+  for (const [label, parameters] of rejected) {
+    assert.throws(
+      () => readToolCatalogue(catalogueHost({ getAll: () => [{ name: `tool_${label}`, description: label, parameters }] })),
+      (error) => error.code === 'E_TOOL_CATALOGUE_PARAMETERS_NOT_LOSSLESS',
+      `${label} must be refused, not approximated`,
+    );
+  }
+});
+
+test('a broken catalogue read or an illegal result is a failure, never an empty list', () => {
+  const boom = Object.assign(new Error('registry exploded'), { code: 'E_HOST_REGISTRY' });
+  for (const api of ['getAll', 'schemas']) {
+    assert.throws(
+      () => readToolCatalogue(catalogueHost({ [api]: () => { throw boom; } })),
+      (error) => error === boom,
+      `${api}() errors propagate unchanged and are never retried as the other method`,
+    );
+  }
+  // A scoped read that throws is not retried without the scope.
+  const calls = [];
+  const scoped = catalogueHost({ schemas: (scope) => { calls.push(scope); if (scope !== undefined) throw new Error('scope rejected'); return []; } });
+  assert.throws(() => readToolCatalogue(scoped, { scope: { agent: 'x' } }), /scope rejected/);
+  assert.deepEqual(calls, [{ agent: 'x' }], 'a failed scoped read is never retried globally');
+
+  for (const [label, rows] of [
+    ['non-array', { length: 1 }],
+    ['array-like-object', { 0: { name: 'x' }, length: 1 }],
+    ['null-row', [null]],
+    ['string-row', ['tool']],
+    ['array-row', [[]]],
+    ['missing-name', [{ description: 'no name' }]],
+    ['empty-name', [{ name: '', description: 'blank' }]],
+    ['non-string-name', [{ name: 42 }]],
+  ]) {
+    for (const api of ['getAll', 'schemas']) {
+      assert.throws(
+        () => readToolCatalogue(catalogueHost({ [api]: () => rows })),
+        (error) => error.code === 'E_TOOL_CATALOGUE_INVALID',
+        `${api}: ${label} must fail instead of masquerading as a catalogue`,
+      );
+    }
+  }
+});
+
+test('the published capability follows the same catalogue decision', () => {
+  const modern = catalogueHost({ getAll: () => [] });
+  const legacy = catalogueHost({ schemas: () => [] });
+  for (const host of [modern, legacy]) {
+    assert.deepEqual(withToolCatalogueCapability({ fiberLifecycle: true, toolsRegistry: false }, host), {
+      fiberLifecycle: true, toolsRegistry: true,
+    });
+  }
+  assert.deepEqual(withToolCatalogueCapability({ fiberLifecycle: true, toolsRegistry: true }, catalogueHost({})), {
+    fiberLifecycle: true, toolsRegistry: false,
+  });
+  assert.equal(withToolCatalogueCapability(null, modern), null);
+});
+
+test('the runtime inventory reads the same catalogue and keeps the unknown contract', () => {
+  const definitions = [{ name: 'runtime_tool', description: 'visible', parameters: { type: 'object', properties: {} }, execute: () => null }];
+  const runner = { snapshot: () => [] };
+  const agent = { id: 'agent-1' };
+
+  const modern = inspectRuntime(catalogueHost({ getAll: () => definitions }), agent, runner);
+  assert.deepEqual(modern.tools, [{ name: 'runtime_tool', description: 'visible', parameters: { type: 'object', properties: {} } }]);
+  assert.equal(modern.recoveryProof.unknown.includes('tool-registry'), false);
+  assert.deepEqual(modern.capabilities.tools, ['runtime_tool']);
+
+  // A host with neither method, a throwing read and an unprojectable definition
+  // all keep `tool-registry` unknown instead of reporting an empty inventory.
+  for (const host of [catalogueHost({}), catalogueHost({ getAll: () => { throw new Error('boom'); } }), catalogueHost({ getAll: () => [{ name: 'broken', parameters: { fn: () => null } }] })]) {
+    const inventory = inspectRuntime(host, agent, runner);
+    assert.deepEqual(inventory.tools, []);
+    assert.equal(inventory.recoveryProof.unknown.includes('tool-registry'), true);
+  }
+});
+
+test('the catalogue surface reports which method answered', async () => {
+  const legend = (ctx) => probeSurfaces(ctx).probes.find((probe) => probe.api.includes('visible tool catalogue'));
+  const legacy = legend(catalogueHost({ schemas: () => [] }));
+  assert.equal(legacy.ok, true);
+  assert.equal(legacy.count, 0);
+  assert.match(legacy.resolution, /read through ctx\.tools\.schemas\(\)/);
+
+  const modern = legend(catalogueHost({ getAll: () => fullDefinitions() }));
+  assert.equal(modern.ok, true);
+  assert.equal(modern.count, 3);
+  assert.match(modern.resolution, /read through ctx\.tools\.getAll\(\)/);
+
+  const absent = legend(catalogueHost({}));
+  assert.equal(absent.ok, false);
+  assert.equal(absent.count, null);
+  assert.match(absent.resolution, /unavailable: this host publishes neither/);
+  assert.match(absent.contract, /getAll\(scope\?\)/);
+  assert.match(absent.contract, /schemas\(scope\?, toolSet\?\)/);
+
+  // A real host context answers through `ctx.get('tools')`/`ctx.tools`.
+  const ctx = new Context();
+  class Tools extends Service {
+    constructor(c) { super(c, 'tools'); this.entries = new Map(); }
+    register(definition) { this.entries.set(definition.name, definition); return () => this.entries.delete(definition.name); }
+    schemas(scope) { return [...this.entries.values()].map((definition) => ({ name: definition.name, description: definition.description, parameters: definition.parameters })); }
+  }
+  await ctx.plugin(Tools).await();
+  ctx.tools.register({ name: 'live_tool', description: 'live', parameters: { type: 'object', properties: {} } });
+  const live = readToolCatalogue(ctx);
+  assert.equal(live.api, TOOL_CATALOGUE_API.SCHEMAS);
+  assert.deepEqual(live.tools, [{ name: 'live_tool', description: 'live', parameters: { type: 'object', properties: {} } }]);
+  assert.equal(legend(ctx).count, 1);
 });
 
 test('the entry-YAML codec binding is recorded at mount and reported by the surface probe', async () => {

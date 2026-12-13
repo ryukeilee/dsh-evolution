@@ -44,6 +44,41 @@ class FakeTools extends Service {
   }
 }
 
+/**
+ * The 0.3.0-rc.1 registry shape: `getAll(scope?)` and no `schemas()`. It answers
+ * with the full definitions (execute callbacks included), exactly like the
+ * shipped service, so the consumer's release proof is exercised on the shape
+ * that actually ships rather than on a pre-projected copy.
+ */
+class FakeToolsAll extends Service {
+  constructor(ctx) {
+    super(ctx, 'tools');
+    this.entries = new Map();
+  }
+
+  register(definition) {
+    this.entries.set(definition.name, definition);
+    return () => { this.entries.delete(definition.name); };
+  }
+
+  getAll() {
+    return [...this.entries.values()];
+  }
+}
+
+/** A host that publishes no catalogue method at all. */
+class FakeToolsWithoutCatalogue extends Service {
+  constructor(ctx) {
+    super(ctx, 'tools');
+    this.entries = new Map();
+  }
+
+  register(definition) {
+    this.entries.set(definition.name, definition);
+    return () => { this.entries.delete(definition.name); };
+  }
+}
+
 /** Minimal `pluginPackages.packageOf`, i.e. where captureHostFacts reads versions. */
 class FakePluginPackages extends Service {
   constructor(ctx, config = {}) {
@@ -57,10 +92,10 @@ class FakePluginPackages extends Service {
   }
 }
 
-async function boot() {
+async function boot({ tools = FakeTools } = {}) {
   const ctx = new Context();
   await ctx.plugin(Loader, { baseUrl: BASE_URL });
-  await ctx.plugin(FakeTools);
+  await ctx.plugin(tools);
   await ctx.plugin(FakePluginPackages, { versions: HOST_VERSIONS });
   return ctx;
 }
@@ -317,6 +352,57 @@ test('eligible record mounts through the official Include and reports active', a
   const disposed = await readConsumerState(paths, 'acp');
   assert.equal(typeof disposed.state.disposedAt, 'string');
   assert.deepEqual(disposed.state.disposal, { released: true, entries: 1 });
+});
+
+test('the 0.3.0-rc.1 registry shape mounts, proves the tool surface and releases it', async (t) => {
+  const { dataRoot, createRecord, writeIndex } = await fixture(t);
+  const ctx = await boot({ tools: FakeToolsAll });
+  const toolName = 'modern_catalogue_tool';
+  const { record } = await createRecord({
+    toolName,
+    source: [
+      `export const name = ${JSON.stringify(`dsh-${toolName}`)};`,
+      "export const inject = ['tools'];",
+      'export function apply(ctx) {',
+      '  ctx.effect(() => {',
+      `    const dispose = ctx.tools.register({ name: ${JSON.stringify(toolName)}, description: 'consumer probe', parameters: { type: 'object', properties: {} } });`,
+      "    return () => { if (typeof dispose === 'function') dispose(); };",
+      '  });',
+      '}',
+      '',
+    ].join('\n'),
+  });
+  await writeIndex([record]);
+
+  const session = await mountSession(ctx, dataRoot);
+  assert.deepEqual(session.rows.map((row) => [row.status, row.reason]), [['active', null]]);
+  assert.equal(session.hostBaselineTools instanceof Set, true);
+  assert.equal(session.hostBaselineTools.has(toolName), false, 'our plugin tool is not part of the baseline');
+
+  // The plugin really ran and the modern catalogue proves it: `getAll()` is the
+  // only reader on this host, and the registered tool is visible through it.
+  assert.deepEqual(ctx.tools.getAll().map((definition) => definition.name), [toolName]);
+
+  const disposal = await session.dispose();
+  assert.deepEqual({ released: disposal.released, entries: disposal.entries }, { released: true, entries: 1 });
+  assert.equal(session.unreleasedOldTree, false);
+  assert.deepEqual(ctx.tools.getAll(), [], 'the host tools service is empty again after disposal');
+});
+
+test('a host with no tool catalogue cannot mount a tools-injecting record', async (t) => {
+  const { dataRoot, createRecord, writeIndex, readComposition } = await fixture(t);
+  const ctx = await boot({ tools: FakeToolsWithoutCatalogue });
+  const { record } = await createRecord();
+  await writeIndex([record]);
+
+  const session = await mountSession(ctx, dataRoot);
+  // The catalogue is the only registry read this bundle has, so an unreadable
+  // one means `toolsRegistry` is false: the record is not activated over a
+  // capability the host cannot prove, and nothing is composed.
+  assert.deepEqual(session.rows.map((row) => [row.status, row.reason]), [['skipped-incompatible', 'missing-host-capability']]);
+  assert.deepEqual(await readComposition('acp'), []);
+  const disposal = await session.dispose();
+  assert.deepEqual({ released: disposal.released, entries: disposal.entries }, { released: true, entries: 0 });
 });
 
 test('a packaged entry without the official package service still mounts a compatible record', async (t) => {

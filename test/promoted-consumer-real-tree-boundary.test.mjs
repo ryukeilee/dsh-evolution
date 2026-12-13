@@ -46,6 +46,24 @@ class FakeTools extends Service {
   }
 }
 
+/**
+ * The 0.3.0-rc.1 catalogue shape: `getAll(scope?)` and no `schemas()`. The
+ * entries are the full definitions, exactly as the shipped service returns them.
+ */
+class FakeToolsAll extends Service {
+  constructor(ctx) {
+    super(ctx, 'tools');
+    this.entries = new Map();
+  }
+  register(definition) {
+    this.entries.set(definition.name, definition);
+    return () => { this.entries.delete(definition.name); };
+  }
+  getAll() {
+    return [...this.entries.values()];
+  }
+}
+
 class FakePluginPackages extends Service {
   constructor(ctx, config = {}) {
     super(ctx, 'pluginPackages');
@@ -57,10 +75,10 @@ class FakePluginPackages extends Service {
   }
 }
 
-async function boot() {
+async function boot({ tools = FakeTools } = {}) {
   const ctx = new Context();
   await ctx.plugin(Loader, { baseUrl: BASE_URL });
-  await ctx.plugin(FakeTools);
+  await ctx.plugin(tools);
   await ctx.plugin(FakePluginPackages, { versions: HOST_VERSIONS });
   return ctx;
 }
@@ -171,7 +189,9 @@ async function mountWithStaleFallbackRefresh(ctx, config, staleRows, { persisten
   return adapter;
 }
 
-const liveToolNames = (ctx) => ctx.tools.schemas().map((definition) => definition.name).sort();
+const liveToolNames = (ctx) => (typeof ctx.tools.getAll === 'function'
+  ? ctx.tools.getAll()
+  : ctx.tools.schemas()).map((definition) => definition.name).sort();
 
 test('B1: a stale mixed tree cannot activate a predecessor beside a still-live replacement', async (t) => {
   const { dataRoot, createRecord, writeIndex } = await fixture(t);
@@ -325,6 +345,51 @@ test('S1: a mixed composition read by a rebuilt child cannot expose two chain ve
   assert.equal(liveToolNames(ctx).includes(predecessor.toolName), false,
     'the predecessor must not be online beside a stale replacement copy');
   await session.dispose();
+});
+
+test('S7: the 0.3.0-rc.1 catalogue shape proves the same mount and release facts', async (t) => {
+  const { dataRoot, createRecord, writeIndex } = await fixture(t);
+  const toolName = 's7_modern_tool';
+  const record = await createRecord({
+    toolName,
+    source: [
+      `export const name = ${JSON.stringify(`dsh-${toolName}`)};`,
+      "export const inject = ['tools'];",
+      'export function apply(ctx) {',
+      '  ctx.effect(() => {',
+      `    const dispose = ctx.tools.register({ name: ${JSON.stringify(toolName)}, description: 'S7 probe', parameters: { type: 'object', properties: {} } });`,
+      "    return () => { if (typeof dispose === 'function') dispose(); };",
+      '  });',
+      '}',
+      '',
+    ].join('\n'),
+  });
+  await writeIndex([record.record]);
+
+  const ctx = await boot({ tools: FakeToolsAll });
+  let hostRegistered = false;
+  const session = await mountSession(ctx, dataRoot, (mountCtx, config) => {
+    if (!hostRegistered) {
+      hostRegistered = true;
+      // Registered by an independent host plugin after the baseline was read,
+      // so it must not be attributed to this subtree by the `getAll()` reader
+      // either. `parameters` is what makes a definition readable at all: the
+      // host's own projection refuses one without it.
+      ctx.tools.register({ name: 's7_independent_host_tool', description: 'independent host plugin', parameters: { type: 'object', properties: {} } });
+    }
+    return mountIncludeTree(mountCtx, config);
+  });
+
+  assert.deepEqual(session.rows.map((row) => [row.status, row.reason]), [['active', null]]);
+  assert.equal(session.hostBaselineTools instanceof Set, true);
+  assert.equal(session.hostBaselineTools.has(toolName), false);
+  assert.deepEqual(liveToolNames(ctx), ['s7_independent_host_tool', 's7_modern_tool']);
+
+  const disposal = await session.dispose();
+  assert.equal(disposal.released, true, 'the independent host tool is not a leftover of our subtree');
+  assert.equal(disposal.entries, 1);
+  assert.equal(session.unreleasedOldTree, false);
+  assert.deepEqual(liveToolNames(ctx), ['s7_independent_host_tool'], 'only our own tool was released');
 });
 
 test('S2: an independent host tool registered after the baseline is not our leftover', async (t) => {
