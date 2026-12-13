@@ -86,6 +86,9 @@ class FakeToolsToggleAll extends Service {
     super(ctx, 'tools');
     this.entries = new Map();
     this.broken = false;
+    // Consume this many reads with a failure, then answer again: a bounded way
+    // to make exactly one attribution window unreadable.
+    this.failNextReads = 0;
   }
   register(definition) {
     this.entries.set(definition.name, definition);
@@ -93,6 +96,10 @@ class FakeToolsToggleAll extends Service {
   }
   getAll() {
     if (this.broken) throw Object.assign(new Error('the host registry is closed'), { code: 'E_HOST_REGISTRY' });
+    if (this.failNextReads > 0) {
+      this.failNextReads -= 1;
+      throw Object.assign(new Error('the host registry is closed'), { code: 'E_HOST_REGISTRY' });
+    }
     return [...this.entries.values()];
   }
 }
@@ -690,6 +697,75 @@ test('S8: an unreadable catalogue during the rebuild proves no release and mount
   assert.ok(
     session.disposeFailures.some((failure) => failure.code === 'E_CONSUMER_TOOL_SURFACE_UNVERIFIABLE'),
     `the disposal names the unprovable tool surface: ${JSON.stringify(session.disposeFailures)}`,
+  );
+  const state = JSON.parse(await fs.readFile(paths.statePath('acp'), 'utf8'));
+  assert.deepEqual(state.disposal, { released: false, entries: 0 }, 'the persisted proof keeps its closed shape');
+});
+
+test('S9: an attribution window that could not be read is not read at rebuild time', async (t) => {
+  const { dataRoot, createRecord, writeIndex, paths } = await fixture(t);
+  const predecessor = await createRecord({ toolName: 's9_predecessor_tool' });
+  const replacement = await createRecord({
+    toolName: 's9_replacement_tool',
+    source: [
+      `export const name = ${JSON.stringify('dsh-s9-replacement')};`,
+      "export const inject = ['tools'];",
+      'let attempts = 0;',
+      'export function apply(ctx) {',
+      '  attempts += 1;',
+      "  ctx.tools.register({ name: 's9_replacement_tool', description: 'S9 probe', parameters: { type: 'object', properties: {} } });",
+      "  if (attempts === 1) throw new Error('replacement exploded once');",
+      '}',
+      '',
+    ].join('\n'),
+  });
+  await writeIndex([
+    { ...predecessor.record, supersededBy: { acp: supersedeMarker(replacement.record) } },
+    replacement.record,
+  ]);
+
+  const ctx = await boot({ tools: FakeToolsToggleAll });
+  let mounts = 0;
+  const created = createConsumerSession({
+    ctx,
+    config: { dataRoot },
+    profile: 'acp',
+    mountInclude: async (mountCtx, config) => {
+      const adapter = await mountIncludeTree(mountCtx, config);
+      mounts += 1;
+      if (mounts === 1) {
+        const plainRefresh = adapter.refresh.bind(adapter);
+        adapter.refresh = async () => {
+          await plainRefresh();
+          // The replacement's tool is registered now and the reads that would
+          // attribute it fail. The catalogue answers again afterwards.
+          ctx.tools.broken = true;
+        };
+      }
+      return adapter;
+    },
+  });
+  await created.mount();
+  const session = created.session;
+  const rows = new Map(session.rows.map((row) => [row.id, row]));
+
+  // The first subtree appeared during a window nobody observed, so its tool can
+  // never be attributed. Reading the catalogue again at rebuild time does not
+  // repair that: the proof stays unavailable and no second tree is mounted.
+  assert.equal(session.toolSurfaceUnobservable, true, 'the unreadable window is recorded');
+  assert.equal(session.ownedTools.size, 0, 'nothing could be attributed to that window');
+  assert.equal(mounts, 1, 'an unobserved attribution window must not be followed by a second subtree');
+  assert.equal(session.unreleasedOldTree, true);
+  assert.equal(rows.get(replacement.record.id).reason, 'plugin-apply-failed');
+  assert.equal(rows.get(predecessor.record.id).status, 'failed');
+  assert.equal(rows.get(predecessor.record.id).reason, 'include-unavailable');
+
+  ctx.tools.broken = false;
+  const disposal = await created.dispose();
+  assert.equal(disposal.released, false);
+  assert.ok(
+    session.disposeFailures.some((failure) => failure.code === 'E_CONSUMER_TOOL_SURFACE_UNVERIFIABLE'),
+    `the disposal names the unprovable window: ${JSON.stringify(session.disposeFailures)}`,
   );
   const state = JSON.parse(await fs.readFile(paths.statePath('acp'), 'utf8'));
   assert.deepEqual(state.disposal, { released: false, entries: 0 }, 'the persisted proof keeps its closed shape');

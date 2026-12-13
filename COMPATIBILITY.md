@@ -444,9 +444,13 @@ surface mounts there; the consumer's release proof reports
 `E_CONSUMER_TOOL_SURFACE_UNVERIFIABLE` instead of "nothing was left behind"; and
 `runtime.capabilities` reports `present but unreadable: ctx.tools.<method>() did
 not answer` and blocks, instead of calling the host functional because the method
-exists. A host with **no** method keeps its own answer (`toolsRegistry: false`
-first, and `[]` for the window because it never had tool-surface evidence to
-give); the two shapes are reported differently and never collapsed.
+exists. The same rule covers the **attribution window**: when the baseline read
+succeeded and the read after our own mount/refresh fails on a host that does
+publish a method, the session records the window as unobservable, so a later
+readable catalogue cannot turn "we could not look" into "nothing was left". A
+host with **no** method keeps its own answer (`toolsRegistry: false` first, and
+`[]` for the window because it never had tool-surface evidence to give); the two
+shapes are reported differently and never collapsed.
 
 Both directions are covered by fixtures against the real packages: isolated
 install prefixes for Include `1.1.0` and `1.2.0` (their Cordis peers conflict,

@@ -480,6 +480,97 @@ test('a catalogue that stops being readable cannot prove the release', async (t)
   assert.deepEqual(session.disposeFailures.map((failure) => failure.code), ['E_CONSUMER_TOOL_SURFACE_UNVERIFIABLE']);
 });
 
+test('a mount window that could not be read is never read retroactively', async (t) => {
+  const { dataRoot, createRecord, writeIndex, readComposition } = await fixture(t);
+  const ctx = await boot({ tools: FakeToolsToggle });
+  const toolName = 'window_unobserved_tool';
+  const { record } = await createRecord({
+    toolName,
+    // The tool stays registered after disposal: its effect disposer throws, which
+    // is how a released-looking tree can still hold our tool. `parameters` is
+    // declared so the catalogue stays projectable - this test is about a read
+    // that fails, not about a row the projection refuses.
+    source: [
+      `export const name = ${JSON.stringify('dsh-window-unobserved')};`,
+      "export const inject = ['tools'];",
+      'export function apply(ctx) {',
+      `  ctx.tools.register({ name: ${JSON.stringify(toolName)}, description: 'window probe', parameters: { type: 'object', properties: {} } });`,
+      "  ctx.effect(() => () => { throw new Error('effect disposer exploded'); });",
+      '}',
+      '',
+    ].join('\n'),
+  });
+  await writeIndex([record]);
+
+  const created = createConsumerSession({
+    ctx,
+    config: { dataRoot },
+    profile: 'acp',
+    mountInclude: async (mountCtx, config) => {
+      const adapter = await mountIncludeTree(mountCtx, config);
+      const plainRefresh = adapter.refresh.bind(adapter);
+      adapter.refresh = async () => {
+        await plainRefresh();
+        // Our plugin's tool is registered now. The reads that would attribute it
+        // fail, so the window in which it appeared is never observed. The read
+        // before the refresh succeeded and the read after this phase succeeds
+        // again - exactly the shape that must not become a release proof.
+        ctx.tools.broken = true;
+      };
+      return adapter;
+    },
+  });
+  await created.mount();
+  const session = created.session;
+  assert.deepEqual(session.rows.map((row) => [row.status, row.reason]), [['active', null]]);
+  assert.equal(session.toolSurfaceUnobservable, true, 'the unreadable window is recorded, not skipped');
+  assert.equal(session.ownedTools.size, 0, 'nothing could be attributed to that window');
+
+  // The catalogue answers again and still lists our tool. Because the window was
+  // never observed, that list cannot say which names are ours; an unattributed
+  // window is unprovable, not empty.
+  ctx.tools.broken = false;
+  assert.ok(ctx.tools.getAll().some((definition) => definition.name === toolName), 'the plugin tool is still registered');
+  const disposal = await created.dispose();
+  assert.equal(disposal.released, false, 'an unobserved window is not a release proof');
+  assert.equal(session.unreleasedOldTree, true);
+  assert.deepEqual(session.disposeFailures.map((failure) => failure.code), ['E_CONSUMER_TOOL_SURFACE_UNVERIFIABLE']);
+  // A failed release keeps the composition, so the host's own disposal retry can
+  // still see which rows were mounted.
+  assert.deepEqual(await readComposition('acp'), [{ id: `shared-${record.id}`, name: record.moduleUrl }]);
+});
+
+test('a host with no catalogue method keeps the empty-tool-surface answer', async (t) => {
+  const { dataRoot, createRecord, writeIndex } = await fixture(t);
+  const ctx = await boot({ tools: FakeToolsWithoutCatalogue });
+  // A record that needs no tools at all: this host cannot offer the catalogue, so
+  // a tools-injecting record is refused (the test above), but a plain one mounts.
+  const { record } = await createRecord({
+    inject: [],
+    requiredServices: [],
+    source: [
+      `export const name = ${JSON.stringify('dsh-no-catalogue-record')};`,
+      'export function apply() {}',
+      '',
+    ].join('\n'),
+  });
+  await writeIndex([record]);
+
+  const created = createConsumerSession({ ctx, config: { dataRoot }, profile: 'acp' });
+  await created.mount();
+  const session = created.session;
+  assert.equal(session.hostCatalogueApi, null, 'this host publishes no catalogue method');
+  assert.equal(session.toolSurfaceUnobservable, false, 'a host without a method is not an unreadable window');
+  assert.deepEqual(session.rows.map((row) => [row.status, row.reason]), [['active', null]]);
+
+  // `[]` still means "this host never had tool-surface evidence to give", not
+  // "a read failed": the release proof stays claimable.
+  const disposal = await created.dispose();
+  assert.deepEqual({ released: disposal.released, entries: disposal.entries }, { released: true, entries: 1 });
+  assert.equal(session.unreleasedOldTree, false);
+  assert.deepEqual(session.disposeFailures, []);
+});
+
 test('a host with no tool catalogue cannot mount a tools-injecting record', async (t) => {
   const { dataRoot, createRecord, writeIndex, readComposition } = await fixture(t);
   const ctx = await boot({ tools: FakeToolsWithoutCatalogue });
@@ -2147,3 +2238,4 @@ test('a session that loses its context after a successful mount publishes nothin
   await assertInheritedReportPreserved(env);
   await env.live.dispose();
 });
+
