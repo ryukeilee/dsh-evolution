@@ -83,6 +83,11 @@ test('the declared module ranges keep their current verdicts', () => {
   assert.equal(satisfiesRange('1.0.10-alpha.2', include), true);
   assert.equal(satisfiesRange('1.0.10-alpha.3', include), false);
   assert.equal(satisfiesRange('1.0.8', include), false);
+  // DSH 0.3.0-rc.1 installs the 1.2.0 entry-YAML surface; only the exact release
+  // that was exercised is declared, so a later patch is reported instead of assumed.
+  assert.equal(satisfiesRange('1.2.0', include), true);
+  assert.equal(satisfiesRange('1.2.0-rc.1', include), false);
+  assert.equal(satisfiesRange('1.2.1', include), false);
 
   const cordis = peers['@deepseek-ai/cordis'];
   assert.equal(satisfiesRange('4.0.1', cordis), true);
@@ -103,7 +108,16 @@ test('the declared module ranges keep their current verdicts', () => {
     assert.equal(satisfiesRange('0.2.0-rc.2', peers[name]), true, name);
     assert.equal(satisfiesRange('0.2.1-rc.2', peers[name]), true, name);
     assert.equal(satisfiesRange('0.2.0-rc.3', peers[name]), false, name);
+    assert.equal(satisfiesRange('0.3.0-rc.1', peers[name]), true, name);
+    assert.equal(satisfiesRange('0.3.0-rc.2', peers[name]), false, name);
   }
+
+  // The host releases are declared exactly: the range admits the candidate this
+  // package was installed against and nothing newer.
+  const dsh = peers['@deepseek-ai/dsh'];
+  assert.equal(satisfiesRange('0.3.0-rc.1', dsh), true);
+  assert.equal(satisfiesRange('0.3.0-rc.2', dsh), false);
+  assert.equal(satisfiesRange('0.3.0', dsh), false);
 });
 
 test('the declared Node.js engine range is unchanged', () => {
