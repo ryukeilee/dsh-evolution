@@ -108,3 +108,39 @@ test('pending legacy promotion fails closed and preserves source', async () => {
   await assert.rejects(importEvolutionData({ presetSnapshot: f.source, destination: f.destination }), /explicit recovery/);
   await assert.rejects(fs.access(f.destination), { code: 'ENOENT' });
 });
+
+test('a preset that never archived an experiment imports without an archive root', async () => {
+  // A legacy preset that never archived anything has no `knowledge/archive` at
+  // all. Every other optional part of the layout is already read as "nothing to
+  // copy" (the `.evolution-promotion/journal.json` above, and a year without an
+  // `experiments` directory); reading this one unguarded aborted the whole
+  // import with a raw ENOENT before anything was staged, so such a preset could
+  // never be migrated. Missing means empty, exactly like the level below it.
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'evolution-import-noarchive-'));
+  try {
+    const source = path.join(root, 'source');
+    await fs.mkdir(path.join(source, 'knowledge'), { recursive: true });
+    await fs.writeFile(path.join(source, 'knowledge/evolution-memory.json'), JSON.stringify({ schema: 1, entries: [{ id: 'existing' }] }));
+    await fs.writeFile(path.join(source, 'EVOLUTION.md'), '# Existing protocol\n');
+    await assert.rejects(fs.access(path.join(source, 'knowledge/archive')), { code: 'ENOENT' },
+      'the fixture must not have an archive root');
+
+    const destination = path.join(root, 'destination');
+    const result = await importEvolutionData({ presetSnapshot: source, destination });
+    assert.equal(result.status, 'imported');
+    assert.equal(result.memoryEntries, 1);
+    // Nothing about the missing directory leaks into the manifest: the import
+    // holds exactly the files the source actually had.
+    const manifest = JSON.parse(await fs.readFile(path.join(destination, 'migration-manifest.json'), 'utf8'));
+    assert.deepEqual(manifest.files.map((file) => file.target).sort(), [
+      'EVOLUTION.md',
+      'evolution-memory.json',
+      'legacy-source/preset/EVOLUTION.md',
+      'legacy-source/preset/knowledge/evolution-memory.json',
+    ]);
+    assert.equal(await fs.readFile(path.join(destination, 'EVOLUTION.md'), 'utf8'), '# Existing protocol\n');
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(destination, 'evolution-memory.json'), 'utf8')).entries, [{ id: 'existing' }]);
+    await assert.rejects(fs.access(path.join(destination, 'archive')), { code: 'ENOENT' },
+      'no archive directory is invented for a source that had none');
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});

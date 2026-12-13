@@ -86,7 +86,15 @@ export async function importEvolutionData({ presetSnapshot, dockyardSnapshot, de
   await add(path.join(presetSnapshot, 'knowledge/evolution-memory.json'), 'evolution-memory.json');
   await add(path.join(presetSnapshot, 'EVOLUTION.md'), 'EVOLUTION.md');
   const archiveRoot = path.join(presetSnapshot, 'knowledge/archive');
-  for (const year of (await fs.readdir(archiveRoot)).sort()) {
+  // A preset that never archived an experiment has no archive directory at all,
+  // which is the same "nothing to copy" a year without `experiments` already is.
+  // Reading it unguarded aborted the whole import with a raw ENOENT, so a
+  // perfectly importable preset (knowledge and protocol, no archived experiment)
+  // could never be migrated. Missing means empty here, exactly one level down.
+  let years = [];
+  try { years = (await fs.readdir(archiveRoot)).sort(); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  for (const year of years) {
     if (!/^\d{4}$/.test(year)) continue;
     const experiments = path.join(archiveRoot, year, 'experiments');
     try { await add(experiments, 'archive/experiments'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
