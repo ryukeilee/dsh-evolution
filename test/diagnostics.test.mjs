@@ -206,6 +206,38 @@ function stageCopy(stage, files) {
   }, null, 2));
 }
 
+/** Create a named pipe. Nothing in the doctor may `readFileSync` one: a FIFO with
+ *  no writer blocks in `open()` forever, so a run that finishes at all proves the
+ *  entry was never opened. */
+function makeFifo(file) {
+  const result = spawnSync('mkfifo', [file], { encoding: 'utf8' });
+  assert.equal(result.status, 0, `mkfifo ${file} failed: ${result.stderr || result.error?.message || 'unknown error'}`);
+  assert.equal(fs.lstatSync(file).isFIFO(), true);
+}
+
+/** `--repair` in a child process under a timeout. A blocking read of a staged
+ *  entry would otherwise hang the whole suite instead of failing one test. */
+const REPAIR_CHILD_TIMEOUT_MS = 60_000;
+function repairViaChild(home) {
+  const cliPath = path.join(repoRoot, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
+  return spawnSync(process.execPath, [
+    path.join(repoRoot, 'scripts', 'doctor.mjs'),
+    '--home', home, '--dsh-cli', cliPath, '--no-composition', '--repair', '--json',
+  ], { cwd: repoRoot, encoding: 'utf8', timeout: REPAIR_CHILD_TIMEOUT_MS, killSignal: 'SIGKILL' });
+}
+
+/** The staging-cleanup entry of a completed `--repair` run, or a failure that
+ *  names what happened instead (`--repair` still reports exit 1 for the stage it
+ *  retains, so only a timeout or a missing report is an error here). */
+function stagingCleanupEntry(child) {
+  assert.equal(child.error, undefined,
+    `the repair did not finish within ${REPAIR_CHILD_TIMEOUT_MS} ms: ${child.error?.code || ''} ${child.signal || ''}${child.stderr ? `\n${child.stderr}` : ''}`);
+  const parsed = JSON.parse(child.stdout);
+  const applied = (parsed.repairsApplied || []).find((entry) => entry.id === 'migration-staging-cleanup');
+  assert.equal(applied?.id, 'migration-staging-cleanup', `the cleanup was not attempted: ${child.stdout.slice(0, 400)}`);
+  return { parsed, applied };
+}
+
 function baseOptions(home, extra = {}) {
   // Host discovery is not what these fault-injection fixtures test. Pin the
   // repository's installed CLI so a developer's global `dsh` (or its absence)
@@ -997,6 +1029,101 @@ test('the staging cleanup re-verifies the manifest it was offered for', async ()
   assert.equal(fs.existsSync(coveredStage), false, 'a stage whose own manifest is fully covered by the published root is redundant');
   assert.equal(fs.existsSync(path.join(foreignStage, 'legacy-source', 'only-copy.md')), true,
     'a stage the current manifest cannot speak for is left in place; it may be the only copy');
+});
+
+test('a stage holding a fifo is reported and kept, never opened', () => {
+  // `readFileSync` on a FIFO with no writer never returns, so `--repair` would
+  // hang instead of reporting. Only a regular file can be a copy the manifest
+  // proves, so every other entry kind makes the stage unprovable and it stays.
+  const { home, paths } = freshHome('migration-fifo-stage');
+  const files = [
+    { target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+    { target: 'evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+  ];
+  validManifest(paths, files);
+  // Without its pipe this stage is covered by the published root and would be
+  // deleted, so its survival is caused by the pipe alone.
+  const covered = `${paths.dataRoot}.migration-eeeeeeee-2222-3333-4444-555555555555`;
+  stageCopy(covered, files);
+  makeFifo(path.join(covered, 'legacy-source', 'hidden.pipe'));
+  // A stage whose own manifest is a pipe is the same hazard on the other read:
+  // the manifest is parsed before any entry is compared.
+  const fifoManifest = `${paths.dataRoot}.migration-ffffffff-2222-3333-4444-555555555555`;
+  fs.mkdirSync(fifoManifest, { recursive: true });
+  makeFifo(path.join(fifoManifest, 'migration-manifest.json'));
+
+  const { applied } = stagingCleanupEntry(repairViaChild(home));
+  assert.equal(applied.status, 'skipped', 'a stage that cannot be proven covered is never removed');
+  assert.match(applied.detail, /retained 2 unproven stage\(s\)/);
+  assert.match(applied.detail, /not regular files/);
+  assert.equal(fs.lstatSync(path.join(covered, 'legacy-source', 'hidden.pipe')).isFIFO(), true);
+  assert.equal(fs.lstatSync(path.join(fifoManifest, 'migration-manifest.json')).isFIFO(), true);
+  assert.equal(fs.statSync(covered).isDirectory(), true, 'the stage directory is kept with its pipe');
+  assert.equal(fs.statSync(fifoManifest).isDirectory(), true);
+  assert.equal(fs.existsSync(path.join(covered, 'evolution-memory.json')), true);
+  assert.equal(fs.existsSync(path.join(covered, 'migration-manifest.json')), true);
+});
+
+test('a stage holding a symlink is kept: a link is not a copy its manifest proves', () => {
+  // A digest comparison that follows a link trusts bytes the stage does not own,
+  // and a link to a pipe blocks the repair outright. Every link is therefore an
+  // entry the stage cannot prove, and a link to a directory is not walked.
+  const { home, paths } = freshHome('migration-symlink-stage');
+  const inside = '{"schema":1,"entries":[1]}';
+  const named = '{"schema":1,"entries":[]}';
+  const files = [
+    { target: 'legacy-source/preset/knowledge/evolution-memory.json', content: inside },
+    { target: 'evolution-memory.json', content: named },
+  ];
+  validManifest(paths, files);
+  const outside = scratch('migration-outside');
+
+  // Target bytes match the manifest digest: following the link reports the stage
+  // as covered and deletes it.
+  const matchingTarget = path.join(outside, 'matching.json');
+  fs.writeFileSync(matchingTarget, inside);
+  const linkStage = `${paths.dataRoot}.migration-99999999-2222-3333-4444-555555555555`;
+  stageCopy(linkStage, files);
+  fs.rmSync(path.join(linkStage, 'legacy-source/preset/knowledge/evolution-memory.json'));
+  fs.symlinkSync(matchingTarget, path.join(linkStage, 'legacy-source/preset/knowledge/evolution-memory.json'));
+
+  // A link to a pipe is the "was it read at all" proof: the repair finishing
+  // means this entry was never opened.
+  makeFifo(path.join(outside, 'blocking.pipe'));
+  const pipeLinkStage = `${paths.dataRoot}.migration-88888888-2222-3333-4444-555555555555`;
+  stageCopy(pipeLinkStage, files);
+  fs.rmSync(path.join(pipeLinkStage, 'evolution-memory.json'));
+  fs.symlinkSync(path.join(outside, 'blocking.pipe'), path.join(pipeLinkStage, 'evolution-memory.json'));
+
+  // A symlinked directory is reported, never descended into: the entries behind
+  // it belong to whatever it points at, not to this stage.
+  const outsideDir = path.join(outside, 'tree');
+  fs.mkdirSync(outsideDir);
+  fs.writeFileSync(path.join(outsideDir, 'behind-the-link.md'), 'not this stage\'s copy\n');
+  const dirLinkStage = `${paths.dataRoot}.migration-77777777-2222-3333-4444-555555555555`;
+  stageCopy(dirLinkStage, files);
+  fs.symlinkSync(outsideDir, path.join(dirLinkStage, 'linked'));
+
+  const { applied } = stagingCleanupEntry(repairViaChild(home));
+  assert.equal(applied.status, 'skipped');
+  assert.match(applied.detail, /retained 3 unproven stage\(s\)/);
+  assert.match(applied.detail, /not regular files/);
+
+  const linkEntry = path.join(linkStage, 'legacy-source/preset/knowledge/evolution-memory.json');
+  assert.equal(fs.lstatSync(linkEntry).isSymbolicLink(), true);
+  assert.equal(fs.statSync(linkStage).isDirectory(), true, 'the stage behind a matching link is kept');
+  assert.equal(fs.lstatSync(path.join(pipeLinkStage, 'evolution-memory.json')).isSymbolicLink(), true);
+  assert.equal(fs.statSync(pipeLinkStage).isDirectory(), true, 'the stage behind a pipe link is kept');
+  assert.equal(fs.lstatSync(path.join(dirLinkStage, 'linked')).isSymbolicLink(), true);
+  assert.equal(fs.statSync(dirLinkStage).isDirectory(), true);
+
+  // Nothing outside the stage was read, followed or removed.
+  assert.equal(fs.readFileSync(matchingTarget, 'utf8'), inside);
+  assert.equal(fs.lstatSync(path.join(outside, 'blocking.pipe')).isFIFO(), true);
+  assert.equal(fs.readFileSync(path.join(outsideDir, 'behind-the-link.md'), 'utf8'), 'not this stage\'s copy\n');
+  // The published root keeps the regular copies the manifest names.
+  assert.equal(fs.lstatSync(path.join(paths.dataRoot, 'evolution-memory.json')).isFile(), true);
+  assert.equal(fs.lstatSync(path.join(paths.dataRoot, 'legacy-source/preset/knowledge/evolution-memory.json')).isFile(), true);
 });
 
 // ---------------------------------------------------------------------------
