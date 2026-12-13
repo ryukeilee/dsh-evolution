@@ -29,6 +29,12 @@ shasum -a 256 ~/.dsh/storages/evolution/shared-plugins/published.json \
 node scripts/acceptance/run-revalidation.mjs --home ~/.dsh --out docs/evidence/revalidation-review.json
 ```
 
+runner 默认启动 ACP 与 Web 两个消费入口，并要求两者报告的宿主事实一致。只准备验证其中一个入口时
+加 `--profile acp`（或 `--profile web`，可重复）：它会只启动该入口，证据里只有该入口的激活证明与
+宿主事实，不会为另一个入口写出任何「已验证」字段；采纳时也只有该 profile 获得新宿主身份，
+另一个 profile 保留原有身份并继续报 `pending-revalidation`，直到它自己的证据被采纳。
+不传 `--profile` 时行为不变。
+
 `state-before.json` 是 `list --json` 投影：其中 `indexStatus`、`disableStatus` 与按发布记录 ID 归组的
 `disabledProfiles`（即该记录在 ACP / Web 的撤销位）进入比较，consumer 运行状态不属于比较范围。
 `absent` 只表示撤销表不存在；`invalid` / `unreadable` 不是“没有撤销”，必须停止。索引摘要绑定
@@ -104,11 +110,11 @@ runner 做这些事：
 
 1. 克隆 `$DSH_HOME`（APFS 上是 clonefile，秒级）并改写克隆索引里的 `moduleUrl` 指向克隆内的
    promoted 源码——记录路径必须落在自己的数据根内，这是正式校验规则。
-2. 用**当前宿主**的 `dsh` 启动基线 ACP / Web 消费入口，读取它们自己记录在
-   `shared-plugins/consumers/<profile>.json` 里的宿主事实（`dsh` / `cordis` / `include` / `node`），
-   并要求两个入口的宿主一致；同时确认目标记录确实是 `pending-revalidation`（`host-version-mismatch`）。
-3. 只把**克隆里**目标记录的 `host` 改成刚读到的当前宿主事实，重新启动两个入口：
-   记录必须变成 `active`，且 `sourceSha256` 未变、行上的 `hostDigest` 等于当前宿主摘要。
+2. 用**当前宿主**的 `dsh` 启动基线 ACP / Web 消费入口（默认两个；传了 `--profile` 时只有选中的那些），
+   读取它们自己记录在 `shared-plugins/consumers/<profile>.json` 里的宿主事实（`dsh` / `cordis` / `include` / `node`），
+   并要求被启动的入口宿主一致；同时确认目标记录确实是 `pending-revalidation`（`host-version-mismatch`）。
+3. 只把**克隆里**目标记录的宿主身份（记录级 `host` 与它已采纳的 `revalidation` 世代）改成刚读到的当前宿主事实，
+   重新启动选中的入口：记录必须变成 `active`，且 `sourceSha256` 未变、行上的 `hostDigest` 等于当前宿主摘要。
 4. 按 `scripts/acceptance/revalidation-plans.json` 对每条记录做一次确定性的真实工具调用
    （官方批量执行器；选择了 PTC `run_code` 程序型执行器的入口会改用同一 agent 下的注册定义，
    报告里写明用的是哪条路径）。计划里没有条目的记录只做挂载证明，不调用工具。

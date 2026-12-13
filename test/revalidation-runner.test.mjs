@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -261,4 +262,195 @@ test('revalidation runner: evidence redaction covers the home, the scratch tree 
   assert.equal(redacted.work, '<work>');
   assert.equal(redacted.probe, '<repo>/scripts/acceptance/probes/cross-entry-consumer-probe.mjs');
   assert.deepEqual(redacted.texts, ['$DSH_HOME/storages', '<work>/logs']);
+});
+
+// ---------------------------------------------------------------------------
+// ACP-only verification
+//
+// A `--profile acp` run must boot the ACP entry and nothing else, and the
+// evidence it writes must contain no Web activation proof and no Web host fact.
+// The fixture is a synthetic data root and a fake `dsh` CLI: it records every
+// invocation and answers with the consumer state a real entry would write on
+// that host, so the runner's own boot loop is the code under test.
+// ---------------------------------------------------------------------------
+
+const FAKE_CLI = `import fs from 'node:fs';
+import path from 'node:path';
+const args = process.argv.slice(2);
+const profile = args[args.indexOf('--profile') + 1];
+const home = process.env.DSH_HOME;
+const repo = process.env.FAKE_REPO;
+const { hostCompatible, recordedHostForProfile, consumerStateDocument, sha256 } = await import(
+  new URL('file://' + path.join(repo, 'lib', 'promoted-sharing.js'))
+);
+const host = { profile, dsh: process.env.FAKE_DSH, cordis: process.env.FAKE_CORDIS, include: process.env.FAKE_INCLUDE, node: process.version };
+fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ profile, argv: args }) + '\\n');
+const sharedRoot = path.join(home, 'storages', 'evolution', 'shared-plugins');
+const index = JSON.parse(fs.readFileSync(path.join(sharedRoot, 'published.json'), 'utf8'));
+const expect = JSON.parse(process.env.EVOLUTION_CROSS_ENTRY_EXPECT || '{}');
+const hostDigest = sha256(JSON.stringify({ dsh: host.dsh, cordis: host.cordis, include: host.include, node: host.node }));
+const rows = [];
+for (const record of index.plugins || []) {
+  const expectation = expect[record.id];
+  if (expectation) {
+    rows.push({ id: record.id, status: expectation.status, reason: expectation.reason ?? null, sourceSha256: record.sourceSha256, hostDigest });
+    continue;
+  }
+  if (!record.approvedProfiles.includes(profile)) {
+    rows.push({ id: record.id, status: 'skipped-unapproved', reason: 'profile-not-approved', sourceSha256: record.sourceSha256 });
+    continue;
+  }
+  const verdict = hostCompatible(recordedHostForProfile(record, profile), host);
+  rows.push({
+    id: record.id, status: verdict.ok ? 'active' : 'pending-revalidation', reason: verdict.ok ? null : verdict.reason,
+    sourceSha256: record.sourceSha256, hostDigest,
+  });
+}
+fs.mkdirSync(path.join(sharedRoot, 'consumers'), { recursive: true });
+fs.writeFileSync(path.join(sharedRoot, 'consumers', profile + '.json'), JSON.stringify(consumerStateDocument({
+  profile, host, indexUpdatedAt: index.updatedAt, compositionPath: null, plugins: rows,
+}), null, 2) + '\\n');
+fs.writeFileSync(process.env.EVOLUTION_ENTRY_PROBE_OUT, JSON.stringify({
+  ok: true, rows, toolNames: ['read'], evolutionToolNames: [], kernelPresent: true, toolCalls: [],
+}));
+`;
+
+const FAKE_HOST = { dsh: '0.3.0-rc.1', cordis: '4.2.0', include: '1.2.0' };
+
+function runnerHome() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-revalidation-runner-'));
+  const dataRoot = path.join(root, 'storages', 'evolution');
+  const pluginName = 'dsh-evolution-promoted-abcdefabcdef';
+  const recordId = 'evolution-promoted-abcdefabcdef';
+  const pluginDir = path.join(dataRoot, 'promoted', pluginName);
+  fs.mkdirSync(path.join(pluginDir, 'lib'), { recursive: true });
+  const source = 'export const name = "shared";\nexport const inject = [];\nexport function apply() {}\n';
+  const manifest = `${JSON.stringify({ name: pluginName, version: '0.1.0', type: 'module', main: 'lib/index.js' })}\n`;
+  fs.writeFileSync(path.join(pluginDir, 'lib', 'index.js'), source);
+  fs.writeFileSync(path.join(pluginDir, 'package.json'), manifest);
+  const hex = (value) => runner.sha256(value);
+  const record = {
+    id: recordId, schemaVersion: 1, experimentId: 'exp-runner-profile', pluginName,
+    moduleUrl: pathToFileURL(path.join(pluginDir, 'lib', 'index.js')).href, entry: 'lib/index.js',
+    sourceSha256: hex(source), manifestSha256: hex(manifest), publisherProfile: 'desktop',
+    approvedProfiles: ['acp', 'web'],
+    stable: { committedAt: '2026-01-02T00:00:00.000Z', promotionTimestamp: '2026-01-01T00:00:00.000Z', decision: 'benefit', canary: { healthObservationWindow: 2, observations: 2, startupVerified: true } },
+    requiredServices: ['tools'], serviceMembers: {}, requiredCapabilities: ['fiberLifecycle', 'fiberAwait', 'include', 'toolsRegistry'],
+    hostOnly: true,
+    host: { dsh: '0.2.2-rc.5', cordis: '4.1.0', include: '1.1.0', node: 'v24.21.0', verifiedAt: '2026-01-02T00:00:00.000Z' },
+    revalidation: [], publishedAt: '2026-01-02T00:00:00.000Z',
+  };
+  const sharedRoot = path.join(dataRoot, 'shared-plugins');
+  fs.mkdirSync(sharedRoot, { recursive: true });
+  fs.writeFileSync(path.join(sharedRoot, 'published.json'), `${JSON.stringify({
+    schemaVersion: 1, kind: 'dsh-evolution-shared-plugins', updatedAt: '2026-01-02T00:00:00.000Z',
+    publisher: { profile: 'desktop' }, plugins: [record],
+  }, null, 2)}\n`);
+  return { root, dataRoot, recordId };
+}
+
+function runRunner(env, extraArgs) {
+  // The runner spawns the CLI itself, so the fixture is an executable wrapper
+  // around the fake entry, exactly like the installed `dsh` shell script.
+  const module = path.join(env.root, 'fake-dsh.mjs');
+  fs.writeFileSync(module, FAKE_CLI);
+  fs.mkdirSync(path.join(env.root, 'bin'), { recursive: true });
+  const cli = path.join(env.root, 'bin', 'dsh');
+  fs.writeFileSync(cli, `#!/bin/sh\nexec "${process.execPath}" "${module}" "$@"\n`);
+  fs.chmodSync(cli, 0o755);
+  const log = path.join(env.root, 'fake-cli.log');
+  fs.writeFileSync(log, '');
+  const out = path.join(env.root, 'evidence.json');
+  const result = spawnSync(process.execPath, [
+    path.join(ROOT, 'scripts', 'acceptance', 'run-revalidation.mjs'),
+    '--home', env.root, '--cli', cli, '--out', out, '--json', '--timeout-ms', '20000', ...extraArgs,
+  ], {
+    encoding: 'utf8',
+    env: {
+      ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('DSH_'))),
+      FAKE_LOG: log, FAKE_REPO: ROOT, FAKE_DSH: FAKE_HOST.dsh, FAKE_CORDIS: FAKE_HOST.cordis, FAKE_INCLUDE: FAKE_HOST.include,
+    },
+  });
+  const invocations = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  const evidence = fs.existsSync(out) ? JSON.parse(fs.readFileSync(out, 'utf8')) : null;
+  return { result, invocations, evidence, out };
+}
+
+test('revalidation runner: --profile selects one consumer entry and nothing else', () => {
+  const options = runner.parseArgs(['--home', '/tmp/home', '--profile', 'acp']);
+  assert.deepEqual(options.profiles, ['acp']);
+  assert.deepEqual(runner.selectedProfiles(options), ['acp']);
+  // The default is unchanged: both entries, in the canonical order.
+  assert.deepEqual(runner.selectedProfiles(runner.parseArgs(['--home', '/tmp/home'])), ['acp', 'web']);
+  // A selection narrows, it never widens, and an unknown entry is refused.
+  assert.deepEqual(runner.selectedProfiles(runner.parseArgs(['--profile', 'web', '--profile', 'acp'])), ['acp', 'web']);
+  assert.deepEqual(runner.selectedProfiles(runner.parseArgs(['--profile', 'acp', '--profile', 'acp'])), ['acp']);
+  assert.throws(() => runner.parseArgs(['--profile', 'desktop']), /--profile must be one of acp, web/);
+  assert.throws(() => runner.parseArgs(['--profile']), /requires a value/);
+  assert.match(runner.HELP, /--profile/);
+});
+
+test('revalidation runner: the evidence clone rewrites the per-profile identities of targets only', () => {
+  const host = { dsh: '0.3.0-rc.1', cordis: '4.2.0', include: '1.2.0', node: 'v24.21.0' };
+  const generation = (dsh, profiles) => ({ at: '2026-01-01T00:00:00.000Z', dsh, cordis: '4.1.0', include: '1.1.0', node: 'v24.21.0', profiles, evidenceSha256: 'a'.repeat(64) });
+  const index = {
+    schemaVersion: 1, kind: 'dsh-evolution-shared-plugins', updatedAt: '2026-01-01T00:00:00.000Z',
+    plugins: [
+      { id: TARGET_A, pluginName: 'p-a', moduleUrl: 'file:///real/a.js', host: { dsh: '0.2.2-rc.5', cordis: '4.1.0', include: '1.1.0', node: 'v24.21.0' }, revalidation: [generation('0.2.2-rc.2', ['acp'])] },
+      { id: TARGET_B, pluginName: 'p-b', moduleUrl: 'file:///real/b.js', host: { dsh: '0.2.2-rc.5', cordis: '4.1.0', include: '1.1.0', node: 'v24.21.0' }, revalidation: [generation('0.2.2-rc.2', ['web'])] },
+    ],
+  };
+  const rewritten = runner.rewriteIndexForVerification(index, { dataRoot: '/clone/storages/evolution', host, targets: [TARGET_A] });
+  // The target's generation is what really governs its profile, so a rewrite
+  // that stops at the record-level host would leave the entry pending.
+  assert.equal(rewritten.plugins[0].revalidation[0].dsh, '0.3.0-rc.1');
+  assert.equal(rewritten.plugins[0].revalidation[0].cordis, '4.2.0');
+  assert.equal(rewritten.plugins[0].revalidation[0].profiles[0], 'acp', 'the verified profiles stay recorded');
+  assert.equal(rewritten.plugins[0].revalidation[0].evidenceSha256, 'a'.repeat(64), 'the evidence binding is not invented');
+  assert.equal(rewritten.plugins[1].revalidation[0].dsh, '0.2.2-rc.2', 'a non-target keeps its adopted identity');
+  assert.equal(index.plugins[0].revalidation[0].dsh, '0.2.2-rc.2', 'the source index is never mutated');
+});
+
+test('revalidation runner: --profile acp boots only the ACP entry and writes no Web proof', (t) => {
+  const env = runnerHome();
+  t.after(() => fs.rmSync(env.root, { recursive: true, force: true }));
+  const { result, invocations, evidence } = runRunner(env, ['--profile', 'acp']);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(invocations.length, 2, `expected one baseline and one verification boot, got ${JSON.stringify(invocations.map((row) => row.profile))}`);
+  assert.deepEqual([...new Set(invocations.map((row) => row.profile))], ['acp']);
+  for (const invocation of invocations) {
+    assert.equal(invocation.argv[invocation.argv.indexOf('--profile') + 1], 'acp', 'the ACP entry is the only one started');
+  }
+  // No Web activation proof, host fact or tool list anywhere in the document.
+  assert.deepEqual(Object.keys(evidence.profiles), ['acp']);
+  assert.deepEqual(evidence.verification.profiles, ['acp']);
+  assert.deepEqual(evidence.plugins.map((row) => row.id), [env.recordId]);
+  assert.deepEqual(Object.keys(evidence.plugins[0].profiles), ['acp']);
+  assert.equal(evidence.plugins[0].profiles.acp.active, true);
+  // The record's approval scope is reported as stored, not narrowed.
+  assert.deepEqual(evidence.plugins[0].approvedProfiles, ['acp', 'web']);
+  assert.equal(evidence.host.dsh, FAKE_HOST.dsh);
+  // No Web activation proof or host fact exists for an entry that never booted.
+  // (The record's own approval scope is a stored fact and stays reported above.)
+  assert.equal(evidence.profiles.web, undefined);
+  assert.equal(evidence.profiles.acp.consumerStateHost.dsh, FAKE_HOST.dsh);
+  for (const plugin of evidence.plugins) {
+    assert.equal(plugin.profiles.web, undefined, 'an unverified profile must not carry an activation proof');
+    assert.equal(plugin.profiles.acp.active, true);
+  }
+  assert.equal(JSON.stringify(evidence).includes('"consumerStateHost":{"web"'), false);
+  // The run only writes inside the data root it was given.
+  assert.equal(fs.existsSync(path.join(env.root, 'evidence.json')), true);
+});
+
+test('revalidation runner: the default still verifies both consumer entries', (t) => {
+  const env = runnerHome();
+  t.after(() => fs.rmSync(env.root, { recursive: true, force: true }));
+  const { result, invocations, evidence } = runRunner(env, []);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.deepEqual([...new Set(invocations.map((row) => row.profile))], ['acp', 'web']);
+  assert.deepEqual(Object.keys(evidence.profiles), ['acp', 'web']);
+  assert.deepEqual(evidence.verification.profiles, ['acp', 'web']);
+  assert.deepEqual(Object.keys(evidence.plugins[0].profiles), ['acp', 'web']);
+  assert.equal(evidence.plugins[0].profiles.web.active, true);
 });

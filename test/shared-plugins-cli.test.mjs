@@ -11,7 +11,14 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { publishSharedRecord, readSharedIndex, writeConsumerState, consumerStateDocument } from '../lib/promoted-sharing.js';
+import {
+  consumerStateDocument,
+  evaluateSharedRecord,
+  publishSharedRecord,
+  readSharedIndex,
+  recordedHostForProfile,
+  writeConsumerState,
+} from '../lib/promoted-sharing.js';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'shared-plugins.mjs');
 const REPO_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -112,6 +119,7 @@ test('revalidate adopts isolated-host evidence and refuses mismatched bytes', as
   const result = run(['revalidate', '--data-root', env.root, '--evidence', evidencePath, '--json']);
   assert.equal(result.code, 0, result.stderr);
   assert.deepEqual(result.json.adopted[0].profiles, ['acp', 'web']);
+  assert.equal(result.json.adopted[0].hostIdentityUpdated, true, 'every approved profile was verified');
   const index = await readSharedIndex({ dataRoot: env.root, pluginRoot: env.pluginRoot });
   assert.equal(index.records[0].host.dsh, '0.2.3-rc.1');
   assert.equal(index.records[0].revalidation.length, 1);
@@ -413,4 +421,170 @@ test('doctor keeps the full stack trace for an unexpected failure', async (t) =>
     assert.match(result.stderr, /ENOTDIR/, `${JSON.stringify(args)}: keeps the real error`);
     assert.match(result.stderr, /^\s+at /m, `${JSON.stringify(args)}: keeps the stack frames`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Per-profile verified host identity
+//
+// `revalidate` used to move the record's single `host` for every approved
+// profile, so an ACP-only evidence file also marked the record verified for
+// Web. The fixture below is the whole decision: the same record, the same live
+// host, and the consumer's own evaluation for each profile.
+// ---------------------------------------------------------------------------
+
+const LIVE_HOST = { dsh: '0.3.0-rc.1', cordis: '4.2.0', include: '1.2.0', node: 'v24.21.0' };
+const CAPABILITIES = { fiberLifecycle: true, fiberAwait: true, include: true, toolsRegistry: true };
+const SERVICES = { has: (name) => name === 'tools', memberPresent: () => true };
+
+async function mountVerdict(root, pluginRoot, profile, host = LIVE_HOST) {
+  const index = await readSharedIndex({ dataRoot: root, pluginRoot });
+  const record = index.records.find((row) => row.id === pluginId);
+  const result = await evaluateSharedRecord({
+    paths: { dataRoot: root, pluginRoot }, record, profile, host, capabilities: CAPABILITIES, services: SERVICES, mountedModuleUrls: [],
+  });
+  return { status: result.status, reason: result.reason };
+}
+
+async function writeEvidence(root, name, host, profiles) {
+  const file = path.join(root, name);
+  await fs.writeFile(file, `${JSON.stringify({
+    schemaVersion: 1,
+    kind: 'dsh-evolution-cross-entry-evidence',
+    host,
+    plugins: [{ id: pluginId, sourceSha256: HEX('unused'), profiles }],
+  }, null, 2)}\n`);
+  return file;
+}
+
+function recordOfIndex(index) {
+  return index.records.find((row) => row.id === pluginId);
+}
+
+test('revalidate adopts ACP-only evidence without granting Web the same host', async (t) => {
+  const env = await fixture(t);
+  const paths = { dataRoot: env.root, pluginRoot: env.pluginRoot };
+  await publishSharedRecord(paths, env.record);
+  // Both entries refuse the upgraded host before any evidence exists.
+  assert.deepEqual(await mountVerdict(env.root, env.pluginRoot, 'acp'), { status: 'pending-revalidation', reason: 'host-version-mismatch' });
+  assert.deepEqual(await mountVerdict(env.root, env.pluginRoot, 'web'), { status: 'pending-revalidation', reason: 'host-version-mismatch' });
+
+  const evidencePath = path.join(env.root, 'evidence-acp.json');
+  await fs.writeFile(evidencePath, `${JSON.stringify({
+    schemaVersion: 1,
+    kind: 'dsh-evolution-cross-entry-evidence',
+    host: LIVE_HOST,
+    plugins: [{ id: pluginId, sourceSha256: env.record.sourceSha256, approvedProfiles: ['acp', 'web'], profiles: { acp: { active: true } } }],
+  }, null, 2)}\n`);
+  const adopted = run(['revalidate', '--data-root', env.root, '--evidence', evidencePath, '--json']);
+  assert.equal(adopted.code, 0, adopted.stderr);
+  assert.deepEqual(adopted.json.adopted[0].profiles, ['acp']);
+  assert.equal(adopted.json.adopted[0].hostIdentityUpdated, false, 'Web was never verified, so the record identity must not move');
+
+  const index = await readSharedIndex(paths);
+  const record = recordOfIndex(index);
+  assert.deepEqual(record.host, env.record.host, 'the fallback identity of the unverified profile is untouched');
+  assert.deepEqual(record.revalidation[0].profiles, ['acp']);
+  assert.equal(record.revalidation[0].dsh, LIVE_HOST.dsh);
+  assert.equal(record.revalidation[0].node, LIVE_HOST.node, 'the generation carries the host it proved');
+  assert.deepEqual(recordedHostForProfile(record, 'acp'), {
+    dsh: LIVE_HOST.dsh, cordis: LIVE_HOST.cordis, include: LIVE_HOST.include, node: LIVE_HOST.node,
+  });
+  assert.deepEqual(recordedHostForProfile(record, 'web'), env.record.host);
+  // The verified profile mounts; the unverified one keeps refusing. An ACP-only
+  // run can therefore never mask Web, which is the whole point.
+  assert.deepEqual(await mountVerdict(env.root, env.pluginRoot, 'acp'), { status: 'eligible', reason: null });
+  assert.deepEqual(await mountVerdict(env.root, env.pluginRoot, 'web'), { status: 'pending-revalidation', reason: 'host-version-mismatch' });
+
+  // Web's own evidence is attributed to Web only, even when it names a
+  // different (still compatible) host: the two identities never overwrite
+  // each other.
+  const webHost = { dsh: LIVE_HOST.dsh, cordis: '4.2.9', include: '1.2.9', node: 'v24.21.1' };
+  const webEvidence = path.join(env.root, 'evidence-web.json');
+  await fs.writeFile(webEvidence, `${JSON.stringify({
+    schemaVersion: 1,
+    kind: 'dsh-evolution-cross-entry-evidence',
+    host: webHost,
+    plugins: [{ id: pluginId, sourceSha256: env.record.sourceSha256, profiles: { web: { active: true } } }],
+  }, null, 2)}\n`);
+  assert.equal(run(['revalidate', '--data-root', env.root, '--evidence', webEvidence, '--json']).code, 0);
+  const both = recordOfIndex(await readSharedIndex(paths));
+  assert.equal(both.revalidation.length, 2);
+  assert.equal(recordedHostForProfile(both, 'acp').cordis, LIVE_HOST.cordis, 'ACP keeps its own identity');
+  assert.equal(recordedHostForProfile(both, 'web').cordis, '4.2.9');
+  assert.equal(both.host.dsh, env.record.host.dsh, 'two partial adoptions still never move the record identity');
+  assert.deepEqual(await mountVerdict(env.root, env.pluginRoot, 'web', { ...LIVE_HOST, cordis: '4.2.9', include: '1.2.9' }), { status: 'eligible', reason: null });
+
+  // A final adoption that covers every approved profile moves the record-level
+  // identity, exactly as before (legacy shape preserved).
+  const fullEvidence = path.join(env.root, 'evidence-both.json');
+  await fs.writeFile(fullEvidence, `${JSON.stringify({
+    schemaVersion: 1,
+    kind: 'dsh-evolution-cross-entry-evidence',
+    host: LIVE_HOST,
+    plugins: [{ id: pluginId, sourceSha256: env.record.sourceSha256, profiles: { acp: { active: true }, web: { active: true } } }],
+  }, null, 2)}\n`);
+  const full = run(['revalidate', '--data-root', env.root, '--evidence', fullEvidence, '--json']);
+  assert.equal(full.code, 0, full.stderr);
+  assert.equal(full.json.adopted[0].hostIdentityUpdated, true);
+  const covered = recordOfIndex(await readSharedIndex(paths));
+  assert.equal(covered.host.dsh, LIVE_HOST.dsh);
+  assert.equal(recordedHostForProfile(covered, 'acp').cordis, LIVE_HOST.cordis, 'the newest generation wins');
+  assert.equal(recordedHostForProfile(covered, 'web').cordis, LIVE_HOST.cordis);
+});
+
+test('revalidate keeps the legacy judgement byte-identical for a record without per-profile evidence', async (t) => {
+  const env = await fixture(t);
+  const paths = { dataRoot: env.root, pluginRoot: env.pluginRoot };
+  await publishSharedRecord(paths, env.record);
+  const record = recordOfIndex(await readSharedIndex(paths));
+  // No generation: every profile is governed by the record-level identity.
+  const hostFields = (host) => ({ dsh: host.dsh, cordis: host.cordis, include: host.include, node: host.node });
+  for (const profile of ['acp', 'web']) {
+    // The exact record-level object, not a re-typed copy of it.
+    assert.equal(recordedHostForProfile(record, profile), record.host);
+    assert.deepEqual(hostFields(recordedHostForProfile(record, profile)), hostFields(record.host));
+  }
+  assert.equal(recordedHostForProfile({ host: record.host, revalidation: [] }, 'acp'), record.host);
+  // A generation that proves the host the record already names changes nothing.
+  const versions = ['acp', 'web'].map((profile) => mountVerdict(env.root, env.pluginRoot, profile));
+  const sameHostEvidence = path.join(env.root, 'evidence-same-host.json');
+  await fs.writeFile(sameHostEvidence, `${JSON.stringify({
+    schemaVersion: 1,
+    kind: 'dsh-evolution-cross-entry-evidence',
+    host: { dsh: record.host.dsh, cordis: record.host.cordis, include: record.host.include, node: record.host.node },
+    plugins: [{ id: pluginId, sourceSha256: env.record.sourceSha256, profiles: { acp: { active: true } } }],
+  }, null, 2)}\n`);
+  assert.equal(run(['revalidate', '--data-root', env.root, '--evidence', sameHostEvidence, '--json']).code, 0);
+  const sameHost = recordOfIndex(await readSharedIndex(paths));
+  assert.deepEqual(recordedHostForProfile(sameHost, 'web'), record.host);
+  // A generation that names the identity the record already carries resolves to
+  // the record's own object, so every projection that embeds it keeps the bytes
+  // (and the extra facts) it had before per-profile resolution existed.
+  assert.equal(recordedHostForProfile(sameHost, 'acp'), sameHost.host);
+  assert.equal(JSON.stringify(recordedHostForProfile(sameHost, 'acp')), JSON.stringify(record.host));
+  assert.deepEqual(await versions[0], { status: 'pending-revalidation', reason: 'host-version-mismatch' });
+  assert.deepEqual(await versions[1], { status: 'pending-revalidation', reason: 'host-version-mismatch' });
+});
+
+test('revalidate refuses partial evidence whose bytes or activation do not match', async (t) => {
+  const env = await fixture(t);
+  const paths = { dataRoot: env.root, pluginRoot: env.pluginRoot };
+  await publishSharedRecord(paths, env.record);
+  const evidencePath = path.join(env.root, 'evidence.json');
+  const write = async (plugins) => fs.writeFile(evidencePath, `${JSON.stringify({
+    schemaVersion: 1, kind: 'dsh-evolution-cross-entry-evidence', host: LIVE_HOST, plugins,
+  })}\n`);
+  // Wrong bytes for an ACP-only claim are still refused.
+  await write([{ id: pluginId, sourceSha256: 'f'.repeat(64), profiles: { acp: { active: true } } }]);
+  assert.equal(run(['revalidate', '--data-root', env.root, '--evidence', evidencePath]).code, 1);
+  // No activation proof for any profile is still refused.
+  await write([{ id: pluginId, sourceSha256: env.record.sourceSha256, profiles: { acp: { active: false } } }]);
+  assert.equal(run(['revalidate', '--data-root', env.root, '--evidence', evidencePath]).code, 1);
+  // A record outside the index is still refused.
+  await write([{ id: 'evolution-promoted-000000000000', sourceSha256: env.record.sourceSha256, profiles: { acp: { active: true } } }]);
+  assert.equal(run(['revalidate', '--data-root', env.root, '--evidence', evidencePath]).code, 1);
+  // Nothing was adopted and nothing was annotated by the refusals.
+  const record = recordOfIndex(await readSharedIndex(paths));
+  assert.deepEqual(record.revalidation, []);
+  assert.deepEqual(record.host, env.record.host);
 });
