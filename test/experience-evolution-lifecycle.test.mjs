@@ -434,6 +434,8 @@ test('benefit loop: plan selects the seeded failure, probe derives the measureme
   assert.equal(pending.ok, false);
   assert.equal(pending.phase, 'awaiting-owner-confirmation');
   assert.equal(pending.reason, 'explicit_user_confirmation_required_for_production_promotion');
+  assert.equal(pending.recommendation, 'promote after reviewing the measured evidence and rollback proof');
+  assert.equal(pending.gates.runtimeRecovered, false, 'runtimeRecovered:false alone must not block the recommendation');
   assert.equal(pending.gates.eligible, true);
   assert.equal(await exists(h.paths.compositionPath), false);
   assert.equal(await exists(h.paths.pluginRoot), false);
@@ -760,6 +762,15 @@ test('a plain probe with a candidate transport failure stays insufficient, not a
   h.ctx.tools.execute = original;
   const measured = h.orchestrator.measure({ experimentId, observation: measuredObservation() }, h.exec);
   assert.equal(h.orchestrator.requireOwned(experimentId, h.exec.agent).decision.kind, 'insufficient-evidence');
+  const preview = await h.orchestrator.promote({ experimentId }, h.exec);
+  assert.equal(preview.ok, false);
+  assert.equal(preview.phase, 'awaiting-owner-confirmation');
+  assert.equal(preview.reason, 'explicit_user_confirmation_required_for_production_promotion');
+  assert.equal(preview.decision.kind, 'insufficient-evidence');
+  assert.equal(preview.gates.eligible, false);
+  assert.match(preview.recommendation, /^do not promote yet:/);
+  assert.match(preview.recommendation, /revert this trial/);
+  assert.doesNotMatch(preview.recommendation, /promote after reviewing/);
   await h.orchestrator.revert({ experimentId, reason: 'test completed' }, h.exec);
 });
 
@@ -864,6 +875,19 @@ test('ineffective candidate: no-benefit decision rejects promotion, records the 
   assert.equal(measurement.gates.eligible, false);
   assert.equal(measurement.decision.kind, 'no-benefit');
 
+  const preview = await h.orchestrator.promote({ experimentId }, h.exec);
+  assert.equal(preview.ok, false);
+  assert.equal(preview.phase, 'awaiting-owner-confirmation');
+  assert.equal(preview.reason, 'explicit_user_confirmation_required_for_production_promotion');
+  assert.equal(preview.decision.kind, 'no-benefit');
+  assert.equal(preview.gates.eligible, false);
+  assert.deepEqual(preview.gates, measurement.gates);
+  assert.match(preview.recommendation, /^do not promote yet:/);
+  assert.match(preview.recommendation, /realBenefit/);
+  assert.match(preview.recommendation, /revert this trial/);
+  assert.doesNotMatch(preview.recommendation, /promote after reviewing/);
+  assert.equal(h.orchestrator.experiments.get(experimentId).state, 'measured', 'the preview must not mutate the trial');
+
   const promotion = await h.orchestrator.promote({ experimentId, confirmation: true }, h.exec);
   assert.equal(promotion.ok, false);
   assert.equal(promotion.reason, 'promotion-gate');
@@ -927,6 +951,18 @@ for (const [label, mutate] of [
     assert.equal(measurement.gates.regressionTest, false);
     assert.equal(measurement.gates.eligible, false);
     assert.equal(measurement.decision.kind, 'regression');
+
+    const preview = await h.orchestrator.promote({ experimentId }, h.exec);
+    assert.equal(preview.ok, false);
+    assert.equal(preview.phase, 'awaiting-owner-confirmation');
+    assert.equal(preview.reason, 'explicit_user_confirmation_required_for_production_promotion');
+    assert.equal(preview.decision.kind, 'regression');
+    assert.equal(preview.gates.regressionTest, false);
+    assert.equal(preview.gates.eligible, false);
+    assert.match(preview.recommendation, /^do not promote yet:/);
+    assert.match(preview.recommendation, /regressionTest/);
+    assert.match(preview.recommendation, /revert this trial/);
+    assert.doesNotMatch(preview.recommendation, /promote after reviewing/);
 
     const promotion = await h.orchestrator.promote({ experimentId, confirmation: true }, h.exec);
     assert.equal(promotion.ok, false);
