@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { JsonStateStore } from '../support.js';
 import { EvolutionEvaluator, AntiGamingEvaluator } from '../../../lib/dockyard-domain/evaluator.js';
 import { EvolutionDiscovery, EvolutionLineage, EvolutionStrategyMemory, EvolutionStrategyResolver, EvolutionStrategyMutator, EvolutionSupervisor, EvolutionTrialSupervisor, ContinuousEvolutionHarness } from '../../../lib/dockyard-domain/continuous/index.js';
+import { safeValue } from '../../../lib/dockyard-domain/continuous/shared.js';
+import { metricsFitness } from '../../../lib/dockyard-domain/continuous/discovery-metrics.js';
 import { authority, evidence, memory, syntheticHost, proposal, generation } from './support.js';
 
 // Migrated scenarios: continuous-evolution.test.mjs / long-running-evolution-proof.test.mjs.
@@ -289,4 +291,116 @@ test('facade construction performs no load and shares existing domain services',
   assert.equal(facade.lineage.memory, m); assert.equal(facade.strategyMemory.memory, m);
   const snapshot = facade.snapshot(); await facade.restoreSnapshot(snapshot);
   assert.equal(facade.snapshot().lineage.count, 0);
+});
+
+// `safeValue()` built its projection with `output[key] = normalized`, which for
+// an own key named `__proto__` - which `JSON.parse()` really creates, so a
+// caller's payload or a reloaded sample can carry one - reaches
+// `Object.prototype`'s `__proto__` setter instead of defining a property. The
+// key vanished from the redacted projection and its value became the
+// projection's prototype, so the fields it held were readable through
+// inheritance by every later metric read: `metricsFitness()` scored a metric the
+// sample never owned at that level. The projection now defines its pairs with
+// `Object.fromEntries()`, so the key stays data and nothing is inherited.
+test('a redacted sample keeps an own __proto__ key as data instead of inheriting it', () => {
+  const payload = JSON.parse('{"__proto__":{"latency":5,"successRate":0.9},"success":false}');
+  const safe = safeValue(payload);
+  assert.ok(Object.hasOwn(safe, '__proto__'), 'the key must survive redaction as an own property');
+  assert.equal(Object.getPrototypeOf(safe), Object.prototype, 'the payload must not become the projection prototype');
+  assert.deepEqual(Object.keys(safe).sort(), ['__proto__', 'success']);
+  assert.equal(safe.latency, undefined, 'a field the payload did not own at this level is not readable');
+  assert.equal(safe.successRate, undefined);
+  // A sample with that payload therefore contributes no inherited metric. Under
+  // the pre-fix projection `safe.latency` and `safe.successRate` read `5` and
+  // `0.9` through the prototype and this scored `0.533333`.
+  assert.equal(metricsFitness(safe), 0);
+  // A payload that carries no such key keeps the shape it always had.
+  assert.deepEqual(safeValue({ success: false, metrics: { latency: 5 } }), { success: false, metrics: { latency: 5 } });
+  // A sensitive key is still dropped rather than defined.
+  assert.deepEqual(safeValue({ apiKey: 'x', ok: 1 }), { ok: 1 });
+  // The redacted projection is what the durable sample normalization reads, so a
+  // nested payload keeps its key at every level it appears.
+  const nested = safeValue({ metrics: payload });
+  assert.ok(Object.hasOwn(nested.metrics, '__proto__'));
+  assert.equal(nested.metrics.latency, undefined);
+});
+
+// Backwards compatibility for the projection above: a payload with **no** own
+// `__proto__` key must redact to byte-identical JSON, so no stored sample and no
+// derived target changes shape. `PRE_FIX_SAFE_VALUE` below is a frozen copy of
+// the assignment-based implementation, and the differential compares the
+// working tree's output against it over a broad corpus instead of arguing the
+// property.
+const PRE_FIX_SAFE_VALUE = (value, key = "", seen = new WeakSet(), depth = 0) => {
+  if (depth > 7) return "[depth-limited]";
+  const parts = ["credential", "secret", "password", "apikey", "access_token", "refresh_token"];
+  if (typeof key === "string" && parts.some((part) => key.toLowerCase().includes(part))) return undefined;
+  if (value === undefined || value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    if (typeof value === "string") return value.slice(0, 2000);
+    return value;
+  }
+  if (typeof value === "function") return undefined;
+  if (value instanceof Date) return value.toISOString();
+  if (value instanceof Error) return { name: value.name, message: value.message, code: value.code ?? null };
+  if (typeof value !== "object") return String(value);
+  if (seen.has(value)) return "[Circular]";
+  seen.add(value);
+  if (Array.isArray(value)) return value.slice(0, 100).map((entry) => PRE_FIX_SAFE_VALUE(entry, "", seen, depth + 1)).filter((entry) => entry !== undefined);
+  const output = {};
+  for (const [entryKey, entry] of Object.entries(value).slice(0, 100)) {
+    const normalized = PRE_FIX_SAFE_VALUE(entry, entryKey, seen, depth + 1);
+    if (normalized !== undefined) output[entryKey] = normalized;
+  }
+  return output;
+};
+
+test('redaction without an own __proto__ key keeps the pre-fix bytes', () => {
+  const corpus = [
+    {},
+    { a: 1, b: 'two', c: true, d: null },
+    { metrics: { latency: 12, successRate: 0.5 }, nested: { deep: { deeper: [1, 2, { x: 'y' }] } } },
+    { constructor: 'ordinary own key', toString: 1, valueOf: [2], hasOwnProperty: { a: 1 } },
+    { list: Array.from({ length: 120 }, (_, index) => ({ index, label: `item-${index}` })) },
+    { plainKey: 'x', nestedKey: 'y', keep: 1 },
+    { date: new Date('2026-10-12T00:00:00.000Z'), error: Object.assign(new Error('boom'), { code: 'E_X' }) },
+    { message: 'm'.repeat(3000) },
+    { __proto__x: 1, proto: 2, '_proto_': 3 },
+    { tokenUsage: 5, tokens: 6, latency: 7 },
+  ];
+  for (const payload of corpus) {
+    assert.equal(JSON.stringify(safeValue(payload)), JSON.stringify(PRE_FIX_SAFE_VALUE(payload)));
+    assert.deepEqual(Object.keys(safeValue(payload)), Object.keys(PRE_FIX_SAFE_VALUE(payload)));
+  }
+  const circular = { name: 'root' };
+  circular.self = circular;
+  assert.equal(JSON.stringify(safeValue(circular)), JSON.stringify(PRE_FIX_SAFE_VALUE(circular)));
+});
+
+// The redactor compared a key against its needle list without normalizing the
+// spelling, so only the one form each needle was written in was caught. These
+// projections are what the memory port persists (lineage, strategies, proposals,
+// cycles), so an unredacted credential under another spelling reached durable
+// state and the cold archive.
+test('redaction catches every separator spelling of a credential key', () => {
+  const dropped = ['apiKey', 'api_key', 'api-key', 'API KEY', 'accessToken', 'access-token', 'refreshToken', 'refresh_token', 'privateKey', 'private_key', 'password', 'clientSecret'];
+  for (const key of dropped) assert.deepEqual(safeValue({ [key]: 'SECRET', keep: 1 }), { keep: 1 }, key);
+  // Metric fields are not credentials and must survive: this list has no bare
+  // `token` needle, so `tokenUsage` and `tokens` are still recorded.
+  assert.deepEqual(safeValue({ tokenUsage: 42, tokens: 7, keep: 1 }), { tokenUsage: 42, tokens: 7, keep: 1 });
+});
+
+// The grouping key collapsed whitespace with `/\\s+/g`, a literal-backslash
+// class that only matches a backslash followed by `s`. The pass therefore never
+// ran: two spellings of one repeated failure stayed two groups, and neither
+// reached `minOccurrences`, so a real repeated signal was reported as none.
+test('repeated failure patterns that differ only in whitespace are one signal', () => {
+  const discovery = new EvolutionDiscovery({ minOccurrences: 2, minSamples: 3 });
+  const spellings = ['tool failure x', 'tool failure  x', 'tool failure\tx', ' tool failure  x '];
+  const targets = discovery.analyze({ samples: spellings.map((patternKey) => ({ success: false, patternKey, impact: 1 })) });
+  assert.equal(targets.length, 1, 'one repeated pattern must produce one target, not none');
+  assert.equal(targets[0].patternKey, 'tool failure x');
+  assert.equal(targets[0].occurrences, spellings.length);
+  // Distinct patterns still stay distinct.
+  const distinct = discovery.analyze({ samples: ['tool failure x', 'tool failure y'].map((patternKey) => ({ success: false, patternKey, impact: 1 })) });
+  assert.deepEqual(distinct, [], 'two single occurrences are still below minOccurrences');
 });
