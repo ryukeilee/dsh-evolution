@@ -879,7 +879,22 @@ async function main(argv) {
   return 0;
 }
 
-const invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+// Compared by real path, not by path spelling, exactly as the release entry
+// points do: a caller's alias — a symbolic link to this runner, or a checkout
+// reached through one — otherwise resolved to a different spelling than
+// `import.meta.url`, `main()` never ran, and the process exited 0 having verified
+// and written nothing. That is the one outcome this runner must not report as
+// success: its evidence is what an operator adopts into the production index.
+const invokedDirectly = (() => {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const self = fileURLToPath(import.meta.url);
+  try {
+    return fs.realpathSync(entry) === fs.realpathSync(self);
+  } catch {
+    return path.resolve(entry) === path.resolve(self);
+  }
+})();
 if (invokedDirectly) {
   main(process.argv.slice(2)).then(
     (code) => { process.exitCode = code; },

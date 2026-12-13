@@ -454,3 +454,31 @@ test('revalidation runner: the default still verifies both consumer entries', (t
   assert.deepEqual(Object.keys(evidence.plugins[0].profiles), ['acp', 'web']);
   assert.equal(evidence.plugins[0].profiles.web.active, true);
 });
+
+test('revalidation runner: an aliased invocation runs instead of exiting 0 with no output', () => {
+  // The entry point compared the script path by spelling, so a symbolic link to
+  // the runner (or a checkout reached through one) read as "imported, not
+  // executed": nothing was verified, no evidence was written, and the process
+  // exited 0. That is the one outcome this runner must never report as success —
+  // its evidence is what an operator adopts into the production index. The
+  // comparison is by real path now, as in the release entry points.
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-revalidation-alias-'));
+  try {
+    const alias = path.join(scratch, 'revalidation-runner.mjs');
+    fs.symlinkSync(path.join(ROOT, 'scripts', 'acceptance', 'run-revalidation.mjs'), alias);
+
+    // A data root with no published index is a refusal, and it may not be silent:
+    // the runner names the missing file and exits non-zero through the alias too.
+    const home = path.join(scratch, 'empty-home');
+    fs.mkdirSync(home);
+    const viaAlias = spawnSync(process.execPath, [alias, '--home', home], { cwd: ROOT, encoding: 'utf8' });
+    const direct = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'acceptance', 'run-revalidation.mjs'), '--home', home], { cwd: ROOT, encoding: 'utf8' });
+    assert.notEqual(viaAlias.status, 0, `an aliased run must not report success (stdout ${JSON.stringify(viaAlias.stdout)})`);
+    assert.match(viaAlias.stderr, /has no published plugin index/, 'the aliased run reaches the same refusal');
+    assert.equal(viaAlias.status, direct.status, 'the alias changes nothing about the outcome');
+    assert.equal(viaAlias.stderr.replace(alias, 'RUNNER'), direct.stderr.replace(path.join(ROOT, 'scripts', 'acceptance', 'run-revalidation.mjs'), 'RUNNER'),
+      'the aliased and direct invocations produce the same report');
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
