@@ -215,24 +215,31 @@ function makeFifo(file) {
   assert.equal(fs.lstatSync(file).isFIFO(), true);
 }
 
-/** `--repair` in a child process under a timeout. A blocking read of a staged
- *  entry would otherwise hang the whole suite instead of failing one test. */
-const REPAIR_CHILD_TIMEOUT_MS = 60_000;
-function repairViaChild(home) {
+/** The doctor in a child process under a timeout, so a blocking read of an
+ *  untrusted path fails one test instead of hanging the whole suite. */
+const DOCTOR_CHILD_TIMEOUT_MS = 60_000;
+function doctorViaChild(home, { repair = false } = {}) {
   const cliPath = path.join(repoRoot, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
   return spawnSync(process.execPath, [
     path.join(repoRoot, 'scripts', 'doctor.mjs'),
-    '--home', home, '--dsh-cli', cliPath, '--no-composition', '--repair', '--json',
-  ], { cwd: repoRoot, encoding: 'utf8', timeout: REPAIR_CHILD_TIMEOUT_MS, killSignal: 'SIGKILL' });
+    '--home', home, '--dsh-cli', cliPath, '--no-composition', ...(repair ? ['--repair'] : []), '--json',
+  ], { cwd: repoRoot, encoding: 'utf8', timeout: DOCTOR_CHILD_TIMEOUT_MS, killSignal: 'SIGKILL' });
 }
 
-/** The staging-cleanup entry of a completed `--repair` run, or a failure that
- *  names what happened instead (`--repair` still reports exit 1 for the stage it
- *  retains, so only a timeout or a missing report is an error here). */
-function stagingCleanupEntry(child) {
+const repairViaChild = (home) => doctorViaChild(home, { repair: true });
+
+/** The parsed report of a run that finished, or a failure that names what
+ *  happened instead (`--repair` still reports exit 1 for a stage it retains, so
+ *  only a timeout or an unparsable report is an error here). */
+function doctorReport(child, what) {
   assert.equal(child.error, undefined,
-    `the repair did not finish within ${REPAIR_CHILD_TIMEOUT_MS} ms: ${child.error?.code || ''} ${child.signal || ''}${child.stderr ? `\n${child.stderr}` : ''}`);
-  const parsed = JSON.parse(child.stdout);
+    `the ${what} did not finish within ${DOCTOR_CHILD_TIMEOUT_MS} ms: ${child.error?.code || ''} ${child.signal || ''}${child.stderr ? `\n${child.stderr}` : ''}`);
+  return JSON.parse(child.stdout);
+}
+
+/** The staging-cleanup entry of a completed `--repair` run. */
+function stagingCleanupEntry(child) {
+  const parsed = doctorReport(child, 'repair');
   const applied = (parsed.repairsApplied || []).find((entry) => entry.id === 'migration-staging-cleanup');
   assert.equal(applied?.id, 'migration-staging-cleanup', `the cleanup was not attempted: ${child.stdout.slice(0, 400)}`);
   return { parsed, applied };
@@ -1124,6 +1131,63 @@ test('a stage holding a symlink is kept: a link is not a copy its manifest prove
   // The published root keeps the regular copies the manifest names.
   assert.equal(fs.lstatSync(path.join(paths.dataRoot, 'evolution-memory.json')).isFile(), true);
   assert.equal(fs.lstatSync(path.join(paths.dataRoot, 'legacy-source/preset/knowledge/evolution-memory.json')).isFile(), true);
+});
+
+test('read-only diagnostics never open a fifo at an immutable import target', () => {
+  // The recorded immutable evidence is digested on every doctor run, not only on
+  // `--repair`, so a FIFO at one of those paths would hang the read-only report
+  // too. It cannot be read, so it cannot be claimed as verified either: the
+  // import is blocked rather than degraded.
+  const { home, paths } = freshHome('migration-fifo-evidence');
+  validManifest(paths, [
+    { target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+    { target: 'evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+  ]);
+  const evidence = path.join(paths.dataRoot, 'legacy-source/preset/knowledge/evolution-memory.json');
+  fs.rmSync(evidence);
+  makeFifo(evidence);
+
+  const report = doctorReport(doctorViaChild(home), 'read-only doctor run');
+  const check = checkOf(report, 'migration.manifest');
+  assert.equal(check.level, 'blocked', `a pipe must not be digested: ${check.summary}`);
+  assert.match(check.summary, /immutable import evidence file\(s\) are not regular files/);
+  assert.equal(check.recoverable, false, 'nothing is offered for evidence the doctor refused to read');
+  assert.deepEqual(report.repairs.filter((repair) => repair.id === 'migration-staging-cleanup'), []);
+  assert.equal(report.status, 'blocked');
+  assert.equal(fs.lstatSync(evidence).isFIFO(), true, 'the pipe is reported, not consumed or replaced');
+});
+
+test('a symlinked immutable import target is not followed, so the import cannot verify', () => {
+  // The link target here holds the expected bytes, so an implementation that
+  // followed the link would call the import verified and offer the staging
+  // cleanup - deleting a stage on the strength of a file the data root does not
+  // hold. `lstat` keeps it unproven: blocked, and the stage stays.
+  const { home, paths } = freshHome('migration-symlink-evidence');
+  const content = '{"schema":1,"entries":[]}';
+  const files = [
+    { target: 'legacy-source/preset/knowledge/evolution-memory.json', content },
+    { target: 'evolution-memory.json', content },
+  ];
+  validManifest(paths, files);
+  const stage = `${paths.dataRoot}.migration-66666666-2222-3333-4444-555555555555`;
+  stageCopy(stage, files);
+  const outside = path.join(scratch('migration-evidence-outside'), 'external.json');
+  fs.writeFileSync(outside, content);
+  const evidence = path.join(paths.dataRoot, 'legacy-source/preset/knowledge/evolution-memory.json');
+  fs.rmSync(evidence);
+  fs.symlinkSync(outside, evidence);
+
+  const report = doctorReport(doctorViaChild(home), 'read-only doctor run');
+  const check = checkOf(report, 'migration.manifest');
+  assert.equal(check.level, 'blocked', `a link must not be followed: ${check.summary}`);
+  assert.match(check.summary, /immutable import evidence file\(s\) are not regular files/);
+  assert.deepEqual(check.evidence.nonRegularEvidence, ['legacy-source/preset/knowledge/evolution-memory.json']);
+  assert.equal(check.recoverable, false);
+  assert.deepEqual(report.repairs.filter((repair) => repair.id === 'migration-staging-cleanup'), [],
+    'a stage is never declared removable from evidence the doctor did not verify');
+  assert.equal(fs.lstatSync(evidence).isSymbolicLink(), true);
+  assert.equal(fs.statSync(stage).isDirectory(), true, 'the stage stays while the published copy is unproven');
+  assert.equal(fs.readFileSync(outside, 'utf8'), content, 'the link target is neither read nor changed');
 });
 
 // ---------------------------------------------------------------------------
