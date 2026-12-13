@@ -36,6 +36,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { readToolCatalogue } from '../../../lib/cordis-compat.js';
 
 export const inject = ['tools'];
 
@@ -74,8 +75,8 @@ function listenerCount(ctx, name) {
 /** The definition the model-facing schema list exposes for `name`, or null. */
 function schemaDefinition(ctx, name) {
   try {
-    const schemas = typeof ctx?.tools?.schemas === 'function' ? ctx.tools.schemas() : [];
-    return Array.isArray(schemas) ? schemas.find((entry) => entry?.name === name) ?? null : null;
+    const { tools } = readToolCatalogue(ctx);
+    return tools.find((entry) => entry?.name === name) ?? null;
   } catch {
     return null;
   }
@@ -135,8 +136,7 @@ export async function runConsumerAbortProbe(ctx) {
 
   let toolNames = [];
   try {
-    const schemas = typeof ctx?.tools?.schemas === 'function' ? ctx.tools.schemas() : [];
-    toolNames = Array.isArray(schemas) ? schemas.map((entry) => String(entry?.name ?? '')).filter(Boolean).sort() : [];
+    toolNames = readToolCatalogue(ctx).tools.map((entry) => String(entry?.name ?? '')).filter(Boolean).sort();
   } catch {
     toolNames = [];
   }

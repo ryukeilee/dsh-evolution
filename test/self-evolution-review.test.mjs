@@ -1689,3 +1689,81 @@ test('a mixed repair and stale-revalidation record keeps a profile-named restart
   const restart = result.nextActions.find((action) => action.action === REVIEW_ACTIONS.RESTART);
   assert.deepEqual(restart.profiles, ['web']);
 });
+
+// ---------------------------------------------------------------------------
+// Per-profile verified host identity
+//
+// A host upgrade can be verified one consumer profile at a time. The record then
+// carries one identity per verified profile and keeps the previous identity as
+// the fallback of the profiles that have not been verified yet, so a review of
+// the untouched profile must still ask for its own evidence.
+// ---------------------------------------------------------------------------
+
+test('a profile revalidated alone keeps the other profile pending with its own evidence', async (t) => {
+  const env = await fixture(t, 'profile-scoped-revalidation', { recordHost: PREVIOUS_HOST });
+  const generation = (profiles) => ({
+    at: '2026-01-03T00:00:00.000Z',
+    dsh: CURRENT_HOST.dsh,
+    cordis: CURRENT_HOST.cordis,
+    include: CURRENT_HOST.include,
+    node: CURRENT_HOST.node,
+    profiles,
+    evidenceSha256: 'a'.repeat(64),
+  });
+  const republished = await publishSharedRecord(env.paths, { ...env.record, revalidation: [generation(['acp'])] });
+  assert.equal(republished.status, 'updated');
+  const index = await readSharedIndex(env.paths);
+  env.index = index;
+  assert.equal(index.records[0].host.dsh, PREVIOUS_HOST.dsh, 'a partial adoption never moves the record-level identity');
+
+  // Both entries were restarted on the live host; only ACP has evidence for it.
+  await writeConsumers(env, {
+    host: CURRENT_HOST,
+    rows: {
+      acp: [{ id: RECORD_ID, status: 'active', reason: null, hostDigest: hostDigest(CURRENT_HOST), activatedAt: '2026-01-04T00:00:00.000Z' }],
+      web: [{ id: RECORD_ID, status: 'pending-revalidation', reason: 'host-version-mismatch' }],
+    },
+  });
+
+  const result = await review(env);
+  const [record] = result.records;
+  assert.equal(record.status, 'pending-revalidation');
+  assert.equal(record.action, REVIEW_ACTIONS.REVALIDATE);
+  assert.equal(record.hostCompatible, false, 'the record is not verified for every approved profile');
+  assert.equal(record.hostReason, 'host-version-mismatch');
+  assert.equal(record.revalidationGenerations, 1);
+  assert.deepEqual(record.profiles.map((row) => [row.profile, row.status]), [['acp', 'active'], ['web', 'pending-revalidation']]);
+
+  // The instruction names only the profile that still lacks evidence, and the
+  // identity its evidence has to come from is Web's own, not ACP's.
+  const revalidate = result.nextActions.filter((row) => row.action === REVIEW_ACTIONS.REVALIDATE);
+  assert.equal(revalidate.length, 1);
+  assert.deepEqual(revalidate[0].profiles, ['web']);
+  assert.equal(revalidate[0].consumerHosts.web.dsh, CURRENT_HOST.dsh);
+  assert.ok(revalidate[0].why.includes(CURRENT_HOST.dsh), 'the cause names the host the consumer really runs');
+  assert.ok(revalidate[0].why.includes(PREVIOUS_HOST.dsh), 'and the identity that profile was verified on');
+  assert.match(revalidate[0].prerequisite, new RegExp(PREVIOUS_HOST.dsh));
+  assert.equal(result.nextActions.some((row) => row.action === REVIEW_ACTIONS.RESTART && row.recordId === RECORD_ID), false,
+    'no restart is promised for a profile whose own evidence is missing');
+
+  // Once every approved profile has its own generation, the record-level
+  // identity moves and the record is active again (the pre-existing shape).
+  const covered = await publishSharedRecord(env.paths, {
+    ...env.record,
+    host: { ...CURRENT_HOST },
+    revalidation: [generation(['acp', 'web'])],
+  });
+  assert.equal(covered.status, 'updated');
+  env.index = await readSharedIndex(env.paths);
+  await writeConsumers(env, {
+    host: CURRENT_HOST,
+    rows: {
+      acp: [{ id: RECORD_ID, status: 'active', reason: null, hostDigest: hostDigest(CURRENT_HOST), activatedAt: '2026-01-04T00:00:00.000Z' }],
+      web: [{ id: RECORD_ID, status: 'active', reason: null, hostDigest: hostDigest(CURRENT_HOST), activatedAt: '2026-01-04T00:00:00.000Z' }],
+    },
+  });
+  const after = await review(env);
+  assert.equal(after.records[0].status, 'active');
+  assert.equal(after.records[0].hostCompatible, true);
+  assert.deepEqual(after.nextActions.filter((row) => row.action === REVIEW_ACTIONS.REVALIDATE), []);
+});

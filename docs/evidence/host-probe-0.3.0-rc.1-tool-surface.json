@@ -1,0 +1,184 @@
+{
+  "kind": "host-probe-extract",
+  "what": "A bounded extract of one read-only probe that ran inside a real DSH 0.3.0-rc.1 boot on an isolated DSH_HOME, recorded while the candidate was still 0.2.27 (commit c3e8e12). It answers only host-surface questions: the bundle version on that candidate does not decide which methods the host publishes, so these facts carry over to 0.3.0 unchanged.",
+  "extracted": "The tool-catalogue inventory, the live doctor projection and a settlement summary of the batch call. The probe's tool payload text (a full runtime inventory and the doctor report) is dropped, and the probe itself is not distributed with the package.",
+  "host": {
+    "version": "0.3.0-rc.1"
+  },
+  "toolSurface": {
+    "hasGetAll": true,
+    "hasSchemas": false,
+    "hasExecute": true,
+    "hasGet": true,
+    "catalogueMethodUsed": "getAll",
+    "toolsOnHost": 16,
+    "evolutionToolsOnHost": 12,
+    "leakedPrivateFields": [],
+    "evolutionParameters": [
+      {
+        "name": "evolution_doctor",
+        "ownKeys": [
+          "type",
+          "properties"
+        ],
+        "detached": true
+      },
+      {
+        "name": "evolution_history",
+        "ownKeys": [
+          "type",
+          "properties"
+        ],
+        "detached": true
+      },
+      {
+        "name": "evolution_maintain",
+        "ownKeys": [
+          "type",
+          "properties"
+        ],
+        "detached": true
+      },
+      {
+        "name": "evolution_runtime_inspect",
+        "ownKeys": [
+          "type",
+          "properties"
+        ],
+        "detached": true
+      },
+      {
+        "name": "evolution_plan",
+        "ownKeys": [
+          "type",
+          "properties"
+        ],
+        "detached": true
+      },
+      {
+        "name": "evolution_propose",
+        "ownKeys": [
+          "type",
+          "properties",
+          "required"
+        ],
+        "detached": true
+      },
+      {
+        "name": "evolution_trial",
+        "ownKeys": [
+          "type",
+          "properties",
+          "required"
+        ],
+        "detached": true
+      },
+      {
+        "name": "evolution_probe",
+        "ownKeys": [
+          "type",
+          "properties",
+          "required"
+        ],
+        "detached": true
+      },
+      {
+        "name": "evolution_measure",
+        "ownKeys": [
+          "type",
+          "properties",
+          "required"
+        ],
+        "detached": true
+      },
+      {
+        "name": "evolution_revert",
+        "ownKeys": [
+          "type",
+          "properties",
+          "required"
+        ],
+        "detached": true
+      },
+      {
+        "name": "evolution_promote",
+        "ownKeys": [
+          "type",
+          "properties",
+          "required"
+        ],
+        "detached": true
+      },
+      {
+        "name": "evolution_canary_observe",
+        "ownKeys": [
+          "type",
+          "properties",
+          "required"
+        ],
+        "detached": true
+      }
+    ]
+  },
+  "batchExecutor": {
+    "request": "ctx.tools.execute({ agent, signal, calls }) with three calls",
+    "settled": true,
+    "resultCount": 3,
+    "results": [
+      {
+        "callId": "batch-inspect",
+        "isError": false,
+        "hasContent": true,
+        "contentKinds": [
+          "text"
+        ]
+      },
+      {
+        "callId": "batch-doctor",
+        "isError": false,
+        "hasContent": true,
+        "contentKinds": [
+          "text"
+        ]
+      },
+      {
+        "callId": "batch-unknown",
+        "isError": true,
+        "hasContent": true,
+        "contentKinds": [
+          "text"
+        ]
+      }
+    ]
+  },
+  "liveDoctor": {
+    "status": "healthy",
+    "capabilities": {
+      "level": "ok",
+      "summary": "Every required host service and runtime method is present.",
+      "toolMethods": [
+        {
+          "path": "ctx.tools.register",
+          "ok": true
+        },
+        {
+          "path": "ctx.tools.get",
+          "ok": true
+        },
+        {
+          "path": "ctx.tools.getAll()/ctx.tools.schemas()",
+          "ok": true,
+          "resolution": "getAll"
+        }
+      ],
+      "missingServices": [],
+      "missingMethods": [],
+      "toolCatalogue": "getAll",
+      "promotionAdapter": "official-include"
+    },
+    "internalApi": {
+      "level": "ok",
+      "summary": "All 7 required introspection surfaces answered on this host (2 private/undocumented surface(s) have a recorded public replacement)."
+    }
+  }
+}

@@ -42,6 +42,8 @@ import { closeSync, openSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import { readToolCatalogue } from '../../../lib/cordis-compat.js';
+
 export const inject = ['evolution', 'agents', 'tools'];
 
 /** The profiles the operator explicitly approves in this acceptance run. */
@@ -449,7 +451,7 @@ export async function runCrossEntryPublish(ctx, onStep = () => {}) {
       phase,
       dataRoot,
       indexPath,
-      tools: ctx.tools.schemas().filter((tool) => tool.name.startsWith('evolution_')).length,
+      tools: readToolCatalogue(ctx).tools.filter((tool) => tool.name.startsWith('evolution_')).length,
       // Recorded so the evidence shows why the incompatible case uses a
       // kernel-only service: `dynamicCordisRunner` is provided by the Web
       // composition even when the Evolution kernel row is disabled, so it is
@@ -576,7 +578,7 @@ export async function runCrossEntryReview(ctx, { phase = 'review' } = {}) {
       phase,
       dataRoot,
       indexPath,
-      tools: ctx.tools.schemas().filter((tool) => tool.name.startsWith('evolution_')).length,
+      tools: readToolCatalogue(ctx).tools.filter((tool) => tool.name.startsWith('evolution_')).length,
       hostRuntime: {
         node: process.versions?.node ?? null,
         electron: process.versions?.electron ?? null,

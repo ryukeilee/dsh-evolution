@@ -194,20 +194,30 @@ function baseOptions(home, extra = {}) {
 }
 
 /** A context that satisfies every required runtime surface. */
-function healthyCtx({ missingServices = [], missingMethods = [], missingTools = [], hideInternalApi = false } = {}) {
+function healthyCtx({ missingServices = [], missingMethods = [], missingTools = [], hideInternalApi = false, catalogue = 'schemas' } = {}) {
   const definitions = new Map(EVOLUTION_TOOL_NAMES.map((name) => [name, { name, execute: () => null }]));
   for (const name of missingTools) definitions.delete(name);
+  const rows = () => [...definitions.values()].map((definition) => ({ name: definition.name, description: '', parameters: { type: 'object', properties: {} } }));
   const ctx = {
     tools: {
       register: () => null,
       get: (name) => definitions.get(name) ?? undefined,
-      schemas: () => [],
     },
     on: () => null,
     effect: () => null,
     systemPrompt: { section: () => null },
     get: (name) => (missingServices.includes(name) ? undefined : { name }),
   };
+  // The host range publishes one of the two catalogue methods: `schemas()` on
+  // every earlier release, `getAll()` from 0.3.0-rc.1. `both` and `none` are the
+  // shapes the doctor has to classify without guessing.
+  if (catalogue === 'schemas' || catalogue === 'both') ctx.tools.schemas = rows;
+  if (catalogue === 'getAll' || catalogue === 'both') ctx.tools.getAll = rows;
+  // A published method that cannot be read: the surface exists and the host is
+  // still useless for every caller that needs the catalogue.
+  if (catalogue === 'unreadable') {
+    ctx.tools.getAll = () => { throw Object.assign(new Error('the host registry is closed'), { code: 'E_HOST_REGISTRY' }); };
+  }
   ctx.systemPrompt = missingServices.includes('systemPrompt') ? undefined : { name: 'systemPrompt', section: () => null };
   for (const name of ['dynamicCordisRunner', 'loader', 'storageDomain']) {
     if (!missingServices.includes(name)) ctx[name] = { name };
@@ -284,7 +294,7 @@ test('the declared support matrix is exactly the verified host versions', () => 
   // Every exact declared alternative is verified by a real install run; see
   // COMPATIBILITY.md. This test keeps the declaration and the code in step.
   const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-  assert.equal(manifest.peerDependencies['@deepseek-ai/dsh'], '0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5');
+  assert.equal(manifest.peerDependencies['@deepseek-ai/dsh'], '0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1');
   assert.deepEqual(
     [...SUPPORTED_DSH_VERSIONS],
     manifest.peerDependencies['@deepseek-ai/dsh'].split('||').map((range) => range.trim()),
@@ -309,7 +319,7 @@ test('unsupported host version is blocked with supported-range evidence', async 
   assert.equal(levelOf(report, 'host.version'), 'blocked');
   assert.equal(report.status, 'blocked');
   assert.equal(exitCodeFor(report), 2);
-  assert.match(checkOf(report, 'host.version').evidence.supported, /^0\.2\.0-rc\.2 \|\| 0\.2\.1-alpha\.1 \|\| 0\.2\.1-rc\.2 \|\| 0\.2\.2-rc\.1 \|\| 0\.2\.2-rc\.2 \|\| 0\.2\.2-rc\.3 \|\| 0\.2\.2-rc\.4 \|\| 0\.2\.2-rc\.5$/);
+  assert.match(checkOf(report, 'host.version').evidence.supported, /^0\.2\.0-rc\.2 \|\| 0\.2\.1-alpha\.1 \|\| 0\.2\.1-rc\.2 \|\| 0\.2\.2-rc\.1 \|\| 0\.2\.2-rc\.2 \|\| 0\.2\.2-rc\.3 \|\| 0\.2\.2-rc\.4 \|\| 0\.2\.2-rc\.5 \|\| 0\.3\.0-rc\.1$/);
   assert.match(checkOf(report, 'host.version').remediation, /0\.2\.0-rc\.2/);
   assert.match(checkOf(report, 'host.version').remediation, /0\.2\.1-alpha\.1/);
   assert.match(checkOf(report, 'host.version').remediation, /0\.2\.1-rc\.2/);
@@ -318,6 +328,7 @@ test('unsupported host version is blocked with supported-range evidence', async 
   assert.match(checkOf(report, 'host.version').remediation, /0\.2\.2-rc\.3/);
   assert.match(checkOf(report, 'host.version').remediation, /0\.2\.2-rc\.4/);
   assert.match(checkOf(report, 'host.version').remediation, /0\.2\.2-rc\.5/);
+  assert.match(checkOf(report, 'host.version').remediation, /0\.3\.0-rc\.1/);
 });
 
 test('a host version that only satisfies the range by build metadata is blocked, not accepted', async () => {
@@ -353,6 +364,68 @@ test('a missing required runtime service is blocked', async () => {
   const report = await collectDiagnostics(liveOptions(home, { ctx: healthyCtx({ missingServices: ['storageDomain'] }) }));
   assert.equal(levelOf(report, 'runtime.capabilities'), 'blocked');
   assert.ok(checkOf(report, 'runtime.capabilities').evidence.missingServices.includes('storageDomain'));
+});
+
+test('the doctor reports which tool catalogue method the host publishes', async () => {
+  const { home } = freshHome('catalogue-methods');
+  const cases = [
+    ['schemas', 'schemas', 'ok'],
+    ['getAll', 'getAll', 'ok'],
+    ['both', 'getAll', 'ok'],
+  ];
+  for (const [catalogue, expected, level] of cases) {
+    const report = await collectDiagnostics(liveOptions(home, { ctx: healthyCtx({ catalogue }) }));
+    const check = checkOf(report, 'runtime.capabilities');
+    assert.equal(check.level, level, `${catalogue} must be functional`);
+    assert.equal(check.evidence.toolCatalogue, expected, `${catalogue} must name the method that answered`);
+    const entry = check.evidence.methods.find((method) => method.path === 'ctx.tools.getAll()/ctx.tools.schemas()');
+    assert.deepEqual(entry, { path: 'ctx.tools.getAll()/ctx.tools.schemas()', ok: true, resolution: expected });
+    assert.equal(check.evidence.missingMethods.includes('ctx.tools.getAll()/ctx.tools.schemas()'), false);
+    // The introspection probe reads the same decision instead of a second one.
+    const introspected = checkOf(report, 'runtime.internal-api').evidence.probes
+      .find((probe) => probe.api.includes('visible tool catalogue'));
+    assert.equal(introspected.ok, true);
+    assert.match(introspected.resolution, new RegExp(`ctx\\.tools\\.${expected}\\(\\)`));
+  }
+});
+
+test('a host with no tool catalogue method is blocked, not silently degraded', async () => {
+  const { home } = freshHome('catalogue-absent');
+  const report = await collectDiagnostics(liveOptions(home, { ctx: healthyCtx({ catalogue: 'none' }) }));
+  const check = checkOf(report, 'runtime.capabilities');
+  assert.equal(check.level, 'blocked');
+  assert.equal(check.evidence.toolCatalogue, null);
+  assert.equal(check.evidence.missingMethods.includes('ctx.tools.getAll()/ctx.tools.schemas()'), true);
+  assert.match(check.summary, /ctx\.tools\.getAll\(\)\/ctx\.tools\.schemas\(\)/);
+  assert.equal(exitCodeFor(report), 2);
+  const introspected = checkOf(report, 'runtime.internal-api').evidence.probes
+    .find((probe) => probe.api.includes('visible tool catalogue'));
+  assert.equal(introspected.ok, false);
+  assert.match(introspected.resolution, /unavailable/);
+});
+
+test('a catalogue method that exists but cannot be read is blocked, not ok', async () => {
+  const { home } = freshHome('catalogue-unreadable');
+  const report = await collectDiagnostics(liveOptions(home, { ctx: healthyCtx({ catalogue: 'unreadable' }) }));
+  const check = checkOf(report, 'runtime.capabilities');
+  // The method exists, so a presence check would call this host functional while
+  // every caller that reads the catalogue - the runtime inventory, the
+  // consumer's release proof - provably cannot.
+  assert.equal(check.level, 'blocked');
+  assert.equal(report.status, 'blocked');
+  assert.equal(exitCodeFor(report), 2);
+  assert.equal(check.evidence.toolCatalogue, null, 'no method answered');
+  const entry = check.evidence.methods.find((method) => method.path === 'ctx.tools.getAll()/ctx.tools.schemas()');
+  assert.equal(entry.ok, false);
+  assert.match(entry.resolution, /present but unreadable/);
+  assert.match(entry.resolution, /ctx\.tools\.getAll\(\)/);
+  assert.match(entry.resolution, /E_HOST_REGISTRY/);
+  assert.equal(check.evidence.missingMethods.includes('ctx.tools.getAll()/ctx.tools.schemas()'), true);
+  assert.match(check.summary, /unreadable/);
+  const introspected = checkOf(report, 'runtime.internal-api').evidence.probes
+    .find((probe) => probe.api.includes('visible tool catalogue'));
+  assert.equal(introspected.ok, false, 'the surface probe must not report an unreadable catalogue as ok');
+  assert.match(introspected.resolution, /present but unreadable/);
 });
 
 test('incomplete tool registration is blocked and names the missing tools', async () => {

@@ -41,6 +41,38 @@ function releaseWorkflowRuns() {
 }
 
 /**
+ * The effective matrix rows of a job, i.e. what GitHub actually schedules.
+ *
+ * `include` follows GitHub's rule: an entry is merged into every combination
+ * whose original values it does not overwrite, and only becomes a new
+ * combination when it cannot be merged. Every entry here picks a host that is
+ * already in `host`, so the result is one row per host with its extras.
+ */
+function matrixRows(job) {
+  const matrix = job.strategy?.matrix ?? {};
+  const baseKeys = Object.keys(matrix).filter((key) => key !== 'include');
+  const rows = baseKeys.length === 0 ? [{}] : expandCombinations(matrix, baseKeys);
+  for (const extra of matrix.include ?? []) {
+    let merged = false;
+    for (const row of rows) {
+      const compatible = Object.entries(extra).every(([key, value]) => !(key in row) || row[key] === value);
+      if (!compatible) continue;
+      Object.assign(row, Object.fromEntries(Object.entries(extra).filter(([key]) => !(key in row))));
+      merged = true;
+    }
+    if (!merged) rows.push({ ...extra });
+  }
+  return rows;
+}
+
+function expandCombinations(matrix, keys) {
+  return keys.reduce((rows, key) => {
+    const values = Array.isArray(matrix[key]) ? matrix[key] : [matrix[key]];
+    return rows.flatMap((row) => values.map((value) => ({ ...row, [key]: value })));
+  }, [{}]);
+}
+
+/**
  * `permissions: write-all` grants every scope to the workflow and to a job, so
  * no workflow here may request it. The check reads the parsed document: a
  * serialized workflow renders the value as `"permissions":"write-all"`, never
@@ -143,6 +175,82 @@ test('CI runs the unit tests, the package checks and both supported hosts', () =
   assert.match(acceptanceRuns, /treeContentDigest\(\)/);
   assert.equal(jobs['host-acceptance'].steps.some((step) => /pin\.contentSha256/.test(String(step.run))), false,
     'the acceptance job must not compare this tree\'s evidence with the pinned content');
+});
+
+test('every host acceptance entry runs on a Node the host itself declares', () => {
+  // `@deepseek-ai/dsh@0.3.0-rc.1` declares `engines.node: ^24.22.3 || >=26.13.1`.
+  // A compatibility verdict for that host on `22.19.0` would be produced on a
+  // runtime the host never claimed, so an engine difference there would read as
+  // a regression of this bundle. The matrix therefore carries a per-host
+  // override, and the setup step has to consult it - a value nothing reads is
+  // worse than no value, because it looks like the host was covered.
+  const job = loadWorkflow('ci.yml').jobs['host-acceptance'];
+  const rows = matrixRows(job);
+  const byHost = new Map(rows.map((row) => [row.host, row]));
+  const DEFAULT_NODE = '22.19.0';
+  const nodeOf = (host) => byHost.get(host)?.node ?? DEFAULT_NODE;
+
+  assert.deepEqual([...byHost.keys()].sort(), [...job.strategy.matrix.host].sort(),
+    'every declared host has exactly one effective matrix row');
+
+  // The host with the higher floor is pinned to the 24.x alias, which tracks
+  // that line; every other entry keeps the default the job always used.
+  assert.equal(nodeOf('0.3.0-rc.1'), '24.x');
+  for (const host of job.strategy.matrix.host.filter((value) => value !== '0.3.0-rc.1')) {
+    assert.equal(nodeOf(host), DEFAULT_NODE, `${host} keeps the default acceptance Node`);
+  }
+  // A matrix value only takes effect through the setup step, and the default
+  // has to be stated there rather than assumed from the runner image.
+  const setup = job.steps.find((step) => String(step.uses).startsWith('actions/setup-node@'));
+  assert.ok(setup, 'the host acceptance job configures Node');
+  const configured = String(setup.with?.['node-version']);
+  assert.match(configured, /matrix\.node/, 'the per-host Node choice must be read by the setup step');
+  assert.ok(configured.includes(`'${DEFAULT_NODE}'`), `the fallback must be ${DEFAULT_NODE}, not an image default`);
+});
+
+test('the unit test job provisions both official-Include fixtures and requires them', () => {
+  // `test/promotion-official-include.test.mjs` loads the real
+  // `@deepseek-ai/cordis-plugin-include` at 1.1.0 and 1.2.0 from two isolated
+  // install prefixes. Neither prefix is committed (they are `node_modules`), so
+  // a job that only runs `npm ci` at the repository root registers those cases
+  // with a skip reason: the job stays green while "the old named import must
+  // still link on 1.1.0, and must not link on 1.2.0" goes untested. This asserts
+  // the provisioning and the gate that turns a missing prefix into a failure.
+  const steps = loadWorkflow('ci.yml').jobs.test.steps;
+  const stepAt = (predicate, label) => {
+    const index = steps.findIndex(predicate);
+    assert.ok(index >= 0, `the unit test job has no step for ${label}`);
+    return index;
+  };
+  const lockfile = stepAt((step) => String(step.run).trim() === 'npm ci --ignore-scripts', 'the lockfile install');
+  const unitTests = stepAt((step) => String(step.run).trim() === 'npm test', 'the unit suite');
+
+  // One step per prefix: the two releases cannot share a tree (1.1.0 wants
+  // cordis ~4.1.0, 1.2.0 wants ~4.2.0, which is an ERESOLVE conflict), and a
+  // separate step is what names the version when one fails to install.
+  const fixtures = ['1.1.0', '1.2.0'].map((version) => {
+    const prefix = `--prefix test/fixtures/include-compat/${version}`;
+    const index = stepAt((step) => String(step.run).includes(prefix), `the Include ${version} fixture`);
+    const run = String(steps[index].run);
+    assert.match(run, /^npm ci /, `the Include ${version} fixture must be installed from its lockfile`);
+    assert.match(run, /--ignore-scripts/, `the Include ${version} fixture must be installed without scripts`);
+    assert.equal(steps[index].if, undefined, `installing the Include ${version} fixture must not be conditional`);
+    assert.equal(steps[index]['continue-on-error'], undefined, `a failed Include ${version} install must stop the job`);
+    return index;
+  });
+  assert.ok(lockfile < Math.min(...fixtures), 'the fixtures are installed after the lockfile install');
+  assert.ok(Math.max(...fixtures) < unitTests, 'the unit suite runs only after both fixtures are installed');
+
+  // The gate itself. With `required` the suite registers those cases with no
+  // skip reason, so a missing prefix fails; without it the same job is green
+  // and the fixture-only coverage is decorative.
+  assert.equal(steps[unitTests].env?.EVOLUTION_INCLUDE_FIXTURES, 'required',
+    'the unit suite must require the Include fixtures instead of skipping them');
+  // The name has to match the variable the suite actually reads, or the workflow
+  // env above is inert and the skip path comes back.
+  const includeTests = fs.readFileSync(path.join(repoRoot, 'test', 'promotion-official-include.test.mjs'), 'utf8');
+  assert.match(includeTests, /process\.env\.EVOLUTION_INCLUDE_FIXTURES === 'required'/,
+    'the suite must read the same variable the workflow sets');
 });
 
 test('the shipped-file parse gate parses every module the allow-list declares', () => {

@@ -254,6 +254,15 @@ async function commandReset(options) {
  * source digest, and it must prove activation in every profile it claims; the
  * command then records a new revalidation generation. A record whose bytes
  * changed since publication is refused rather than re-attested.
+ *
+ * The evidence may cover a subset of the record's approved profiles (an
+ * ACP-only run is a run against the ACP entry, not against Web). The generation
+ * therefore carries that host identity together with the exact profiles that
+ * proved activation on it, and `recordedHostForProfile` decides compatibility
+ * per profile. The record-level `host` is only rewritten when this evidence
+ * covers every approved profile: leaving it at the identity those other
+ * profiles were verified on is what keeps them `pending-revalidation` instead
+ * of inheriting a verification they never took part in.
  */
 async function commandRevalidate(options) {
   if (!options.evidence) throw new Error('--evidence <file> is required');
@@ -295,16 +304,30 @@ async function commandRevalidate(options) {
         profiles,
         evidenceSha256,
       };
+      const coversEveryApprovedProfile = record.approvedProfiles.every((profile) => profiles.includes(profile));
       return {
         ...record,
-        host: { ...record.host, dsh: host.dsh, cordis: host.cordis, include: host.include, node: host.node ?? record.host.node, verifiedAt: revalidation.at },
+        // Only a verification of every approved profile may move the record-level
+        // identity: it is the fallback of every profile without its own
+        // generation, so moving it on partial evidence would grant those
+        // profiles a verification they did not earn.
+        ...(coversEveryApprovedProfile
+          ? { host: { ...record.host, dsh: host.dsh, cordis: host.cordis, include: host.include, node: host.node ?? record.host.node, verifiedAt: revalidation.at } }
+          : {}),
         revalidation: [...(Array.isArray(record.revalidation) ? record.revalidation : []), revalidation],
       };
     });
     if (result.status !== 'updated' && result.status !== 'unchanged') {
       throw new Error(`revalidation of ${candidate.id} was refused: ${result.reason || result.status}`);
     }
-    adopted.push({ id: candidate.id, profiles, status: result.status });
+    adopted.push({
+      id: candidate.id,
+      profiles,
+      hostIdentityUpdated: Array.isArray(result.record?.approvedProfiles)
+        ? result.record.approvedProfiles.every((profile) => profiles.includes(profile))
+        : false,
+      status: result.status,
+    });
   }
   return { ok: true, adopted, host, evidenceSha256 };
 }

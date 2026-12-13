@@ -42,6 +42,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import { readToolCatalogue } from '../../../lib/cordis-compat.js';
+
 /** The tool surface the bundle registers (lib/registration.js#EVOLUTION_TOOLS). */
 const EVOLUTION_TOOL_COUNT = 12;
 /** The host service whose availability decides a live profile application. */
@@ -66,7 +68,7 @@ export function apply(ctx) {
   const dataRoot = () => path.join(process.env.DSH_HOME, 'storages', 'evolution');
   const memoryPath = () => path.join(dataRoot(), 'evolution-memory.json');
   const memorySha = async () => crypto.createHash('sha256').update(await fs.readFile(memoryPath())).digest('hex');
-  const names = () => ctx.tools.schemas().filter((tool) => tool.name.startsWith('evolution_')).map((tool) => tool.name);
+  const names = () => readToolCatalogue(ctx).tools.filter((tool) => tool.name.startsWith('evolution_')).map((tool) => tool.name);
   const liveState = () => ({ mounted: Boolean(ctx.get('evolution')), tools: names().length });
   const format = (state) => `mounted=${state.mounted}, tools=${state.tools}`;
   /** Whether the host can apply a profile change to the live tree right now. */

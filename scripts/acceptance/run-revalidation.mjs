@@ -26,8 +26,15 @@
  *
  * Usage:
  *   node scripts/acceptance/run-revalidation.mjs --home ~/.dsh [--apply]
- *     [--out <evidence.json>] [--plan <plans.json>] [--work <dir>] [--keep]
- *     [--cli <dsh>] [--timeout-ms <n>] [--json]
+ *     [--profile acp|web]... [--out <evidence.json>] [--plan <plans.json>]
+ *     [--work <dir>] [--keep] [--cli <dsh>] [--timeout-ms <n>] [--json]
+ *
+ * Without `--profile` both consumer profiles are verified and must report the
+ * same host facts. A single `--profile` run verifies only that entry: the
+ * evidence carries activation proofs for the profiles that really booted, and
+ * no field claims anything about the others. Adoption then records the verified
+ * host identity for exactly those profiles, so the untouched profile keeps
+ * reporting `pending-revalidation` until its own evidence exists.
  *
  * Exit codes: 0 success (including "nothing to revalidate"), 1 refused/failed.
  */
@@ -37,7 +44,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { applySupersession, hostCompatible, hostDigest, isDisabledForProfile, readDisableState } from '../../lib/promoted-sharing.js';
+import { applySupersession, hostCompatible, hostDigest, isDisabledForProfile, readDisableState, recordedHostForProfile } from '../../lib/promoted-sharing.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
@@ -49,7 +56,7 @@ const CONSUMER_STATE = path.join('storages', 'evolution', 'shared-plugins', 'con
 const PUBLISHED_REL = path.join('storages', 'evolution', 'shared-plugins', 'published.json');
 
 export function parseArgs(argv) {
-  const options = { apply: false, keep: false, json: false, help: false, timeoutMs: 120000 };
+  const options = { apply: false, keep: false, json: false, help: false, timeoutMs: 120000, profiles: [] };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const value = () => {
@@ -59,6 +66,11 @@ export function parseArgs(argv) {
       return next;
     };
     if (arg === '--home') options.home = path.resolve(value());
+    else if (arg === '--profile') {
+      const profile = value();
+      if (!PROFILES.includes(profile)) throw new Error('--profile must be one of ' + PROFILES.join(', ') + ', not ' + profile);
+      if (!options.profiles.includes(profile)) options.profiles.push(profile);
+    }
     else if (arg === '--out') options.out = path.resolve(value());
     else if (arg === '--plan') options.plan = path.resolve(value());
     else if (arg === '--work') options.work = path.resolve(value());
@@ -74,13 +86,29 @@ export function parseArgs(argv) {
   return options;
 }
 
+/**
+ * The consumer profiles this run verifies, in the canonical order.
+ *
+ * No `--profile` keeps the shipped behaviour (both entries). An explicit
+ * selection is narrowed, never widened, so one invocation can only ever produce
+ * evidence for the entries it really booted.
+ */
+export function selectedProfiles(options) {
+  const requested = Array.isArray(options?.profiles) ? options.profiles : [];
+  const selected = PROFILES.filter((profile) => requested.length === 0 || requested.includes(profile));
+  if (selected.length === 0) throw new Error('no consumer profile selected; use ' + PROFILES.join(' or '));
+  return selected;
+}
+
 export const HELP = [
   'dsh-evolution revalidation runner',
   '',
-  '  node scripts/acceptance/run-revalidation.mjs --home <DSH_HOME> [--apply]',
+  '  node scripts/acceptance/run-revalidation.mjs --home <DSH_HOME> [--apply] [--profile acp]',
   '',
   'Options:',
   '  --home <dir>          data root whose pending-revalidation records are verified',
+  '  --profile <name>      verify only this consumer entry (acp or web, repeatable;',
+  '                        default: both). Evidence and adoption then cover only it.',
   '  --apply               adopt the evidence with dsh-evolution-shared revalidate --evidence <file>',
   '  --out <file>          evidence path (default: docs/evidence/revalidation-<host>-<date>.json)',
   '  --plan <file>         per-record tool-call plan (default: scripts/acceptance/revalidation-plans.json)',
@@ -137,6 +165,13 @@ export function writeAdoptionReport(evidenceFile, document) {
  * for the records under verification only, the exact current host facts that
  * make them eligible in the throw-away clone. Nothing here is written back to
  * the source home.
+ *
+ * A record's per-profile identity lives in its revalidation generations, so the
+ * rewrite has to reach those too: rewriting only the record-level `host` of a
+ * record whose ACP generation still names an older host would leave the ACP
+ * entry `pending-revalidation` and the verification boot would prove nothing.
+ * The clone is the only place this rewrite happens; the source home keeps the
+ * adopted identities.
  */
 export function rewriteIndexForVerification(index, options) {
   const settings = options || {};
@@ -146,6 +181,7 @@ export function rewriteIndexForVerification(index, options) {
   const at = typeof settings.now === 'string' ? settings.now : new Date().toISOString();
   const next = JSON.parse(JSON.stringify(index));
   const records = Array.isArray(next.plugins) ? next.plugins : [];
+  const rewriteHost = (value) => Object.assign({}, value, { dsh: host.dsh, cordis: host.cordis, include: host.include, node: host.node, verifiedAt: at });
   for (const record of records) {
     if (record && typeof record.pluginName === 'string') {
       record.moduleUrl = pathToFileURL(path.join(dataRoot, 'promoted', record.pluginName, 'lib', 'index.js')).href;
@@ -156,7 +192,12 @@ export function rewriteIndexForVerification(index, options) {
     // The post-adoption clone keeps the markers to verify the final topology.
     if (settings.stripSupersession !== false && record && record.supersededBy) delete record.supersededBy;
     if (host && record && targetIds.has(record.id)) {
-      record.host = Object.assign({}, record.host, { dsh: host.dsh, cordis: host.cordis, include: host.include, node: host.node, verifiedAt: at });
+      record.host = rewriteHost(record.host);
+      if (Array.isArray(record.revalidation)) {
+        record.revalidation = record.revalidation.map((row) => (row && typeof row === 'object'
+          ? Object.assign({}, row, { dsh: host.dsh, cordis: host.cordis, include: host.include, node: host.node })
+          : row));
+      }
     }
   }
   next.updatedAt = at;
@@ -436,6 +477,10 @@ async function main(argv) {
     return options.help ? 0 : 1;
   }
   const sourceHome = options.home;
+  // Only the entries this invocation really boots can be verified. Everything
+  // below iterates this list, so no other profile can end up with an activation
+  // proof or a "verified" field it never produced.
+  const profiles = selectedProfiles(options);
   const indexPath = path.join(sourceHome, PUBLISHED_REL);
   if (!fs.existsSync(indexPath)) throw new Error(sourceHome + ' has no published plugin index (' + indexPath + ')');
   const cli = options.cli || DEFAULT_CLI;
@@ -469,7 +514,7 @@ async function main(argv) {
   // 2. Baseline boot per profile: no expectations, so the consumers report what
   //    they really did with every record and capture their own host facts.
   const factsByProfile = {};
-  for (const profile of PROFILES) {
+  for (const profile of profiles) {
     const outcome = await bootConsumer({
       profile,
       cloneHome: clone,
@@ -486,20 +531,21 @@ async function main(argv) {
     if (outcome.error) throw new Error('the baseline ' + profile + ' consumer boot failed: ' + outcome.error);
     factsByProfile[profile] = hostFactsOf(readJsonFile(path.join(clone, CONSUMER_STATE, profile + '.json')), profile);
   }
+  const anchor = profiles[0];
   const host = {
-    dsh: factsByProfile.acp.dsh,
-    cordis: factsByProfile.acp.cordis,
-    include: factsByProfile.acp.include,
-    node: factsByProfile.acp.node,
+    dsh: factsByProfile[anchor].dsh,
+    cordis: factsByProfile[anchor].cordis,
+    include: factsByProfile[anchor].include,
+    node: factsByProfile[anchor].node,
   };
-  for (const profile of PROFILES) {
+  for (const profile of profiles) {
     for (const field of ['dsh', 'cordis', 'include']) {
       if (factsByProfile[profile][field] !== host[field]) {
-        throw new Error('the ' + profile + ' consumer runs on ' + field + ' ' + factsByProfile[profile][field] + ', the acp consumer on ' + host[field]);
+        throw new Error('the ' + profile + ' consumer runs on ' + field + ' ' + factsByProfile[profile][field] + ', the ' + anchor + ' consumer on ' + host[field]);
       }
     }
     if (String(factsByProfile[profile].node).split('.')[0] !== String(host.node).split('.')[0]) {
-      throw new Error('the ' + profile + ' consumer runs on Node ' + factsByProfile[profile].node + ', the acp consumer on ' + host.node);
+      throw new Error('the ' + profile + ' consumer runs on Node ' + factsByProfile[profile].node + ', the ' + anchor + ' consumer on ' + host.node);
     }
   }
 
@@ -514,7 +560,7 @@ async function main(argv) {
     .map((record) => record.id);
   const activeRecords = records.filter((record) => !skippedRevokedIds.includes(record.id));
   const pending = new Map();
-  for (const profile of PROFILES) {
+  for (const profile of profiles) {
     const rows = rowsById(readJsonFile(path.join(clone, CONSUMER_STATE, profile + '.json')));
     for (const record of activeRecords) {
       const row = rows.get(record.id);
@@ -531,13 +577,19 @@ async function main(argv) {
   }
   for (const record of activeRecords) {
     if (pending.has(record.id)) continue;
-    const current = hostCompatible(record.host, host);
-    if (current.ok) continue;
-    throw new Error(record.id + ' is not compatible with this host (' + current.reason + ') but no consumer reported it pending; investigate before revalidating');
+    // Only a profile this run boots is in scope. A record whose mismatch belongs
+    // to the other entry is that entry's evidence to gather, and an incompatible
+    // record no selected entry could mount is simply not a target here.
+    for (const profile of profiles) {
+      if (!profileIsRevalidationTarget(record, profile, disable)) continue;
+      const current = hostCompatible(recordedHostForProfile(record, profile), host);
+      if (current.ok) continue;
+      throw new Error(record.id + ' is not compatible with this host for ' + profile + ' (' + current.reason + ') but no consumer reported it pending; investigate before revalidating');
+    }
   }
   const targets = [...pending.keys()].filter((id) => {
     const rows = pending.get(id);
-    return Boolean(rows.acp || rows.web);
+    return profiles.some((profile) => Boolean(rows[profile]));
   });
   if (targets.length === 0) {
     console.log('nothing to revalidate: every published record is eligible on this host');
@@ -564,7 +616,7 @@ async function main(argv) {
     if (plan && plan.tool === 'readonly_git_file') writeGitFixture(path.join(work, 'git-fixture'));
   }
   const verification = {};
-  for (const profile of PROFILES) {
+  for (const profile of profiles) {
     const expect = {};
     const calls = [];
     for (const id of targets) {
@@ -604,8 +656,8 @@ async function main(argv) {
   const plugins = [];
   for (const id of targets) {
     const record = records.find((row) => row.id === id);
-    const profiles = {};
-    for (const profile of PROFILES) {
+    const proofs = {};
+    for (const profile of profiles) {
       if (!profileIsRevalidationTarget(record, profile, disable)) continue;
       const row = verification[profile].rows.get(id);
       const verificationRecord = verificationRecords.find((row) => row.id === id) ?? record;
@@ -619,7 +671,7 @@ async function main(argv) {
         throw new Error('the ' + profile + ' entry activated ' + id + ' on host digest ' + row.hostDigest + ', not the captured ' + verification[profile].expectedHostDigest);
       }
       const calls = (verification[profile].result.toolCalls || []).filter((call) => String(call.id).startsWith(id + ':'));
-      profiles[profile] = {
+      proofs[profile] = {
         active: true,
         activatedAt: row.activatedAt || null,
         hostDigest: row.hostDigest || null,
@@ -627,14 +679,14 @@ async function main(argv) {
         toolCalls: calls.map((call) => ({ id: call.id, name: call.name, path: call.path || null, isError: call.isError, code: call.code || null, text: call.text })),
       };
     }
-    if (Object.keys(profiles).length === 0) throw new Error(id + ' has no approved consumer profile');
+    if (Object.keys(proofs).length === 0) throw new Error(id + ' has no approved consumer profile');
     plugins.push({
       id,
       experimentId: record.experimentId,
       sourceSha256: record.sourceSha256,
       approvedProfiles: record.approvedProfiles,
       previousHost: record.host,
-      profiles,
+      profiles: proofs,
     });
   }
   if (plugins.length !== targets.length) throw new Error('the evidence does not cover every revalidation target');
@@ -665,9 +717,16 @@ async function main(argv) {
     verification: {
       method: 'isolated-clone-current-host-eligibility',
       note: 'the cloned record host was rewritten to the host facts captured by the baseline consumer boot; the source home was never rewritten',
+      // The exact entries this run booted. A profile that is absent here has no
+      // activation proof and no host fact anywhere in this document, so adoption
+      // can only attribute the verified host to the profiles it names.
+      profiles,
       targetIds: targets,
     },
-    profiles: Object.fromEntries(PROFILES.map((profile) => [profile, {
+    // Only the entries this run booted appear here. There is no placeholder for
+    // an entry that was never started: absence is the honest state, and adoption
+    // reads activation from the per-plugin `profiles` proofs below.
+    profiles: Object.fromEntries(profiles.map((profile) => [profile, {
       consumerStateHost: factsByProfile[profile],
       verifiedRows: verification[profile].result.rows || [],
       kernelPresent: verification[profile].result.kernelPresent === true,
@@ -691,8 +750,11 @@ async function main(argv) {
   if (options.apply) {
     const currentBytes = fs.readFileSync(indexPath);
     if (sha256(currentBytes) !== indexDigestBefore) throw new Error('the publication index changed while verification ran; refusing to adopt');
-    const profileScript = path.join(sourceHome, 'profiles', 'acp', 'node_modules', 'dsh-evolution', 'scripts', 'shared-plugins.mjs');
-    const sharedScript = options.sharedScript || (fs.existsSync(profileScript) ? profileScript : path.join(REPO_ROOT, 'scripts', 'shared-plugins.mjs'));
+    // Prefer the copy installed in a profile this run really booted, then the
+    // historical acp copy, then the repository copy.
+    const installedScript = (profile) => path.join(sourceHome, 'profiles', profile, 'node_modules', 'dsh-evolution', 'scripts', 'shared-plugins.mjs');
+    const profileScript = [...profiles.map(installedScript), installedScript('acp')].find((file) => fs.existsSync(file));
+    const sharedScript = options.sharedScript || profileScript || path.join(REPO_ROOT, 'scripts', 'shared-plugins.mjs');
     const adopted = spawnSync(process.execPath, [sharedScript, 'revalidate', '--home', sourceHome, '--evidence', evidenceFile, '--json'], { encoding: 'utf8', env: Object.assign({}, process.env, { DSH_HOME: sourceHome }) });
     if (adopted.status !== 0) throw new Error('the revalidation was refused: ' + String(adopted.stderr || adopted.stdout).slice(-2000));
     adoption = { command: 'dsh-evolution-shared revalidate --home $DSH_HOME --evidence <this file>', script: sharedScript, result: JSON.parse(adopted.stdout) };
@@ -703,8 +765,17 @@ async function main(argv) {
     for (const plugin of plugins) {
       const record = updated.plugins.find((row) => row.id === plugin.id);
       if (!record) throw new Error(plugin.id + ' disappeared from the index after adoption');
-      if (!record.host || record.host.dsh !== host.dsh) throw new Error(plugin.id + ' was not adopted on DSH ' + host.dsh);
-      if (!Array.isArray(record.revalidation) || record.revalidation.length === 0) throw new Error(plugin.id + ' has no revalidation generation after adoption');
+      const generation = Array.isArray(record.revalidation) ? record.revalidation.at(-1) : null;
+      if (!generation || generation.dsh !== host.dsh) {
+        throw new Error(plugin.id + ' has no revalidation generation on DSH ' + host.dsh + ' after adoption');
+      }
+      // The record-level identity only moves when this evidence covered every
+      // approved profile; a partial adoption must leave the fallback identity of
+      // the profiles it did not verify untouched.
+      const verifiedProfiles = Object.keys(plugin.profiles);
+      if (plugin.approvedProfiles.every((profile) => verifiedProfiles.includes(profile))) {
+        if (!record.host || record.host.dsh !== host.dsh) throw new Error(plugin.id + ' was not adopted on DSH ' + host.dsh);
+      }
     }
     const clone2 = path.join(work, 'adopted-home');
     cloneHome(sourceHome, clone2);
@@ -715,7 +786,7 @@ async function main(argv) {
     writeJsonFile(path.join(clone2, PUBLISHED_REL), adoptedIndex);
     const adoptedRecords = Array.isArray(adoptedIndex.plugins) ? adoptedIndex.plugins : [];
     postAdoption = {};
-    for (const profile of PROFILES) {
+    for (const profile of profiles) {
       const expect = {};
       const calls = [];
       for (const plugin of plugins) {

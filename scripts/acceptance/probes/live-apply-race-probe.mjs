@@ -27,6 +27,8 @@
  *                This mode disables the bundle in the profile: re-enable it (or
  *                use a throwaway `$DSH_HOME`) before the next boot.
  */
+import { readToolCatalogue } from '../../../lib/cordis-compat.js';
+
 export const inject = ['pluginManager', 'tools'];
 
 /** The tool surface the bundle registers (lib/registration.js#EVOLUTION_TOOLS). */
@@ -36,7 +38,7 @@ const EVOLUTION_TOOL_PREFIX = 'evolution_';
 export function apply(ctx) {
   const started = Date.now();
   const mode = process.env.EVOLUTION_RACE_MODE || 'order';
-  const names = () => ctx.tools.schemas().filter((tool) => tool.name.startsWith(EVOLUTION_TOOL_PREFIX)).map((tool) => tool.name);
+  const names = () => readToolCatalogue(ctx).tools.filter((tool) => tool.name.startsWith(EVOLUTION_TOOL_PREFIX)).map((tool) => tool.name);
   const evolutionLive = () => Boolean(ctx.get('evolution')) && names().length === EVOLUTION_TOOL_COUNT;
   const liveApplyAvailable = () => ctx.get('hmr') !== undefined;
 

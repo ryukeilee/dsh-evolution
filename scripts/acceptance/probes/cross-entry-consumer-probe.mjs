@@ -38,6 +38,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { readToolCatalogue } from '../../../lib/cordis-compat.js';
+
 export const inject = ['tools'];
 
 /** The tool surface the kernel registers (lib/registration.js#EVOLUTION_TOOLS). */
@@ -219,8 +221,8 @@ export async function runConsumerProbe(ctx) {
   const indexUpdatedAt = typeof index.value?.updatedAt === 'string' ? index.value.updatedAt : null;
   if (!indexUpdatedAt) throw new Error('the publication index has no updatedAt');
 
-  const evolutionTools = ctx.tools.schemas().filter((tool) => tool.name.startsWith('evolution_')).length;
-  const evolutionToolNames = ctx.tools.schemas().map((tool) => tool.name).filter((name) => name.startsWith('evolution_'));
+  const evolutionTools = readToolCatalogue(ctx).tools.filter((tool) => tool.name.startsWith('evolution_')).length;
+  const evolutionToolNames = readToolCatalogue(ctx).tools.map((tool) => tool.name).filter((name) => name.startsWith('evolution_'));
   const kernelOnlyTools = evolutionToolNames.filter((name) => KERNEL_ONLY_TOOLS.includes(name));
   const allowedCoordinationTools = COORDINATION_TOOLS[profile] ?? [];
   const unexpectedEvolutionTools = evolutionToolNames.filter((name) => !KERNEL_ONLY_TOOLS.includes(name)
@@ -383,7 +385,7 @@ export async function runConsumerProbe(ctx) {
     indexUpdatedAt,
     indexDigest: fs.existsSync(indexPath) ? crypto.createHash('sha256').update(fs.readFileSync(indexPath)).digest('hex') : null,
     publishedIds: records.map((row) => row?.id),
-    toolNames: ctx.tools.schemas().map((tool) => tool.name),
+    toolNames: readToolCatalogue(ctx).tools.map((tool) => tool.name),
     toolCalls,
     kernelPresent,
     evolutionTools,

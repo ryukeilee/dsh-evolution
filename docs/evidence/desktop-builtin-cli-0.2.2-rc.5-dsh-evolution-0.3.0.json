@@ -1,0 +1,390 @@
+{
+  "kind": "desktop-builtin-cli-install",
+  "what": "The signed DeepSeek Harness Desktop app already installed on this machine, driven through its own bundled CLI, installs the 0.3.0 candidate into a fresh isolated DSH_HOME with no version or risk exemption.",
+  "proves": [
+    "The candidate tarball installs on the host runtime the installed Desktop application actually ships today (0.2.2-rc.5: dsh / dsh-tools / host-runner 0.2.2-rc.5, Cordis 4.1, Include 1.1), and the installed bundle doctor reports host.version verified=true.",
+    "The wider 0.3.0-rc.1 peer entries and the Include 1.2.0 addition did not narrow the older surface: the same 0.3.0 bytes still install and diagnose on 0.2.2-rc.5 outside this repository's own acceptance harness."
+  ],
+  "doesNotProve": [
+    "This is not evidence for a 0.3.0-rc.1 Desktop build. No 0.3.0-rc.1 Desktop application exists on this machine (the installed app reports CFBundleShortVersionString 0.2.2-rc.5), and no part of this run replaced, upgraded or probed the application itself. The in-place check on a 0.3.0-rc.1 Desktop runtime belongs to the formal in-place phase.",
+    "The Desktop CLI resolves the host modules from its own asar-packed runtime, so the doctor reports host.modules as not-evaluated (host-package-root-unavailable) and host.composition as not-evaluated (profile not fully initialized). Neither is a pass; the nine docs/evidence/dsh-<host>.json runs remain the module-level evidence.",
+    "The profile resolves its host peers from the Desktop runtime, not from its own node_modules, so pnpm reports the five host peers as missing. That is the documented install shape of this host, not a relaxed check."
+  ],
+  "desktop": {
+    "application": "/Applications/DeepSeek Harness.app",
+    "bundleShortVersionString": "0.2.2-rc.5",
+    "cli": "$DESKTOP_APP/Contents/Resources/runtime/cli/bin/dsh",
+    "cliVersion": "0.2.2-rc.5",
+    "cliInvocation": "ELECTRON_RUN_AS_NODE=1 <resources>/../MacOS/DeepSeek Harness --expose-internals <resources>/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"
+  },
+  "candidate": {
+    "packageVersion": "0.3.0",
+    "tarball": "dsh-evolution-0.3.0.tgz",
+    "tarballSha256": "eacedc9fcfba15875f97d07c59cb523c4174980308ea3dac3d41d1ed0971bd39",
+    "contentSha256": "ec248470a638a98d100b9b2c82445eb6db12e51ee32b7b3056be67a2ac4933e3"
+  },
+  "isolatedHome": "$DSH_HOME (a fresh temporary directory created for this run; the operator DSH_HOME is never read or written)",
+  "command": "DSH_HOME=<isolated home> <desktop cli> plugin --profile web add <repo>/dist/dsh-evolution-0.3.0.tgz",
+  "installed": {
+    "exitCode": 0,
+    "dependency": "dsh-evolution 0.3.0",
+    "output": "+ dsh-evolution 0.3.0\n\nDone in 494ms using pnpm v11.28.5"
+  },
+  "peerWarning": {
+    "command": "pnpm peers check (inside the isolated profile)",
+    "reported": [
+      "@deepseek-ai/cordis",
+      "@deepseek-ai/cordis-plugin-include",
+      "@deepseek-ai/dsh",
+      "@deepseek-ai/dsh-cordis-host-runner",
+      "@deepseek-ai/dsh-tools"
+    ],
+    "why": "These five are the declared host peers. This host supplies them from its own runtime; the profile only carries the bundle and its two runtime dependencies (js-yaml, zod)."
+  },
+  "doctor": {
+    "status": "degraded",
+    "summary": {
+      "ok": 21,
+      "degraded": 2,
+      "blocked": 0,
+      "notEvaluated": 6
+    },
+    "checks": [
+      {
+        "id": "plugin.home",
+        "level": "ok",
+        "summary": "Diagnosing DSH home $DSH_HOME.",
+        "evidence": {
+          "dshHome": "$DSH_HOME",
+          "dataRoot": "$DSH_HOME/storages/evolution",
+          "profile": "web"
+        }
+      },
+      {
+        "id": "plugin.package",
+        "level": "ok",
+        "summary": "Bundle package dsh-evolution@0.3.0 is complete.",
+        "evidence": {
+          "packageRoot": "$DSH_HOME/profiles/web/node_modules/dsh-evolution",
+          "version": "0.3.0",
+          "files": 15,
+          "engines": {
+            "node": "^22.19.0 || >=24.0.0"
+          }
+        }
+      },
+      {
+        "id": "plugin.support-matrix",
+        "level": "ok",
+        "summary": "Bundle 0.3.0 supports @deepseek-ai/dsh 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1 and Node \"^22.19.0 || >=24.0.0\".",
+        "evidence": {
+          "bundleVersion": "0.3.0",
+          "supportedDsh": "0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1",
+          "verifiedHosts": [
+            "0.2.0-rc.2",
+            "0.2.1-alpha.1",
+            "0.2.1-rc.2",
+            "0.2.2-rc.1",
+            "0.2.2-rc.2",
+            "0.2.2-rc.3",
+            "0.2.2-rc.4",
+            "0.2.2-rc.5",
+            "0.3.0-rc.1"
+          ],
+          "peers": {
+            "@deepseek-ai/dsh": "0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1",
+            "@deepseek-ai/cordis-plugin-include": "1.0.9 || 1.0.10-alpha.1 || 1.0.10-alpha.2 || 1.0.10 || ~1.1.0 || 1.2.0",
+            "js-yaml": "^4.2.0",
+            "@deepseek-ai/cordis": "^4.0.1 || 4.0.5-alpha.1 || 4.0.5-alpha.2 || ~4.1.0",
+            "@deepseek-ai/dsh-cordis-host-runner": "0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1",
+            "@deepseek-ai/dsh-tools": "0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1"
+          },
+          "node": "v26.15.0",
+          "platform": "darwin/arm64",
+          "dataRoot": "$DSH_HOME/storages/evolution",
+          "developmentHost": null
+        }
+      },
+      {
+        "id": "host.install",
+        "level": "ok",
+        "summary": "Profile installs dsh-evolution@0.3.0 and lists it in the bundle chain.",
+        "evidence": {
+          "profileDir": "$DSH_HOME/profiles/web",
+          "installedVersion": "0.3.0",
+          "localVersion": "0.3.0",
+          "bundles": [
+            "@deepseek-ai/dsh-base",
+            "@deepseek-ai/dsh-web-app",
+            "dsh-evolution"
+          ]
+        }
+      },
+      {
+        "id": "host.profile-version-consistency",
+        "level": "ok",
+        "summary": "All 1 profile(s) with dsh-evolution installed report version 0.3.0; profiles: web=0.3.0; no cross-profile skew.",
+        "evidence": {
+          "dshHome": "$DSH_HOME",
+          "profiles": [
+            {
+              "profile": "web",
+              "installedVersion": "0.3.0",
+              "state": "installed"
+            }
+          ],
+          "installedVersions": [
+            {
+              "profile": "web",
+              "installedVersion": "0.3.0"
+            }
+          ],
+          "distinctVersions": [
+            "0.3.0"
+          ],
+          "skewed": false,
+          "referenceVersion": "0.3.0"
+        }
+      },
+      {
+        "id": "host.cli",
+        "level": "ok",
+        "summary": "Resolved DSH CLI (argument) with @deepseek-ai/dsh@0.2.2-rc.5.",
+        "evidence": {
+          "source": "argument",
+          "cli": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+          "realPath": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js",
+          "packageRoot": null,
+          "candidates": [
+            {
+              "path": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+              "source": "argument",
+              "isDsh": true,
+              "version": "0.2.2-rc.5"
+            },
+            {
+              "path": "$HOME/.local/bin/dsh",
+              "source": "PATH",
+              "isDsh": true,
+              "version": "0.2.2-rc.1"
+            }
+          ],
+          "conflictingHosts": []
+        }
+      },
+      {
+        "id": "host.version",
+        "level": "ok",
+        "summary": "Host version 0.2.2-rc.5 satisfies the supported range 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1, and is one of the host versions verified by a real install acceptance run (0.2.0-rc.2, 0.2.1-alpha.1, 0.2.1-rc.2, 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.2.2-rc.4, 0.2.2-rc.5, 0.3.0-rc.1).",
+        "evidence": {
+          "found": "0.2.2-rc.5",
+          "supported": "0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1",
+          "verified": true,
+          "verifiedHosts": [
+            "0.2.0-rc.2",
+            "0.2.1-alpha.1",
+            "0.2.1-rc.2",
+            "0.2.2-rc.1",
+            "0.2.2-rc.2",
+            "0.2.2-rc.3",
+            "0.2.2-rc.4",
+            "0.2.2-rc.5",
+            "0.3.0-rc.1"
+          ],
+          "cli": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
+        }
+      },
+      {
+        "id": "host.modules",
+        "level": "not-evaluated",
+        "summary": "Host modules could not be resolved because this CLI has no Node-resolvable package root.",
+        "evidence": {
+          "reason": "host-package-root-unavailable",
+          "packageRoot": null,
+          "hostFacts": {
+            "dsh": "0.2.2-rc.5",
+            "cordis": "4.1.0",
+            "include": "1.1.0"
+          },
+          "modules": [
+            {
+              "name": "@deepseek-ai/dsh",
+              "kind": "host",
+              "blocking": true,
+              "version": null,
+              "resolved": false,
+              "error": "PACKAGE_ROOT_UNAVAILABLE",
+              "supported": "0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1",
+              "satisfies": null
+            },
+            {
+              "name": "@deepseek-ai/cordis",
+              "kind": "import",
+              "blocking": true,
+              "version": null,
+              "resolved": false,
+              "error": "PACKAGE_ROOT_UNAVAILABLE",
+              "supported": "^4.0.1 || 4.0.5-alpha.1 || 4.0.5-alpha.2 || ~4.1.0",
+              "satisfies": null
+            },
+            {
+              "name": "@deepseek-ai/cordis-plugin-include",
+              "kind": "import",
+              "blocking": true,
+              "version": null,
+              "resolved": false,
+              "error": "PACKAGE_ROOT_UNAVAILABLE",
+              "supported": "1.0.9 || 1.0.10-alpha.1 || 1.0.10-alpha.2 || 1.0.10 || ~1.1.0 || 1.2.0",
+              "satisfies": null
+            },
+            {
+              "name": "js-yaml",
+              "kind": "import",
+              "blocking": true,
+              "version": null,
+              "resolved": false,
+              "error": "PACKAGE_ROOT_UNAVAILABLE",
+              "supported": "^4.2.0",
+              "satisfies": null
+            },
+            {
+              "name": "@deepseek-ai/dsh-tools",
+              "kind": "service",
+              "blocking": true,
+              "version": null,
+              "resolved": false,
+              "error": "PACKAGE_ROOT_UNAVAILABLE",
+              "supported": "0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1",
+              "satisfies": null
+            },
+            {
+              "name": "@deepseek-ai/dsh-cordis-host-runner",
+              "kind": "service",
+              "blocking": true,
+              "version": null,
+              "resolved": false,
+              "error": "PACKAGE_ROOT_UNAVAILABLE",
+              "supported": "0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1",
+              "satisfies": null
+            },
+            {
+              "name": "@deepseek-ai/dsh-storage-domain",
+              "kind": "service",
+              "blocking": true,
+              "version": null,
+              "resolved": false,
+              "error": "PACKAGE_ROOT_UNAVAILABLE",
+              "supported": null,
+              "satisfies": null
+            },
+            {
+              "name": "@deepseek-ai/dsh-storage-json",
+              "kind": "service",
+              "blocking": false,
+              "version": null,
+              "resolved": false,
+              "error": "PACKAGE_ROOT_UNAVAILABLE",
+              "supported": null,
+              "satisfies": null
+            }
+          ]
+        }
+      },
+      {
+        "id": "compat.legacy-adapters",
+        "level": "ok",
+        "summary": "Legacy adapters are isolated and disabled in the bundle path (startupDrift=false).",
+        "evidence": {
+          "startupDrift": false,
+          "legacyAdapter": "lib/compat/legacy-startup-drift.js",
+          "legacyDefaults": "overridden by storageConfig/resolveEvolutionPaths; only reachable from a standalone caller without configuration",
+          "dataMigrationScript": "scripts/import-evolution-data.mjs (explicit source arguments only)"
+        }
+      },
+      {
+        "id": "data.root",
+        "level": "degraded",
+        "summary": "The Evolution data root is not initialized yet: data root is not initialized yet (created on first run).",
+        "evidence": {
+          "dataRoot": "$DSH_HOME/storages/evolution",
+          "exists": false,
+          "mode": null,
+          "symlink": false,
+          "writable": false,
+          "entries": null,
+          "archiveLock": {
+            "present": false,
+            "kind": "absent",
+            "pid": null,
+            "ownerAlive": false,
+            "foreignOwner": false,
+            "staleBoot": false,
+            "malformed": false,
+            "settling": false,
+            "reclaimable": false,
+            "ageMs": 0,
+            "raw": null
+          },
+          "problems": [
+            "data root is not initialized yet (created on first run)"
+          ],
+          "blockingProblems": [],
+          "advisoryProblems": [
+            "data root is not initialized yet (created on first run)"
+          ]
+        }
+      },
+      {
+        "id": "data.key",
+        "level": "degraded",
+        "summary": "The event bridge key is absent; no key-derived MAC is on disk (every artifact is absent or empty), so the next start creates the key, exactly as the runtime does whenever the path is free.",
+        "evidence": {
+          "keyPath": "$DSH_HOME/storages/evolution/event-bridge.key",
+          "state": "absent",
+          "present": false,
+          "bytes": 0,
+          "mode": null,
+          "regularFile": false,
+          "keyDerivedArtifacts": {
+            "artifacts": {
+              "execution-events.jsonl": {
+                "path": "$DSH_HOME/storages/evolution/execution-events.jsonl",
+                "state": "absent",
+                "bytes": 0,
+                "records": 0
+              },
+              "evolution_domain.json": {
+                "path": "$DSH_HOME/storages/evolution_domain.json",
+                "state": "absent",
+                "bytes": 0,
+                "applied": 0,
+                "pendingApplied": 0
+              },
+              "event-log.checkpoint.json": {
+                "path": "$DSH_HOME/storages/evolution/event-log.checkpoint.json",
+                "state": "absent",
+                "bytes": 0,
+                "temporaries": []
+              }
+            },
+            "macBearing": [],
+            "unknown": [],
+            "establishedWithoutMac": [
+              "execution-events.jsonl",
+              "evolution_domain.json",
+              "event-log.checkpoint.json"
+            ]
+          },
+          "macBearingArtifacts": [],
+          "unknownArtifacts": [],
+          "repairPolicy": "none: the doctor never creates, replaces or deletes the event-bridge key"
+        }
+      }
+    ]
+  },
+  "recordedAt": "2026-12-13T13:11:17.014Z",
+  "runner": {
+    "node": "v26.15.0",
+    "platform": "darwin-arm64"
+  }
+}

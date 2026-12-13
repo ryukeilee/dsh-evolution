@@ -44,6 +44,83 @@ class FakeTools extends Service {
   }
 }
 
+/**
+ * The 0.3.0-rc.1 registry shape: `getAll(scope?)` and no `schemas()`. It answers
+ * with the full definitions (execute callbacks included), exactly like the
+ * shipped service, so the consumer's release proof is exercised on the shape
+ * that actually ships rather than on a pre-projected copy.
+ */
+class FakeToolsAll extends Service {
+  constructor(ctx) {
+    super(ctx, 'tools');
+    this.entries = new Map();
+  }
+
+  register(definition) {
+    this.entries.set(definition.name, definition);
+    return () => { this.entries.delete(definition.name); };
+  }
+
+  getAll() {
+    return [...this.entries.values()];
+  }
+}
+
+/** A host that publishes no catalogue method at all. */
+class FakeToolsWithoutCatalogue extends Service {
+  constructor(ctx) {
+    super(ctx, 'tools');
+    this.entries = new Map();
+  }
+
+  register(definition) {
+    this.entries.set(definition.name, definition);
+    return () => { this.entries.delete(definition.name); };
+  }
+}
+
+/**
+ * A host that publishes the catalogue method and cannot be read: the surface is
+ * there, the registry behind it is not answerable. Presence is not readability.
+ */
+class FakeToolsUnreadable extends Service {
+  constructor(ctx) {
+    super(ctx, 'tools');
+    this.entries = new Map();
+  }
+
+  register(definition) {
+    this.entries.set(definition.name, definition);
+    return () => { this.entries.delete(definition.name); };
+  }
+
+  getAll() {
+    throw Object.assign(new Error('the host registry is closed'), { code: 'E_HOST_REGISTRY' });
+  }
+}
+
+/**
+ * Readable until `broken` is set, so a test can take the catalogue away after a
+ * successful mount and ask what the release proof is still worth.
+ */
+class FakeToolsToggle extends Service {
+  constructor(ctx) {
+    super(ctx, 'tools');
+    this.entries = new Map();
+    this.broken = false;
+  }
+
+  register(definition) {
+    this.entries.set(definition.name, definition);
+    return () => { this.entries.delete(definition.name); };
+  }
+
+  getAll() {
+    if (this.broken) throw Object.assign(new Error('the host registry is closed'), { code: 'E_HOST_REGISTRY' });
+    return [...this.entries.values()];
+  }
+}
+
 /** Minimal `pluginPackages.packageOf`, i.e. where captureHostFacts reads versions. */
 class FakePluginPackages extends Service {
   constructor(ctx, config = {}) {
@@ -57,10 +134,10 @@ class FakePluginPackages extends Service {
   }
 }
 
-async function boot() {
+async function boot({ tools = FakeTools } = {}) {
   const ctx = new Context();
   await ctx.plugin(Loader, { baseUrl: BASE_URL });
-  await ctx.plugin(FakeTools);
+  await ctx.plugin(tools);
   await ctx.plugin(FakePluginPackages, { versions: HOST_VERSIONS });
   return ctx;
 }
@@ -317,6 +394,197 @@ test('eligible record mounts through the official Include and reports active', a
   const disposed = await readConsumerState(paths, 'acp');
   assert.equal(typeof disposed.state.disposedAt, 'string');
   assert.deepEqual(disposed.state.disposal, { released: true, entries: 1 });
+});
+
+test('the 0.3.0-rc.1 registry shape mounts, proves the tool surface and releases it', async (t) => {
+  const { dataRoot, createRecord, writeIndex } = await fixture(t);
+  const ctx = await boot({ tools: FakeToolsAll });
+  const toolName = 'modern_catalogue_tool';
+  const { record } = await createRecord({
+    toolName,
+    source: [
+      `export const name = ${JSON.stringify(`dsh-${toolName}`)};`,
+      "export const inject = ['tools'];",
+      'export function apply(ctx) {',
+      '  ctx.effect(() => {',
+      `    const dispose = ctx.tools.register({ name: ${JSON.stringify(toolName)}, description: 'consumer probe', parameters: { type: 'object', properties: {} } });`,
+      "    return () => { if (typeof dispose === 'function') dispose(); };",
+      '  });',
+      '}',
+      '',
+    ].join('\n'),
+  });
+  await writeIndex([record]);
+
+  const session = await mountSession(ctx, dataRoot);
+  assert.deepEqual(session.rows.map((row) => [row.status, row.reason]), [['active', null]]);
+  assert.equal(session.hostBaselineTools instanceof Set, true);
+  assert.equal(session.hostBaselineTools.has(toolName), false, 'our plugin tool is not part of the baseline');
+
+  // The plugin really ran and the modern catalogue proves it: `getAll()` is the
+  // only reader on this host, and the registered tool is visible through it.
+  assert.deepEqual(ctx.tools.getAll().map((definition) => definition.name), [toolName]);
+
+  const disposal = await session.dispose();
+  assert.deepEqual({ released: disposal.released, entries: disposal.entries }, { released: true, entries: 1 });
+  assert.equal(session.unreleasedOldTree, false);
+  assert.deepEqual(ctx.tools.getAll(), [], 'the host tools service is empty again after disposal');
+});
+
+test('a host whose catalogue method cannot be read cannot mount a tools-injecting record', async (t) => {
+  const { dataRoot, createRecord, writeIndex, readComposition } = await fixture(t);
+  const ctx = await boot({ tools: FakeToolsUnreadable });
+  const { record } = await createRecord();
+  await writeIndex([record]);
+
+  // The session object itself, not the spread copy most tests use: the disposal
+  // fields below are set on it and the copy would keep the pre-disposal values.
+  const created = createConsumerSession({ ctx, config: { dataRoot }, profile: 'acp' });
+  await created.mount();
+  const session = created.session;
+  // The method is published, so a presence check would let this record mount and
+  // then prove its release against a catalogue nobody can read. The capability
+  // now follows readability, so the record is skipped before any composition.
+  assert.deepEqual(session.rows.map((row) => [row.status, row.reason]), [['skipped-incompatible', 'missing-host-capability']]);
+  assert.deepEqual(await readComposition('acp'), []);
+  assert.equal(session.hostCatalogueApi, 'getAll', 'the method is published, which is exactly why presence is not enough');
+
+  // The disposal is unprovable too: an unreadable catalogue cannot show that
+  // nothing of ours is left online, so the session does not claim a release.
+  const disposal = await created.dispose();
+  assert.deepEqual({ released: disposal.released, entries: disposal.entries }, { released: false, entries: 0 });
+  assert.equal(session.unreleasedOldTree, true);
+  assert.deepEqual(session.disposeFailures.map((failure) => failure.code), ['E_CONSUMER_TOOL_SURFACE_UNVERIFIABLE']);
+});
+
+test('a catalogue that stops being readable cannot prove the release', async (t) => {
+  const { dataRoot, createRecord, writeIndex } = await fixture(t);
+  const ctx = await boot({ tools: FakeToolsToggle });
+  const { record, toolName } = await createRecord();
+  await writeIndex([record]);
+
+  const created = createConsumerSession({ ctx, config: { dataRoot }, profile: 'acp' });
+  await created.mount();
+  const session = created.session;
+  assert.deepEqual(session.rows.map((row) => [row.status, row.reason]), [['active', null]]);
+  assert.equal(session.hostCatalogueApi, 'getAll', 'the host still publishes the method');
+  assert.ok(ctx.tools.getAll().some((definition) => definition.name === toolName));
+
+  // The registry closes after a successful mount. The tool may or may not still
+  // be registered, and that is exactly the point: nothing proves it either way.
+  ctx.tools.broken = true;
+  const disposal = await created.dispose();
+  assert.equal(disposal.released, false, 'an unreadable catalogue is not a release proof');
+  assert.equal(disposal.entries, 1);
+  assert.equal(session.unreleasedOldTree, true);
+  assert.deepEqual(session.disposeFailures.map((failure) => failure.code), ['E_CONSUMER_TOOL_SURFACE_UNVERIFIABLE']);
+});
+
+test('a mount window that could not be read is never read retroactively', async (t) => {
+  const { dataRoot, createRecord, writeIndex, readComposition } = await fixture(t);
+  const ctx = await boot({ tools: FakeToolsToggle });
+  const toolName = 'window_unobserved_tool';
+  const { record } = await createRecord({
+    toolName,
+    // The tool stays registered after disposal: its effect disposer throws, which
+    // is how a released-looking tree can still hold our tool. `parameters` is
+    // declared so the catalogue stays projectable - this test is about a read
+    // that fails, not about a row the projection refuses.
+    source: [
+      `export const name = ${JSON.stringify('dsh-window-unobserved')};`,
+      "export const inject = ['tools'];",
+      'export function apply(ctx) {',
+      `  ctx.tools.register({ name: ${JSON.stringify(toolName)}, description: 'window probe', parameters: { type: 'object', properties: {} } });`,
+      "  ctx.effect(() => () => { throw new Error('effect disposer exploded'); });",
+      '}',
+      '',
+    ].join('\n'),
+  });
+  await writeIndex([record]);
+
+  const created = createConsumerSession({
+    ctx,
+    config: { dataRoot },
+    profile: 'acp',
+    mountInclude: async (mountCtx, config) => {
+      const adapter = await mountIncludeTree(mountCtx, config);
+      const plainRefresh = adapter.refresh.bind(adapter);
+      adapter.refresh = async () => {
+        await plainRefresh();
+        // Our plugin's tool is registered now. The reads that would attribute it
+        // fail, so the window in which it appeared is never observed. The read
+        // before the refresh succeeded and the read after this phase succeeds
+        // again - exactly the shape that must not become a release proof.
+        ctx.tools.broken = true;
+      };
+      return adapter;
+    },
+  });
+  await created.mount();
+  const session = created.session;
+  assert.deepEqual(session.rows.map((row) => [row.status, row.reason]), [['active', null]]);
+  assert.equal(session.toolSurfaceUnobservable, true, 'the unreadable window is recorded, not skipped');
+  assert.equal(session.ownedTools.size, 0, 'nothing could be attributed to that window');
+
+  // The catalogue answers again and still lists our tool. Because the window was
+  // never observed, that list cannot say which names are ours; an unattributed
+  // window is unprovable, not empty.
+  ctx.tools.broken = false;
+  assert.ok(ctx.tools.getAll().some((definition) => definition.name === toolName), 'the plugin tool is still registered');
+  const disposal = await created.dispose();
+  assert.equal(disposal.released, false, 'an unobserved window is not a release proof');
+  assert.equal(session.unreleasedOldTree, true);
+  assert.deepEqual(session.disposeFailures.map((failure) => failure.code), ['E_CONSUMER_TOOL_SURFACE_UNVERIFIABLE']);
+  // A failed release keeps the composition, so the host's own disposal retry can
+  // still see which rows were mounted.
+  assert.deepEqual(await readComposition('acp'), [{ id: `shared-${record.id}`, name: record.moduleUrl }]);
+});
+
+test('a host with no catalogue method keeps the empty-tool-surface answer', async (t) => {
+  const { dataRoot, createRecord, writeIndex } = await fixture(t);
+  const ctx = await boot({ tools: FakeToolsWithoutCatalogue });
+  // A record that needs no tools at all: this host cannot offer the catalogue, so
+  // a tools-injecting record is refused (the test above), but a plain one mounts.
+  const { record } = await createRecord({
+    inject: [],
+    requiredServices: [],
+    source: [
+      `export const name = ${JSON.stringify('dsh-no-catalogue-record')};`,
+      'export function apply() {}',
+      '',
+    ].join('\n'),
+  });
+  await writeIndex([record]);
+
+  const created = createConsumerSession({ ctx, config: { dataRoot }, profile: 'acp' });
+  await created.mount();
+  const session = created.session;
+  assert.equal(session.hostCatalogueApi, null, 'this host publishes no catalogue method');
+  assert.equal(session.toolSurfaceUnobservable, false, 'a host without a method is not an unreadable window');
+  assert.deepEqual(session.rows.map((row) => [row.status, row.reason]), [['active', null]]);
+
+  // `[]` still means "this host never had tool-surface evidence to give", not
+  // "a read failed": the release proof stays claimable.
+  const disposal = await created.dispose();
+  assert.deepEqual({ released: disposal.released, entries: disposal.entries }, { released: true, entries: 1 });
+  assert.equal(session.unreleasedOldTree, false);
+  assert.deepEqual(session.disposeFailures, []);
+});
+
+test('a host with no tool catalogue cannot mount a tools-injecting record', async (t) => {
+  const { dataRoot, createRecord, writeIndex, readComposition } = await fixture(t);
+  const ctx = await boot({ tools: FakeToolsWithoutCatalogue });
+  const { record } = await createRecord();
+  await writeIndex([record]);
+
+  const session = await mountSession(ctx, dataRoot);
+  // The catalogue is the only registry read this bundle has, so an unreadable
+  // one means `toolsRegistry` is false: the record is not activated over a
+  // capability the host cannot prove, and nothing is composed.
+  assert.deepEqual(session.rows.map((row) => [row.status, row.reason]), [['skipped-incompatible', 'missing-host-capability']]);
+  assert.deepEqual(await readComposition('acp'), []);
+  const disposal = await session.dispose();
+  assert.deepEqual({ released: disposal.released, entries: disposal.entries }, { released: true, entries: 0 });
 });
 
 test('a packaged entry without the official package service still mounts a compatible record', async (t) => {
@@ -1970,3 +2238,4 @@ test('a session that loses its context after a successful mount publishes nothin
   await assertInheritedReportPreserved(env);
   await env.live.dispose();
 });
+

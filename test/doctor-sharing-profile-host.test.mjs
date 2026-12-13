@@ -217,7 +217,8 @@ test('web host facts and verified host facts disagree without a contradictory co
   assert.match(sharing.remediation, /0\.2\.2-rc\.1/);
   assert.match(sharing.remediation, /revalidate --evidence/);
   assert.match(sharing.remediation, /--data-root/);
-  assert.match(sharing.remediation, /single verified host.*every approved profile/i);
+  assert.match(sharing.remediation, /verified host per consumer profile/i);
+  assert.match(sharing.remediation, /every approved profile is covered/i);
   assert.match(sharing.remediation, /restart affected consumers/i);
 });
 
@@ -433,4 +434,53 @@ esac
   assert.equal(cli.level, 'not-evaluated');
   assert.equal(cli.evidence.reason, 'cli-candidate-unresolved');
   assert.match(cli.summary, /NO_EXEC_TARGET/);
+});
+
+// A partial adoption is not a record-level host change: only the profile whose
+// entry proved activation on the new host moves, and the doctor must attribute
+// the remaining refusal to the profile that still lacks evidence.
+test('a profile revalidated alone does not make the other profile look compatible', async (t) => {
+  const env = await fixture(t);
+  const newHost = { dsh: '0.3.0-rc.1', cordis: '4.2.0', include: '1.2.0', node: process.version };
+  const evidencePath = path.join(env.root, 'evidence-acp.json');
+  fs.writeFileSync(evidencePath, `${JSON.stringify({
+    schemaVersion: 1,
+    kind: 'dsh-evolution-cross-entry-evidence',
+    host: newHost,
+    plugins: [{ id: PLUGIN_ID, sourceSha256: HEX(fs.readFileSync(path.join(env.paths.pluginRoot, PLUGIN_NAME, 'lib', 'index.js'))), profiles: { acp: { active: true } } }],
+  })}\n`);
+  const adopted = spawnSync(process.execPath, [
+    path.resolve('scripts/shared-plugins.mjs'), 'revalidate', '--home', env.dshHome, '--evidence', evidencePath, '--json',
+  ], { encoding: 'utf8', env: { ...process.env, DSH_HOME: env.dshHome } });
+  assert.equal(adopted.status, 0, adopted.stderr || adopted.stdout);
+  assert.equal(JSON.parse(adopted.stdout).adopted[0].hostIdentityUpdated, false);
+
+  const index = JSON.parse(await fsp.readFile(path.join(env.paths.dataRoot, 'shared-plugins', 'published.json'), 'utf8'));
+  await writeConsumerState(env.paths, 'acp', consumerStateDocument({
+    profile: 'acp', host: { ...newHost, profile: 'acp' }, indexUpdatedAt: index.updatedAt, compositionPath: null,
+    plugins: [{ id: PLUGIN_ID, status: 'active', reason: null }],
+  }));
+  await writeConsumerState(env.paths, 'web', consumerStateDocument({
+    profile: 'web', host: WEB_HOST, indexUpdatedAt: index.updatedAt, compositionPath: null,
+    plugins: [{ id: PLUGIN_ID, status: 'pending-revalidation', reason: 'host-version-mismatch' }],
+  }));
+
+  const report = await diagnose(env, 'web', env.singleWrapper);
+  const sharing = sharingOf(report);
+  const record = recordOf(report);
+  assert.equal(record.hostCompatibleByProfile.acp.ok, true, JSON.stringify(record.hostCompatibleByProfile.acp));
+  assert.equal(record.hostCompatibleByProfile.acp.status, 'active');
+  assert.equal(record.hostCompatibleByProfile.acp.verifiedHost.dsh, '0.3.0-rc.1');
+  assert.equal(record.hostCompatibleByProfile.web.ok, false);
+  assert.equal(record.hostCompatibleByProfile.web.status, 'pending-revalidation');
+  assert.equal(record.hostCompatibleByProfile.web.verifiedHost.dsh, VERIFIED_HOST.dsh,
+    'Web keeps the identity it was verified on, not the one ACP proved');
+  assert.equal(record.hostCompatible, false);
+  // The only mismatch is Web's, and it names the fallback identity as the
+  // host the evidence has to come from.
+  assert.deepEqual(sharing.evidence.hostMismatches.map((row) => ({ profile: row.profile, verifiedDsh: row.verifiedHost.dsh })), [
+    { profile: 'web', verifiedDsh: VERIFIED_HOST.dsh },
+  ]);
+  assert.doesNotMatch(sharing.summary, /acp/);
+  assert.doesNotMatch(sharing.remediation, /align acp/i);
 });

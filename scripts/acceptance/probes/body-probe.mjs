@@ -2,6 +2,8 @@
  * Acceptance probe: the official DSH body still boots with this bundle
  * uninstalled, and the Evolution surface is completely absent.
  */
+import { readToolCatalogue } from '../../../lib/cordis-compat.js';
+
 export const inject = ['tools'];
 
 export function apply(ctx) {
@@ -20,7 +22,7 @@ export function apply(ctx) {
 
   async function run() {
     await new Promise((resolve) => setTimeout(resolve, 500));
-    const evolutionTools = ctx.tools.schemas().filter((tool) => tool.name.startsWith('evolution_')).length;
+    const evolutionTools = readToolCatalogue(ctx).tools.filter((tool) => tool.name.startsWith('evolution_')).length;
     return {
       bodyOk: Boolean(ctx.get('tools')),
       evolutionAbsent: !ctx.get('evolution'),
