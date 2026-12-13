@@ -81,6 +81,7 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.2.2-rc.2 --no-hmr --exp
 node scripts/acceptance/run-host-acceptance.mjs --host 0.2.2-rc.3 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.2.2-rc.3.json
 node scripts/acceptance/run-host-acceptance.mjs --host 0.2.2-rc.4 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.2.2-rc.4.json
 node scripts/acceptance/run-host-acceptance.mjs --host 0.2.2-rc.5 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.2.2-rc.5.json
+node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.3.0-rc.1.json
 ```
 
 These explicit `--out` paths keep the committed `docs/evidence/` files intact.
@@ -92,14 +93,15 @@ Evidence: `docs/evidence/dsh-0.2.0-rc.2.json`,
 `docs/evidence/dsh-0.2.2-rc.1.json`,
 `docs/evidence/dsh-0.2.2-rc.2.json`,
 `docs/evidence/dsh-0.2.2-rc.3.json`,
-`docs/evidence/dsh-0.2.2-rc.4.json` and
-`docs/evidence/dsh-0.2.2-rc.5.json` (host scratch paths redacted). Each file
+`docs/evidence/dsh-0.2.2-rc.4.json`,
+`docs/evidence/dsh-0.2.2-rc.5.json` and
+`docs/evidence/dsh-0.3.0-rc.1.json` (host scratch paths redacted). Each file
 records the `contentSha256` of the package it installed and the `sha256` of the
 bytes it installed. `npm run pack:check` and `test/release-pin.test.mjs` keep the
 two records apart instead of comparing every file to the pin: a host the pin
 verified must still describe the pinned artifact (content *and* bytes), while a
 host the pin never covered must describe the content this tree builds, because an
-older build's record proves nothing about this one. `0.2.26` pins all eight
+older build's record proves nothing about this one. `0.3.0` pins all nine
 declared hosts, so no host uses the second lane today; it exists for the next
 host a development tree adds, before the pin that covers it is cut.
 The split is `release/manifest.json#verifiedHosts`, so it moves only when a new
@@ -175,9 +177,11 @@ Reproduce it with:
 
 ```sh
 npm run release:pack
-node scripts/acceptance/run-host-acceptance.mjs --host 0.2.2-rc.5 --no-hmr --cross-entry \
-  --tarball dist/dsh-evolution-0.2.26.tgz --out /tmp/dsh-cross-entry-0.2.2-rc.5.json
+node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --cross-entry \
+  --tarball dist/dsh-evolution-0.3.0.tgz --out /tmp/dsh-cross-entry-0.3.0-rc.1.json
 ```
+The recorded run is `docs/evidence/cross-entry-0.3.0-rc.1.json`; the same
+scenario also has a `0.2.2-rc.5` record (`docs/evidence/cross-entry-0.2.2-rc.5.json`).
 
 ### Verified compatibility matrix
 
@@ -431,6 +435,18 @@ Two packages this bundle reads renamed a binding it imported or called:
 | --- | --- | --- | --- |
 | `@deepseek-ai/cordis-plugin-include` `1.1.0` -> `1.2.0` | `entryListSchema` (a js-yaml schema) is no longer exported; `parseEntryYaml()` / `stringifyEntryYaml()` are | a named ESM import is resolved at link time, so `import { entryListSchema } from …` fails before any code runs — on a `1.2.0` host it took the Desktop kernel and the ACP consumer down with it | `lib/promotion-include.js` imports the package as a namespace and resolves the codec once per mount: the official parse/serialize pair when both are functions, otherwise the previous js-yaml binding and its unchanged byte behaviour. A surface that is neither fails loudly with the missing export named instead of degrading to a default schema, and the official parse warnings (unknown tags, unresolved aliases) are not swallowed. Which codec answered is recorded in the adapter capabilities and in its own `SURFACES` entry, so `runtime.internal-api` reports it |
 | `@deepseek-ai/dsh-tools` `0.2.2-rc.5` -> `0.3.0-rc.1` | `schemas(scope?, toolSet?)` is gone; `getAll(scope?)` replaces it | a caller that assumed `schemas()` observes no tools at all and reports the empty observation as a fact — the runtime inventory, the consumer's mount/release proof and the doctor all degrade the same way | `lib/cordis-compat.js` owns the one protocol: the method is chosen by presence only, the caller's scope is passed through unchanged (a scoped read that throws is never retried globally), a legacy `toolSet` goes straight to `schemas(scope, toolSet)` while `getAll(scope)` refuses one instead of returning an unfiltered superset, and the catalogue is projected onto `name`/`description`/`parameters` plus `deferLoading` only when it is exactly `true`. A host with neither method, an illegal result or an unprojectable definition is an explicit failure, never an empty list |
+
+Readability is checked as its own fact, not inferred from presence. A host that
+publishes `getAll()`/`schemas()` and fails the read (closed registry, non-array
+result, refused definition) is treated as unreadable everywhere it matters: the
+published `toolsRegistry` capability is `false`, so no record that needs the tool
+surface mounts there; the consumer's release proof reports
+`E_CONSUMER_TOOL_SURFACE_UNVERIFIABLE` instead of "nothing was left behind"; and
+`runtime.capabilities` reports `present but unreadable: ctx.tools.<method>() did
+not answer` and blocks, instead of calling the host functional because the method
+exists. A host with **no** method keeps its own answer (`toolsRegistry: false`
+first, and `[]` for the window because it never had tool-surface evidence to
+give); the two shapes are reported differently and never collapsed.
 
 Both directions are covered by fixtures against the real packages: isolated
 install prefixes for Include `1.1.0` and `1.2.0` (their Cordis peers conflict,

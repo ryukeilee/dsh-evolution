@@ -213,6 +213,11 @@ function healthyCtx({ missingServices = [], missingMethods = [], missingTools = 
   // shapes the doctor has to classify without guessing.
   if (catalogue === 'schemas' || catalogue === 'both') ctx.tools.schemas = rows;
   if (catalogue === 'getAll' || catalogue === 'both') ctx.tools.getAll = rows;
+  // A published method that cannot be read: the surface exists and the host is
+  // still useless for every caller that needs the catalogue.
+  if (catalogue === 'unreadable') {
+    ctx.tools.getAll = () => { throw Object.assign(new Error('the host registry is closed'), { code: 'E_HOST_REGISTRY' }); };
+  }
   ctx.systemPrompt = missingServices.includes('systemPrompt') ? undefined : { name: 'systemPrompt', section: () => null };
   for (const name of ['dynamicCordisRunner', 'loader', 'storageDomain']) {
     if (!missingServices.includes(name)) ctx[name] = { name };
@@ -397,6 +402,30 @@ test('a host with no tool catalogue method is blocked, not silently degraded', a
     .find((probe) => probe.api.includes('visible tool catalogue'));
   assert.equal(introspected.ok, false);
   assert.match(introspected.resolution, /unavailable/);
+});
+
+test('a catalogue method that exists but cannot be read is blocked, not ok', async () => {
+  const { home } = freshHome('catalogue-unreadable');
+  const report = await collectDiagnostics(liveOptions(home, { ctx: healthyCtx({ catalogue: 'unreadable' }) }));
+  const check = checkOf(report, 'runtime.capabilities');
+  // The method exists, so a presence check would call this host functional while
+  // every caller that reads the catalogue - the runtime inventory, the
+  // consumer's release proof - provably cannot.
+  assert.equal(check.level, 'blocked');
+  assert.equal(report.status, 'blocked');
+  assert.equal(exitCodeFor(report), 2);
+  assert.equal(check.evidence.toolCatalogue, null, 'no method answered');
+  const entry = check.evidence.methods.find((method) => method.path === 'ctx.tools.getAll()/ctx.tools.schemas()');
+  assert.equal(entry.ok, false);
+  assert.match(entry.resolution, /present but unreadable/);
+  assert.match(entry.resolution, /ctx\.tools\.getAll\(\)/);
+  assert.match(entry.resolution, /E_HOST_REGISTRY/);
+  assert.equal(check.evidence.missingMethods.includes('ctx.tools.getAll()/ctx.tools.schemas()'), true);
+  assert.match(check.summary, /unreadable/);
+  const introspected = checkOf(report, 'runtime.internal-api').evidence.probes
+    .find((probe) => probe.api.includes('visible tool catalogue'));
+  assert.equal(introspected.ok, false, 'the surface probe must not report an unreadable catalogue as ok');
+  assert.match(introspected.resolution, /present but unreadable/);
 });
 
 test('incomplete tool registration is blocked and names the missing tools', async () => {

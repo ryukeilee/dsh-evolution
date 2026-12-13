@@ -24,7 +24,7 @@ import {
   registerIsolateKey, currentIsolateKey, publicServiceImplPath,
   INCLUDE_ENTRY_YAML_CODEC,
   SURFACE_PRIVATE, SURFACE_PUBLIC, SURFACE_UNDOCUMENTED,
-  TOOL_CATALOGUE_API, readToolCatalogue, toolCatalogueApi, toolCatalogueAvailable,
+  TOOL_CATALOGUE_API, readToolCatalogue, toolCatalogueApi, toolCatalogueAvailable, toolCatalogueReadable,
   withToolCatalogueCapability,
 } from '../lib/cordis-compat.js';
 import { inspectRuntime } from '../lib/orchestrator.js';
@@ -598,6 +598,50 @@ test('the published capability follows the same catalogue decision', () => {
     fiberLifecycle: true, toolsRegistry: false,
   });
   assert.equal(withToolCatalogueCapability(null, modern), null);
+});
+
+test('readability is a separate fact from method presence', () => {
+  // A host can publish the method and still be unreadable: a closed registry, a
+  // wrong return shape or a definition the projection refuses. Presence alone
+  // says "this host has the surface", never "the catalogue can be read", and the
+  // capability gate, the surface probe and the count all depend on the latter.
+  const boom = Object.assign(new Error('registry exploded'), { code: 'E_HOST_REGISTRY' });
+  const unreadable = [
+    ['getAll() throws', catalogueHost({ getAll: () => { throw boom; } })],
+    ['getAll() returns a non-array', catalogueHost({ getAll: () => ({ length: 0 }) })],
+    ['schemas() throws', catalogueHost({ schemas: () => { throw boom; } })],
+    ['getAll() returns an unprojectable definition', catalogueHost({ getAll: () => [{ name: 'broken', parameters: { fn: () => null } }] })],
+  ];
+  const catalogueSurface = (host) => probeSurfaces(host).probes.find((probe) => probe.api.includes('visible tool catalogue'));
+  for (const [label, host] of unreadable) {
+    assert.notEqual(toolCatalogueApi(host), null, `${label}: the method is still published`);
+    assert.equal(toolCatalogueAvailable(host), true, `${label}: presence is unchanged`);
+    assert.equal(toolCatalogueReadable(host), false, `${label}: presence is not readability`);
+    assert.equal(withToolCatalogueCapability({ toolsRegistry: true }, host).toolsRegistry, false,
+      `${label}: a host nobody can read allows no record that needs the tool surface`);
+    const surface = catalogueSurface(host);
+    assert.equal(surface.ok, false, `${label}: the surface is not ok`);
+    assert.equal(surface.count, null, `${label}: no count is claimed`);
+    assert.match(surface.resolution, /present but unreadable/, `${label}: the report separates "no method" from "unreadable"`);
+    assert.match(surface.resolution, new RegExp(`ctx\\.tools\\.${toolCatalogueApi(host)}\\(\\)`), `${label}: the method that failed is named`);
+  }
+
+  // Every readable host answers exactly as before.
+  const readable = [
+    catalogueHost({ getAll: () => fullDefinitions() }),
+    catalogueHost({ schemas: () => catalogueDefinitions().map(legacyProjection) }),
+  ];
+  for (const host of readable) {
+    assert.equal(toolCatalogueReadable(host), true);
+    assert.equal(withToolCatalogueCapability({ toolsRegistry: false }, host).toolsRegistry, true);
+    assert.equal(catalogueSurface(host).ok, true);
+  }
+
+  // A host with no method at all stays "absent", not "unreadable": the two
+  // shapes lead to different reports even though neither can be read.
+  const absent = catalogueHost({});
+  assert.equal(toolCatalogueReadable(absent), false);
+  assert.match(catalogueSurface(absent).resolution, /unavailable: this host publishes neither/);
 });
 
 test('the runtime inventory reads the same catalogue and keeps the unknown contract', () => {

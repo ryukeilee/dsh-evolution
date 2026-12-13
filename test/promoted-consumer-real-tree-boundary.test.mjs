@@ -75,6 +75,28 @@ class FakePluginPackages extends Service {
   }
 }
 
+/**
+ * The same `getAll()` shape, except that the registry can stop answering. Used
+ * to take the catalogue away exactly while a subtree is being torn down: the
+ * method is still published, so only a readability check can tell that nothing
+ * about the tool surface is provable any more.
+ */
+class FakeToolsToggleAll extends Service {
+  constructor(ctx) {
+    super(ctx, 'tools');
+    this.entries = new Map();
+    this.broken = false;
+  }
+  register(definition) {
+    this.entries.set(definition.name, definition);
+    return () => { this.entries.delete(definition.name); };
+  }
+  getAll() {
+    if (this.broken) throw Object.assign(new Error('the host registry is closed'), { code: 'E_HOST_REGISTRY' });
+    return [...this.entries.values()];
+  }
+}
+
 async function boot({ tools = FakeTools } = {}) {
   const ctx = new Context();
   await ctx.plugin(Loader, { baseUrl: BASE_URL });
@@ -601,6 +623,76 @@ test('S4: a rejected rebuild with a live tool surface is kept and reported unrel
   assert.equal(disposal.released, false, 'the still-registered stale tool is not reported as released');
   const state = JSON.parse(await fs.readFile(paths.statePath('acp'), 'utf8'));
   assert.deepEqual(state.disposal, { released: false, entries: 0 });
+});
+
+test('S8: an unreadable catalogue during the rebuild proves no release and mounts no second tree', async (t) => {
+  const { dataRoot, createRecord, writeIndex, paths } = await fixture(t);
+  const predecessor = await createRecord({ toolName: 's8_predecessor_tool' });
+  // Fails its first apply, so the fallback wants the predecessor back and has to
+  // dispose the first subtree before mounting anything else.
+  const replacement = await createRecord({
+    toolName: 's8_replacement_tool',
+    source: [
+      `export const name = ${JSON.stringify('dsh-s8-replacement')};`,
+      "export const inject = ['tools'];",
+      'let attempts = 0;',
+      'export function apply(ctx) {',
+      '  attempts += 1;',
+      '  ctx.effect(() => {',
+      "    const dispose = ctx.tools.register({ name: 's8_replacement_tool', description: 'S8 probe' });",
+      "    return () => { if (typeof dispose === 'function') dispose(); };",
+      '  });',
+      "  if (attempts === 1) throw new Error('replacement exploded once');",
+      '}',
+      '',
+    ].join('\n'),
+  });
+  await writeIndex([
+    { ...predecessor.record, supersededBy: { acp: supersedeMarker(replacement.record) } },
+    replacement.record,
+  ]);
+
+  const ctx = await boot({ tools: FakeToolsToggleAll });
+  let mounts = 0;
+  // The session object itself: the disposal fields below live on it, and the
+  // `mountSession` helper returns a spread copy of the pre-disposal values.
+  const created = createConsumerSession({
+    ctx,
+    config: { dataRoot },
+    profile: 'acp',
+    mountInclude: async (mountCtx, config) => {
+      const adapter = await mountIncludeTree(mountCtx, config);
+      mounts += 1;
+      const plainDispose = adapter.dispose.bind(adapter);
+      adapter.dispose = async () => {
+        // The registry closes while our own tree is being torn down. Every row's
+        // disposal runs as usual; what is gone is the ability to prove anything
+        // about the tool surface afterwards.
+        ctx.tools.broken = true;
+        return plainDispose();
+      };
+      return adapter;
+    },
+  });
+  await created.mount();
+  const session = created.session;
+  const rows = new Map(session.rows.map((row) => [row.id, row]));
+
+  assert.equal(mounts, 1, 'an unproven release must not be followed by a second subtree');
+  assert.equal(session.unreleasedOldTree, true, 'an unreadable catalogue is not a release proof');
+  assert.equal(rows.get(replacement.record.id).reason, 'plugin-apply-failed');
+  assert.equal(rows.get(predecessor.record.id).status, 'failed');
+  assert.equal(rows.get(predecessor.record.id).reason, 'include-unavailable', 'the restored row is not claimed active');
+  assert.equal(session.disposed, false);
+
+  const disposal = await created.dispose();
+  assert.equal(disposal.released, false);
+  assert.ok(
+    session.disposeFailures.some((failure) => failure.code === 'E_CONSUMER_TOOL_SURFACE_UNVERIFIABLE'),
+    `the disposal names the unprovable tool surface: ${JSON.stringify(session.disposeFailures)}`,
+  );
+  const state = JSON.parse(await fs.readFile(paths.statePath('acp'), 'utf8'));
+  assert.deepEqual(state.disposal, { released: false, entries: 0 }, 'the persisted proof keeps its closed shape');
 });
 
 test('S1c: a refresh that reports failure with a mixed live tree still releases it', async (t) => {
