@@ -6,20 +6,20 @@
 
 | 关键事实 | 当前值 |
 | --- | --- |
-| 版本 | `0.2.27`（稳定版） |
+| 版本 | `0.3.0`（稳定版） |
 | 固定产物 | 由 `release/manifest.json` 记录的固定点决定；发布阶段用 `npm run pack:check -- --release` 校验工作树就是固定内容，tag 与 Release 状态以远端为准 |
-| 支持的 DSH | `0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2`、`0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3`、`0.2.2-rc.4`、`0.2.2-rc.5`（后五者须关闭宿主 HMR，见下） |
-| Node | `^22.19.0 || >=24.0.0` |
+| 支持的 DSH | `0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2`、`0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3`、`0.2.2-rc.4`、`0.2.2-rc.5`、`0.3.0-rc.1`（`0.2.2-rc.1` 至 `0.2.2-rc.5` 须关闭宿主 HMR；`0.3.0-rc.1` 按同一部署形态验收，见下） |
+| Node | 本包要求 `^22.19.0 || >=24.0.0`。宿主自身另有要求，与本包无关：DSH `0.3.0-rc.1` 声明 `^24.22.3 || >=26.13.1`，DSH `0.2.2-rc.5` 声明 `>=24.9.0` |
 | 分发 | GitHub Release tarball；不发布 npm 包 |
 | 许可证 | MIT |
 
-> `0.2.2-rc.4` 与 `0.2.2-rc.5` 自 `0.2.13` 起进入固定产物与 GitHub Release；八个官方宿主都针对本版本的固定产物重新验收，`0.2.2-rc.1` 至 `rc.5` 仍须关闭宿主 HMR（见下文）。
+> `0.2.2-rc.4` 与 `0.2.2-rc.5` 自 `0.2.13` 起进入固定产物与 GitHub Release；`0.3.0-rc.1` 自 `0.3.0` 起进入。九个官方宿主都针对本版本的固定产物重新验收，`0.2.2-rc.1` 至 `rc.5` 仍须关闭宿主 HMR，`0.3.0-rc.1` 按同一部署形态验收（见下文）。
 
 ## 30 秒了解
 
-本版本（`0.2.27`）是 0.2.26 的稳定后继。相对 `0.2.26` 固定产物，分发内容只改 `lib/orchestrator.js`、`lib/desktop-task-host.js`、`scripts/doctor.mjs`，加上版本号与四份随包文档。持久化 schema 与版本、协议、12 个工具及参数结构、授权来源、Host-only 晋升、Cordis 信任根、`engines`、八个精确宿主及 `peerDependencies` 均未改变，八项无条件晋升门禁的数量与标识不变，也没有新增宿主版本。实验判定与 Desktop 任务宿主现在按同一集合点名真实的缺失门禁（排除 `eligible` 判决本身与 measure 阶段按设计为 `false` 的 `runtimeRecovered`），因此由声明触发的 `workflowBenefit` / `taskBenefit` / `qualityControl` 也会被点名，而不是折叠成一句“至少一项门禁缺证据”；`gates` 投影随之携带全部布尔门禁，这是纯增量。doctor 把 `--profile -h` 按缺值处理，并让未知 `--profile` 的提示列出检测到的全部候选 profile。已有 stable 插件、共享经验、进化档案与生产数据不迁移、不下线。
+本版本（`0.3.0`）是 0.2.27 的稳定后继，把宿主接口的两个重命名接住，并新增一个精确宿主。相对 `0.2.27` 固定产物，分发内容改 `lib/cordis-compat.js`、`lib/promotion-include.js`、`lib/diagnostics.js`、`lib/orchestrator.js`、`lib/promoted-consumer.js`、`lib/promoted-sharing.js`、`lib/self-evolution-review.js`，加上 `scripts/doctor.mjs`、`scripts/shared-plugins.mjs`、版本号与四份随包文档。**`@deepseek-ai/cordis-plugin-include` 1.2.0 删除了 `entryListSchema` 导出**，旧的具名 ESM 导入在链接阶段就失败，会连带整条 Desktop kernel / ACP consumer 挂载失败；现在按安装版本实际提供的导出解析编解码器（官方 `parseEntryYaml()` / `stringifyEntryYaml()`，否则仍是原 `entryListSchema` 且字节行为不变），无法识别的接口显式失败并点名缺失导出。**`@deepseek-ai/dsh-tools` `0.3.0-rc.1` 删除了 `schemas()`**，改为 `getAll(scope?)`；四个调用点与十二个验收探针原先各自假定 `schemas()`，在新宿主上会把「读不到」当成事实；现在 `lib/cordis-compat.js` 用一份协议按存在性选择方法，无方法或结果非法都是显式失败，不会退化成空列表。重验证的宿主身份改为按 consumer profile 归属（`recordedHostForProfile()`），只有证据覆盖全部已批准 profile 时才改写记录级身份，因此一份只证明 ACP 入口的证据不再把记录标成 Web 已验证。已声明的宿主新增 `0.3.0-rc.1`（含 Include `1.2.0`），`engines`、12 个工具及参数结构、授权来源、Host-only 晋升、Cordis 信任根与八项无条件晋升门禁的数量与标识、持久化 schema 与协议均未改变。已有 stable 插件、共享经验、进化档案与生产数据不迁移、不下线。
 
-更早版本的真实任务收益、usage 审计、read 损失恢复、跨阶段可靠性、宿主扩展、跨入口替换与回收路径单次认证等能力已包含在 `0.2.27` 中；各版本的详细边界与证据见 `CHANGELOG.md`。
+更早版本的真实任务收益、usage 审计、read 损失恢复、跨阶段可靠性、宿主扩展、跨入口替换与回收路径单次认证等能力已包含在 `0.3.0` 中；各版本的详细边界与证据见 `CHANGELOG.md`。
 
 ### Desktop、ACP、Web 共用经验
 
@@ -33,9 +33,9 @@
 
 ```sh
 # 查看计划，不写 profile
-node scripts/setup-experience.mjs --tarball dist/dsh-evolution-0.2.27.tgz
+node scripts/setup-experience.mjs --tarball dist/dsh-evolution-0.3.0.tgz
 # 使用官方 CLI 安装并应用计划；可用 --home 指定隔离 DSH_HOME
-node scripts/setup-experience.mjs --tarball dist/dsh-evolution-0.2.27.tgz --apply
+node scripts/setup-experience.mjs --tarball dist/dsh-evolution-0.3.0.tgz --apply
 ```
 
 安装器只维护标记块，保留其他插件、Skills、T3 工作流与 storage route；HMR 保持关闭。它不会复制或迁移历史，不会启停正在运行的正式应用。待安装包以内容摘要缓存在 `storages/evolution-package-cache`，由官方 CLI 从不可变路径安装，避免同版本本地重建被文件依赖缓存误判为已安装。缓存内容不匹配时拒绝覆盖。每个 profile 的官方安装结果分别报告，途中失败会停止并报告已完成项；多 profile 安装不是原子事务。安装后重启对应入口。非 macOS 或自定义安装可用 `--cli <官方 dsh 可执行文件>` 指定 CLI。
@@ -384,8 +384,8 @@ CLI 退出码：`0` 健康、`1` 存在降级项、`2` 存在阻塞项、`3` 参
 从 GitHub Release 下载 tarball 和校验文件：
 
 ```sh
-RELEASE_URL=https://github.com/ryukeilee/dsh-evolution/releases/download/v0.2.27
-curl -fL "$RELEASE_URL/dsh-evolution-0.2.27.tgz" -o dsh-evolution-0.2.27.tgz
+RELEASE_URL=https://github.com/ryukeilee/dsh-evolution/releases/download/v0.3.0
+curl -fL "$RELEASE_URL/dsh-evolution-0.3.0.tgz" -o dsh-evolution-0.3.0.tgz
 curl -fL "$RELEASE_URL/SHA256SUMS" -o SHA256SUMS
 sha256sum --check SHA256SUMS
 ```
@@ -393,11 +393,11 @@ sha256sum --check SHA256SUMS
 macOS 可用 `shasum -a 256 -c SHA256SUMS` 校验。也可用 GitHub CLI 下载同一 Release 的 tarball、`SHA256SUMS` 与 `manifest.json`。校验通过后，用官方 CLI 安装：
 
 ```sh
-DSH_HOME=/isolated/home dsh plugin --profile web add ./dsh-evolution-0.2.27.tgz
+DSH_HOME=/isolated/home dsh plugin --profile web add ./dsh-evolution-0.3.0.tgz
 DSH_HOME=/isolated/home dsh web --no-open
 ```
 
-> 上面的 `v0.2.27` Release tarball 声明支持全部八个宿主（`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2`、`0.2.2-rc.1` 至 `0.2.2-rc.5`）；逐宿主的验收记录以 `docs/evidence/dsh-*.json` 为准，`0.2.2-rc.1` 至 `0.2.2-rc.5` 必须按下一节关闭宿主 HMR。
+> 上面的 `v0.3.0` Release tarball 声明支持全部九个宿主（`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2`、`0.2.2-rc.1` 至 `0.2.2-rc.5`、`0.3.0-rc.1`）；逐宿主的验收记录以 `docs/evidence/dsh-*.json` 为准，`0.2.2-rc.1` 至 `0.2.2-rc.5` 必须按下一节关闭宿主 HMR，`0.3.0-rc.1` 以同一形态验收（见下节末尾）。
 
 安装后 bundle 会登记在官方 profile 的 `dsh.profile.bundles`，随 profile 加载，无需每个 session 手工挂载 preset。下面用 `$DSH_HOME/profiles/web` 指代 `web` profile 的安装目录。首次诊断：
 
@@ -433,6 +433,8 @@ node "$DSH_HOME/profiles/web/node_modules/dsh-evolution/scripts/doctor.mjs" --ho
 `docs/performance/host-startup-0.2.2.md`；该数字来自 rc.1，rc.2 至 rc.5 只复用同一部署形态）：关掉 HMR 后冷启动 **−87.9 ms / −5.8%**、CPU **−128.0 ms / −6.6%**、
 RSS **−6.8 MiB / −2.0%**；不装 Evolution 时该收益为 −122.8 ms / −8.4%。这是本 bundle 在 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.2.2-rc.4 / 0.2.2-rc.5
 上的推荐部署形态，也是验收覆盖的唯一形态。
+
+`0.3.0-rc.1` 也按同一形态验收，但这**不**是给它记一条上游缺陷：本次没有对它的启动窗口做受控复现，`--no-hmr` 在这里只是沿用操作者实际使用的部署形态（宿主重启后应用 profile 变更），并让本 bundle 的引导与既有 rc 宿主的验收完全可比。它的实际差异在接口而非生命周期：Include 1.2.0 删除了 `entryListSchema`，`dsh-tools` 删除 `schemas()` 改为 `getAll()`（见 `COMPATIBILITY.md` 的接口矩阵）。
 
 最短会话闭环：
 
@@ -597,7 +599,7 @@ node scripts/migrate-experience-store.mjs --root "$DSH_HOME/storages/evolution-e
 16. **执行事件日志与领域标记表随历史单调增长；回收是显式 owner 操作，不自动运行。** `execution-events.jsonl` 每个执行事件一行（含 measurement / promotion / canary 事实），领域文档的 `applied` 每个去重身份一个 64 位十六进制 MAC（上限 9 类事件 × experiment 数）。代价是：启动时按日志字节线性读取并逐条验签，`flush()` 每个 pass 读取并 HMAC 整份已提交前缀并对整张标记表重算摘要，领域文档随标记数增长。retention/compact 规划按行读取历史并转移行所有权（`#retentionPlan({ materialize })`），`dryRun` 只计算报告、不物化会被丢弃的输出，峰值内存因此随历史规模增长更慢；实测与唯一负项见 `docs/performance/retention-plan-streaming.md`。`evolution_maintain` 是唯一的回收入口：`dryRun` 只报告字节与记录数，`confirmation: true` 才执行。归档侧沿用既有语义压缩（终态记录折叠为聚合行），被替换的 sealed 段以 `pending.files` 的 `removed` 条目在同一事务里发布，**只有新文件全部安装成功之后才删除**；日志侧先把被丢弃记录携带的 promotion / measurement 事实写进 evidence sidecar（`*.evidence.json`，hydration 链中优先级高于事件桥），再提交裁剪后的 marker 与 `retention` floor（被裁 marker 的 keyed 链、累计的裁剪数与被丢弃字节/记录数、原文件摘要 `prior`、保留尾部摘要 `tail`），最后才截断那些已证明被吸收的字节。顺序是安全论证的一部分：**先提交 floor、后截断**。floor 记录计划时整份日志的摘要（`prior`）与截断后保留前缀的摘要（`tail`），所以“floor 已提交、截断未发生或被打断”是一个可以由下一次 replay 幂等完成的已提交事务（先核对 `prior` 再重写，再核对 `tail`），不会变成永久拒绝；反过来（先截断、后提交）会让 floor 描述已经不存在的字节，第二次回收崩溃后无法恢复。replay 只信任 floor 描述的字节：日志必须要么以保留尾部开头（`continuation`），要么**恰好**是 floor 记录的 `prior` 文件（此时先幂等完成那次已提交的截断）。两者都不是时以 `E_DOMAIN_EVENT_LOG_FLOOR_MISMATCH` 拒绝吸收，而不是重放可能已裁剪 marker 的记录——空文件也一样：空日志不能证明保留字节没有丢，而接受它会让下一次追加造出永远对不上 floor 的头部，所以这里直接失败、把现场留给操作者（恢复那段保留字节，或换一个数据根）。
 
 回收后的已知边界：领域文档的 `retention` 键从 `0.2.0-rc.19` 起可读，`0.2.0-rc.18` 及更早版本的严格 schema 会拒绝它；`0.2.20` 仍读取旧格式 floor，但一旦回收写入带 `ambiguousPrefix` / `identity` 的 ambiguous floor，`0.2.19` 会以 `unrecognized_keys` 拒绝该 floor。因此**回收后不要降级到不识别对应结构的版本**（先回滚再回收，或回收后不要回滚）；被裁 marker 的 eventId 不再参与重放冲突检测：同一身份重新发出时领域 ledger 以新 MAC 重新吸收，而内存 marker 窗口仍按 id 把它当重复，记录效果不会重复应用（不再抛冲突）；段目录里 `.tmp` 形状的 seal 残件会被保留、不进事务；doctor 的 `state.retention-floor` 与运行时共用只读分类，检查已提交（含 pending）的 floor：正常保留尾部为 ok、待截断原文件为 degraded，缺失或摘要不匹配为 blocked，不提供猜测式 repair；floor 自身不自洽（有被裁 marker 却没有链、链与零被裁数矛盾、累计丢弃字节小于最后一次丢弃、`prior` 与 `tail` 摘要相同）或 pending floor 落后于已提交 floor 时先报 `floor-inconsistent`（blocked，附 `floorProblems`），并在证据里给出 floor 计数器投影、floor 来源与仅报告不删除的回收临时残件。seal 临时残件由 `state.archives` 报告为 degraded 并保留。二次回收必须先补完上一轮已提交截断并验证保留尾部；**已补完的 floor 不需要 append lock**，所以无关的并发写者不会让启动重放或回收失败，只有确实需要补完时 append lock 竞争才以 `E_DOMAIN_EVENT_LOG_BUSY`（可重试）拒绝推进新 floor，dry run 则只读报告 `pending-truncation`；截断自身的其它失败保留原来的错误码，不会被伪装成锁竞争。没有任何定时器或后台任务调用回收；诊断仍由 `state.event-bridge` 报告 `bytes`、`lines`、`verifiedEvents`、`absorbedRecords`、`unabsorbedRecords`、`oldestRecordAt`、`newestRecordAt` 让操作者先看增长与“已吸收 / 未吸收”的分布。实测数字、修复前三个阻塞的复核与收益边界分别见 `docs/performance/capacity-reclaim-20261027.md`、`docs/performance/retention-reclaim-blockers.md` 与 `docs/performance/capacity-reclaim-evaluation.md`。
-17. **`0.2.2-rc.1` 至 `0.2.2-rc.5` 只验收了关闭宿主 HMR 的形态，且该缺口属于上游。** 在这五个宿主上，`hmr` 行启用时，**宿主启动窗口内**的 profile 变更可能以 `application: failed` + `HMR profile reconciliation must run inside runExclusive` 结束（选择已保存、未应用）。用纯官方 bundle 可复现，所以本 bundle 不声称修复它，也不绕过官方事务保护；已验收的部署形态是 `- id: hmr / disabled: true` + 重启生效。Evolution 自己的试用、测量、回滚与晋升在关闭 HMR 的验收形态下通过；晋升走自己的官方 Include，不经过宿主 HMR 队列。新宿主的 HMR 开启组只是纯官方对照，不加载 Evolution。复现与证据见 `COMPATIBILITY.md` 与 `docs/evidence/hmr-022/`。
+17. **`0.2.2-rc.1` 至 `0.2.2-rc.5` 只验收了关闭宿主 HMR 的形态，且该缺口属于上游。** 在这五个宿主上，`hmr` 行启用时，**宿主启动窗口内**的 profile 变更可能以 `application: failed` + `HMR profile reconciliation must run inside runExclusive` 结束（选择已保存、未应用）。用纯官方 bundle 可复现，所以本 bundle 不声称修复它，也不绕过官方事务保护；已验收的部署形态是 `- id: hmr / disabled: true` + 重启生效。Evolution 自己的试用、测量、回滚与晋升在关闭 HMR 的验收形态下通过；晋升走自己的官方 Include，不经过宿主 HMR 队列。新宿主的 HMR 开启组只是纯官方对照，不加载 Evolution。复现与证据见 `COMPATIBILITY.md` 与 `docs/evidence/hmr-022/`。`0.3.0-rc.1` 同样只用关闭 HMR 的形态验收，但**没有**对它的启动窗口做受控复现：那里 `--no-hmr` 是沿用操作者实际部署形态，不是一条已证明的上游缺陷记录。
 
 18. **共享经验库的空间回收是显式离线操作，日常写入不触发维护。** schema 1 的永久去重账本按原 TEXT 布局保留，只有显式运行 `dsh-evolution-experience-migrate` 才转换为 schema 2（32 字节 BLOB + `STRICT` + `WITHOUT ROWID`）并回收空闲页与 WAL；转换要求 Desktop / ACP / Web 已退出，默认留下完整 schema 1 备份，失败回滚且不删除任何事件、知识或结论。迁移后旧版本插件拒绝打开该库（未知 `user_version`），仍在运行的旧版本进程的 TEXT 写入会被 `STRICT` 拒绝，不会静默混写；日常事件写入路径没有 `VACUUM`、全库重建、后台清理服务或定时器。体积与延迟证据见 `docs/performance/shared-experience-storage.md`。
 
@@ -619,8 +621,10 @@ npm run acceptance:host -- --host 0.2.2-rc.2 --no-hmr --experience-evolution --o
 npm run acceptance:host -- --host 0.2.2-rc.3 --no-hmr --experience-evolution --out <evidence-path>
 npm run acceptance:host -- --host 0.2.2-rc.4 --no-hmr --experience-evolution --out <evidence-path>
 npm run acceptance:host -- --host 0.2.2-rc.5 --no-hmr --experience-evolution --out <evidence-path>
+npm run acceptance:host -- --host 0.3.0-rc.1 --no-hmr --experience-evolution --out <evidence-path>
 # 跨入口发布 → ACP / Web 消费（真实 Web / ACP 入口）
 npm run acceptance:host -- --host 0.2.2-rc.5 --no-hmr --cross-entry --out <evidence-path>
+npm run acceptance:host -- --host 0.3.0-rc.1 --no-hmr --cross-entry --out <evidence-path>
 
 # 宿主升级后重验证已发布的 stable 记录：先取证并与撤销快照、索引摘要一起审阅，采纳前重查并确认禁写窗口
 # 每次取证必须换用新的、未占用的证据文件名（同宿主同天会覆盖）
@@ -629,7 +633,7 @@ node scripts/shared-plugins.mjs revalidate --home ~/.dsh --evidence <evidence-pa
 # runner 的 --apply 是既有一步路径（验证并立即采纳），不用于本流程采纳，见 docs/revalidation.md
 ```
 
-`scripts/acceptance/run-host-acceptance.mjs` 按实际记录路径生成 21 个步骤：每个宿主包含官方安装、CLI doctor、核心 Trial / revert、pluginManager 禁用 / 启用、卸载与重装、升级 / 回滚，以及真实 promotion、跨重启 canary 和最终 doctor。八个宿主的验收矩阵结构为：三个旧宿主各 21 步，`0.2.2-rc.1` 至 `0.2.2-rc.5` 以 `--no-hmr --experience-evolution` 各 25 步；逐宿主的通过数与最终 doctor 状态以 `docs/evidence/dsh-<host>.json` 的记录为准。全量测试 2,709 项 / 2,707 通过 / 0 失败 / 2 跳过（`NODE_OPTIONS=--max-old-space-size=4096 npm test`）。
+`scripts/acceptance/run-host-acceptance.mjs` 按实际记录路径生成 21 个步骤：每个宿主包含官方安装、CLI doctor、核心 Trial / revert、pluginManager 禁用 / 启用、卸载与重装、升级 / 回滚，以及真实 promotion、跨重启 canary 和最终 doctor。九个宿主的验收矩阵结构为：三个旧宿主各 21 步，`0.2.2-rc.1` 至 `0.2.2-rc.5` 与 `0.3.0-rc.1` 以 `--no-hmr --experience-evolution` 各 25 步（`--cross-entry` 是在此之上追加的独立覆盖，共 39 步，不替代任一基础宿主记录）；逐宿主的通过数与最终 doctor 状态以 `docs/evidence/dsh-<host>.json` 的记录为准。
 
 覆盖分为 9 组：官方 CLI 只读诊断；核心 `inspect → propose → trial → measure → revert`（要求 Runtime 恢复并注册 12 个工具）；pluginManager 禁用 / 启用并验证 memory 字节不变；卸载、无插件启动、重新安装；重装后核心流程和已有 memory 保留；升级与回滚并验证工具和 memory 哈希；真实晋升进入 canary 且监听器跨进程重启存活；startup 提交 stable 并验证指标回归只回滚新候选；再次重启验证候选状态并以最终 doctor 收尾。
 
@@ -643,12 +647,13 @@ node scripts/shared-plugins.mjs revalidate --home ~/.dsh --evidence <evidence-pa
 | `0.2.2-rc.3` | `4.1.0` | `1.1.0` | `1.1.0` | 25（`--no-hmr --experience-evolution`） | 见证据文件 |
 | `0.2.2-rc.4` | `4.1.0` | `1.1.0` | `1.1.0` | 25（`--no-hmr --experience-evolution`） | 见证据文件 |
 | `0.2.2-rc.5` | `4.1.0` | `1.1.0` | `1.1.0` | 25（`--no-hmr --experience-evolution`） | 见证据文件 |
+| `0.3.0-rc.1` | `4.2.0` | `1.2.0` | `1.2.0` | 25（`--no-hmr --experience-evolution`） | 见证据文件 |
 
-对应证据为 `docs/evidence/dsh-0.2.0-rc.2.json`、`docs/evidence/dsh-0.2.1-alpha.1.json`、`docs/evidence/dsh-0.2.1-rc.2.json`、`docs/evidence/dsh-0.2.2-rc.1.json`、`docs/evidence/dsh-0.2.2-rc.2.json`、`docs/evidence/dsh-0.2.2-rc.3.json`、`docs/evidence/dsh-0.2.2-rc.4.json` 与 `docs/evidence/dsh-0.2.2-rc.5.json`。表中的 `healthy` 指最后一步 `doctor-final`（exit code `0`）；同一文件的顶层 `doctor` 是更早的 CLI 诊断（运行时尚未创建数据根与密钥），记为 `degraded` 是因 `data.root` 与 `data.key` 两项，而不是 `runtime.*`：那三项在 CLI 下是 `not-evaluated`，而 `not-evaluated` 不计入状态判定。文件记录 `contentSha256`（内容）和 `tarballSha256`（实际安装字节）。每个已声明宿主的记录都必须描述当前 `release/` 固定产物的内容与字节，后续工作树修改不会改写它们；`release/manifest.json#verifiedHosts` 决定哪些宿主走这条通道，固定点之后新增的宿主只核对本树构建的内容。验收里的数据保留检查比较 `evolution-memory.json` 的 SHA256，不是整个数据根的逐文件比较。
+对应证据为 `docs/evidence/dsh-0.2.0-rc.2.json`、`docs/evidence/dsh-0.2.1-alpha.1.json`、`docs/evidence/dsh-0.2.1-rc.2.json`、`docs/evidence/dsh-0.2.2-rc.1.json`、`docs/evidence/dsh-0.2.2-rc.2.json`、`docs/evidence/dsh-0.2.2-rc.3.json`、`docs/evidence/dsh-0.2.2-rc.4.json`、`docs/evidence/dsh-0.2.2-rc.5.json` 与 `docs/evidence/dsh-0.3.0-rc.1.json`。`docs/evidence/cross-entry-<host>.json` 是同一次验收追加 `--cross-entry` 的独立记录，不替代基础记录。表中的 `healthy` 指最后一步 `doctor-final`（exit code `0`）；同一文件的顶层 `doctor` 是更早的 CLI 诊断（运行时尚未创建数据根与密钥），记为 `degraded` 是因 `data.root` 与 `data.key` 两项，而不是 `runtime.*`：那三项在 CLI 下是 `not-evaluated`，而 `not-evaluated` 不计入状态判定。文件记录 `contentSha256`（内容）和 `tarballSha256`（实际安装字节）。每个已声明宿主的记录都必须描述当前 `release/` 固定产物的内容与字节，后续工作树修改不会改写它们；`release/manifest.json#verifiedHosts` 决定哪些宿主走这条通道，固定点之后新增的宿主只核对本树构建的内容。验收里的数据保留检查比较 `evolution-memory.json` 的 SHA256，不是整个数据根的逐文件比较。
 
 `npm run pack:check` 两种模式都执行 17 项检查。开发模式允许工作树是固定点的**已提交**后继（脚本会逐条点名与固定产物不同的文件），但分发文件存在**未提交**改动时一律失败；`--release` 则把“固定点描述自己的提交 / 工作树是固定点或已提交后继”换成更严格的“固定点固定本树内容 / 工作树构建出固定内容”。
 
-源码贡献者可运行 `npm ci`、`npm run release:pack` 和 `npm run pack:check`。不同 Node / npm 的 tarball 压缩字节可能不同；需要跨环境比较本机重建内容时使用 `npm run release:verify -- dist/dsh-evolution-0.2.27.tgz --content-only`。
+源码贡献者可运行 `npm ci`、`npm run release:pack` 和 `npm run pack:check`。不同 Node / npm 的 tarball 压缩字节可能不同；需要跨环境比较本机重建内容时使用 `npm run release:verify -- dist/dsh-evolution-0.3.0.tgz --content-only`。
 
 ## 相关文档
 

@@ -57,8 +57,8 @@ is outside this fix.
 
 | Component | Range |
 | --- | --- |
-| DSH | `0.2.0-rc.2`, `0.2.1-alpha.1`, `0.2.1-rc.2`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4` or `0.2.2-rc.5` (exact alternatives, enforced by `peerDependencies`; the last five require the host `hmr` row disabled, see [The upstream HMR transaction gap](#the-upstream-hmr-transaction-gap-on-022-rc1)) |
-| Node | `^22.19.0 || >=24.0.0` |
+| DSH | `0.2.0-rc.2`, `0.2.1-alpha.1`, `0.2.1-rc.2`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5` or `0.3.0-rc.1` (exact alternatives, enforced by `peerDependencies`; `0.2.2-rc.1` through `0.2.2-rc.5` require the host `hmr` row disabled, see [The upstream HMR transaction gap](#the-upstream-hmr-transaction-gap-on-022-rc1); `0.3.0-rc.1` is accepted in that same deployment shape without a host defect being claimed for it) |
+| Node | `^22.19.0 || >=24.0.0` for this bundle. Host requirements are separate and not ours to relax: DSH `0.3.0-rc.1` declares `^24.22.3 || >=26.13.1`, DSH `0.2.2-rc.5` declares `>=24.9.0` |
 | Bundle format | `dsh.bundle.patch` + profile `dsh.profile.bundles` |
 | Retention floor (`0.2.19` ↔ `0.2.20`) | `0.2.19` cannot open an ambiguous floor written by a `0.2.20` reclaim; ordinary floors interoperate both ways ([docs/compatibility/retention-floor.md](https://github.com/ryukeilee/dsh-evolution/blob/main/docs/compatibility/retention-floor.md)) |
 
@@ -191,6 +191,7 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.2.2-rc.5 --no-hmr --cro
 | `0.2.2-rc.3` | `4.1.0` | `1.1.0` | `1.1.0` | yes — `docs/evidence/dsh-0.2.2-rc.3.json` (full acceptance, 25/25 steps, host `hmr` row disabled); `docs/evidence/cross-entry-0.2.2-rc.3.json` (cross-entry acceptance, 35/35 steps) |
 | `0.2.2-rc.4` | `4.1.0` | `1.1.0` | `1.1.0` | yes — `docs/evidence/dsh-0.2.2-rc.4.json` (full acceptance, 25/25 steps, host `hmr` row disabled); `docs/evidence/cross-entry-0.2.2-rc.4.json` (cross-entry acceptance, 35/35 steps) |
 | `0.2.2-rc.5` | `4.1.0` | `1.1.0` | `1.1.0` | yes — `docs/evidence/dsh-0.2.2-rc.5.json` (full acceptance, 25/25 steps, host `hmr` row disabled); `docs/evidence/cross-entry-0.2.2-rc.5.json` (cross-entry acceptance, 35/35 steps) |
+| `0.3.0-rc.1` | `4.2.0` | `1.2.0` | `1.2.0` | yes — `docs/evidence/dsh-0.3.0-rc.1.json` (full acceptance, 25/25 steps, host `hmr` row disabled); `docs/evidence/cross-entry-0.3.0-rc.1.json` (cross-entry acceptance, 39/39 steps); the host-surface probe behind the two interface claims below is recorded in `docs/evidence/host-probe-0.3.0-rc.1-tool-surface.json` |
 
 The `0.2.2-rc.1` through `0.2.2-rc.5` hosts additionally run the experience-driven acceptance
 (`--experience-evolution`, four separate processes over one `$DSH_HOME`): real
@@ -421,6 +422,50 @@ and cross-entry acceptance runs. This is the same policy as the rc.3 expansion:
 no runtime source change is invented when the shipped contract did not change,
 and no release is accepted from a version string alone.
 
+#### `0.2.2-rc.5` -> `0.3.0-rc.1`: two renames on this bundle's read surface
+
+This delta is the first in the range that breaks, not one that only moves pins.
+Two packages this bundle reads renamed a binding it imported or called:
+
+| Package | Rename | What it costs a caller | Fallback rule in this bundle |
+| --- | --- | --- | --- |
+| `@deepseek-ai/cordis-plugin-include` `1.1.0` -> `1.2.0` | `entryListSchema` (a js-yaml schema) is no longer exported; `parseEntryYaml()` / `stringifyEntryYaml()` are | a named ESM import is resolved at link time, so `import { entryListSchema } from …` fails before any code runs — on a `1.2.0` host it took the Desktop kernel and the ACP consumer down with it | `lib/promotion-include.js` imports the package as a namespace and resolves the codec once per mount: the official parse/serialize pair when both are functions, otherwise the previous js-yaml binding and its unchanged byte behaviour. A surface that is neither fails loudly with the missing export named instead of degrading to a default schema, and the official parse warnings (unknown tags, unresolved aliases) are not swallowed. Which codec answered is recorded in the adapter capabilities and in its own `SURFACES` entry, so `runtime.internal-api` reports it |
+| `@deepseek-ai/dsh-tools` `0.2.2-rc.5` -> `0.3.0-rc.1` | `schemas(scope?, toolSet?)` is gone; `getAll(scope?)` replaces it | a caller that assumed `schemas()` observes no tools at all and reports the empty observation as a fact — the runtime inventory, the consumer's mount/release proof and the doctor all degrade the same way | `lib/cordis-compat.js` owns the one protocol: the method is chosen by presence only, the caller's scope is passed through unchanged (a scoped read that throws is never retried globally), a legacy `toolSet` goes straight to `schemas(scope, toolSet)` while `getAll(scope)` refuses one instead of returning an unfiltered superset, and the catalogue is projected onto `name`/`description`/`parameters` plus `deferLoading` only when it is exactly `true`. A host with neither method, an illegal result or an unprojectable definition is an explicit failure, never an empty list |
+
+Both directions are covered by fixtures against the real packages: isolated
+install prefixes for Include `1.1.0` and `1.2.0` (their Cordis peers conflict,
+so they cannot share one) prove that the old named import is a `SyntaxError` on
+`1.2.0`, that `1.1.0` still links, that both codecs round-trip plain rows,
+`!!js` expressions, own `__proto__` keys and `[]`, that `1.2` reads existing
+compositions to the same entry list, and that a real Include mount verifies and
+refreshes on both (`test/promotion-official-include.test.mjs`,
+`test/fixtures/include-compat/`; run with `EVOLUTION_INCLUDE_FIXTURES=required`).
+The catalogue reader has one test per call site plus the failure shapes
+(`test/cordis-compat.test.mjs`, `test/diagnostics.test.mjs`,
+`test/promoted-consumer.test.mjs`,
+`test/promoted-consumer-real-tree-boundary.test.mjs`).
+
+On the host itself, `docs/evidence/host-probe-0.3.0-rc.1-tool-surface.json` is a
+bounded extract of a read-only probe that ran inside a real `0.3.0-rc.1` boot:
+`getAll` present, `schemas` absent, `execute` present, the catalogue read
+through `getAll` (12 `evolution_*` tools among the 16 registered, `parameters`
+detached with no private fields leaked), three real
+`ctx.tools.execute({ agent, signal, calls })` calls settled (one of them an
+unknown tool, reported as `isError: true`), and the live doctor reporting
+`runtime.capabilities` ok with `toolCatalogue: "getAll"` and
+`runtime.internal-api` ok. The probe records host surfaces, not this bundle's
+version, so it is not restated as a per-version claim.
+
+Known boundary of the Desktop evidence: the only Desktop application installed
+on the machine used for this release is `0.2.2-rc.5`, so
+`docs/evidence/desktop-builtin-cli-0.2.2-rc.5-dsh-evolution-0.3.0.json` proves
+that this release still installs on that runtime with no exemption — it does
+**not** prove anything about a `0.3.0-rc.1` Desktop build. The Desktop CLI
+resolves host modules from its own asar-packed runtime, so on that path
+`host.modules` stays `not-evaluated` (`host-package-root-unavailable`) and
+`host.composition` stays `not-evaluated` (profile not fully initialized); the
+nine `docs/evidence/dsh-<host>.json` runs remain the module-level evidence.
+
 <a id="the-upstream-hmr-transaction-gap-on-022-rc1"></a>
 ### The upstream HMR transaction gap on `0.2.2-rc.1` through `0.2.2-rc.5`
 
@@ -561,7 +606,8 @@ context-member resolution.
 | `ctx.events._hooks` | private (underscore) | listener inventory | **none exists** - see below |
 | `Fiber.getEffects()`, `Fiber.state/uid/inject/store/inertia` | public - documented members of the exported `Fiber` class | lifecycle state, dependencies, effect labels | `FiberState.ACTIVE` is not importable (`const enum`, erased at runtime), so `fiberIsActive()` uses these documented fields instead of the numeric literal |
 | official Include instance state: `EntryTree.resolve/await/root`, `Entry.fiber/options/disabled` | undocumented - public members with no published stability contract | the mounted promoted row and its fiber health | `EntryTree.resolve(rowId)` instead of `EntryTree.store[rowId]`; the live root entry list has no public accessor, so the stale-tree check reads `root.data` and fails closed when it cannot |
-| `ctx.tools.schemas/get`, `dynamicCordisRunner.snapshot/define/run/stop/undefine`, `ctx.get('cordisInspect').list` | public - host service surfaces | tool surface, dynamic packages, inspect providers, and the `stop` / `undefine` receipt reasons (`DynamicCordisStopResponse`, `DynamicCordisUndefineReceipt`) that the cleanup proof reads | none needed |
+| `ctx.tools.getAll()/ctx.tools.schemas()` (visible tool catalogue), `ctx.tools.get`, `dynamicCordisRunner.snapshot/define/run/stop/undefine`, `ctx.get('cordisInspect').list` | public - host service surfaces | tool surface, dynamic packages, inspect providers, and the `stop` / `undefine` receipt reasons (`DynamicCordisStopResponse`, `DynamicCordisUndefineReceipt`) that the cleanup proof reads | none needed; the catalogue row names both methods because `0.3.0-rc.1` publishes only `getAll()` (`lib/cordis-compat.js` `TOOL_CATALOGUE_API` picks by presence and `runtime.capabilities` records the method that answered), and the entry-YAML row below names both Include codecs for the same reason |
+| official Include entry-YAML codec: `parseEntryYaml()` / `stringifyEntryYaml()` from `1.2.0`, `entryListSchema` + js-yaml up to `1.1.0` | public - both are documented exports of their own release; the older one was removed in `1.2.0`, so the two names cannot be imported statically together | the YAML dialect used to read and write the promoted composition, and which binding the mount actually resolved | `required: false`; `lib/promotion-include.js` resolves the pair or the schema once per mount, records which one in the adapter capabilities, and fails loudly with the missing export named when neither is available |
 | `ctx.get('pluginPackages').packageOf() (resolved host packages)` | public - `PluginPackages.packageOf(specifier, parentURL)`, "Locate the package named by a specifier without requiring a package export"; owner `@deepseek-ai/dsh-app-boot`; `required: false` | the exact `@deepseek-ai/dsh` / `@deepseek-ai/cordis` / `@deepseek-ai/cordis-plugin-include` versions the booted host resolved, so a publication records the host it was verified on instead of guessing from a version string or a PATH lookup | none needed; advisory, and without it host facts stay unknown so no publication or revalidation is possible (an existing promotion is never changed) |
 | `ctx.get('loader').entries() (live loader entries)` | undocumented - `EntryTree.entries()`, "Iterate entries in this tree and any nested subtrees"; a public member of the shipped loader class without a published stability contract; owner `@deepseek-ai/cordis-plugin-loader`; `required: false` | the module URLs already mounted by this profile, so the cross-entry consumer cannot mount a second instance of a row the kernel already owns (duplicate-mount precaution only) | none exists; per-record verification on the consumer-owned Include tree stays the activation authority, so losing the surface only loses the short-circuit |
 
