@@ -79,7 +79,8 @@ Desktop 是唯一的晋升权威：Trial、measure、promotion、canary 与 roll
   因此同一 profile 中一个短命会话不会覆盖另一个仍在运行会话的 `active` 报告。
   持续失败时先用 `list --json` 查看错误码与摘要，修复宿主后重启入口；真实插件失败须查明原因后显式 `reset`，让下一次启动重试一次。
   每个启动会话使用独立 composition，正常退出且证明清理后删除；崩溃残留不自动删除。状态报告只接受当前会话写入，旧 host 的迟到结果与退出记录不会覆盖新 host；启动中被取消的会话不发布失败状态。
-  宿主版本变化时记录停在 `pending-revalidation`，不会自动挂载或删除。
+  宿主版本变化时记录停在 `pending-revalidation`，不会自动挂载或删除。兼容判定只看 DSH 精确版本与 Cordis / Include 的 `major.minor`；
+  Node 版本变化不触发它（记录里的 Node 只作重验证证据）。
 - **生效时机与数据位置。** consumer 只在启动时读索引，因此新的发布在入口下次启动时生效；部署形态同时保持
   宿主 HMR 关闭（见下）。索引、撤销表与各 profile 的消费状态都在
   `$DSH_HOME/storages/evolution/shared-plugins/`；插件源码仍在 `$DSH_HOME/storages/evolution/promoted/`。
@@ -163,7 +164,7 @@ Desktop 的 `evolution_plan` 同时返回 `stablePlugins`（已发布 stable 插
 （有排序的 `nextActions`）；ACP 用既有 `evolution_desktop` 的只读 `audit` 动作调用同一份分类逻辑。检查同时覆盖两类
 已有事实：旧 stable 记录的可用性，以及共享经验里证据排序后的候选。
 
-1. `revalidate`：记录因宿主升级停在 `pending-revalidation`。`scripts/acceptance/run-revalidation.mjs`
+1. `revalidate`：记录因兼容身份变化（DSH 精确版本，或 Cordis / Include 的 `major.minor`）停在 `pending-revalidation`。`scripts/acceptance/run-revalidation.mjs`
    在数据根副本上用当前宿主启动真实 ACP / Web 入口重新验证并产出证据；先不带 `--apply`、用 `--out` 取证，
    把证据与撤销快照、索引摘要一起人工审阅，再用 `dsh-evolution-shared revalidate --evidence <json>`
    只采纳已审阅证据（采纳前需重查快照与摘要、并确认人工禁写窗口）；不修改、不重新生成、不重新晋升插件源码。
