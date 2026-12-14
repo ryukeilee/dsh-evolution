@@ -13,6 +13,11 @@ import { openSharedExperience, experienceEventId } from '../lib/shared-experienc
 import { toolFailureCode } from '../lib/experience-collector.js';
 import { planEvolutionCandidates } from '../lib/experience-plan.js';
 
+// `planEvolutionCandidates()` refuses to read a clock: `now` is a required
+// input, so this suite passes one explicit timestamp for every plan it builds
+// instead of relying on the removed `Date.now()` fallback.
+const PLANNER_NOW = Date.now();
+
 function temporary(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evolution-attribution-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -47,7 +52,7 @@ const now = () => new Date().toISOString();
 const failure = (over) => ({ key: 'knowledge:' + Math.random().toString(16).slice(2), scope: 'tool run code', failureCount: 2, occurrences: 2, lastSeen: now(), ...over });
 
 test('the planner labels a bare tool-failure counter and withholds the workflow model', () => {
-  const planned = planEvolutionCandidates({ knowledge: [failure({ problem: 'official operation failure host operation failure' })], failureMemory: [] }, { minOccurrences: 2 });
+  const planned = planEvolutionCandidates({ knowledge: [failure({ problem: 'official operation failure host operation failure' })], failureMemory: [] }, { now: PLANNER_NOW, minOccurrences: 2 });
   assert.equal(planned.candidates.length, 1);
   assert.equal(planned.candidates[0].attribution, 'unattributed');
   assert.equal(planned.candidates[0].benefitModel, undefined);
@@ -57,14 +62,14 @@ test('a code-derived failure mode or a conclusion root cause makes the target pr
   const classified = planEvolutionCandidates({
     knowledge: [failure({ scope: 'tool run code', problem: 'official operation failure code run failure' })],
     failureMemory: [],
-  }, { minOccurrences: 2 });
+  }, { now: PLANNER_NOW, minOccurrences: 2 });
   assert.equal(classified.candidates.length, 1);
   assert.equal(classified.candidates[0].attribution, 'classified');
   assert.deepEqual(classified.candidates[0].failureModes, ['code run failure']);
   const concluded = planEvolutionCandidates({
     knowledge: [failure({ scope: 'tool apply patch', strategy: JSON.stringify({ kind: 'cordis-plugin', approach: 'a', fingerprint: 'abcdef0123456789', dsh: '1', cordis: '2', evolution: '3' }), rootCause: 'patch context drifted', decision: 'no-benefit' })],
     failureMemory: [],
-  }, { minOccurrences: 2 });
+  }, { now: PLANNER_NOW, minOccurrences: 2 });
   assert.equal(concluded.candidates.length, 1);
   assert.equal(concluded.candidates[0].attribution, 'classified');
 });
@@ -103,7 +108,7 @@ test('the planner exposes a real denominator, classifies origin and names the be
       metrics: { attemptssincefailure: { sum: 40, count: 10 }, successessincefailure: { sum: 30, count: 10 } },
     }],
     failureMemory: [],
-  }, { minOccurrences: 2 });
+  }, { now: PLANNER_NOW, minOccurrences: 2 });
   const candidate = measured.candidates[0];
   assert.equal(candidate.observedAttempts, 40);
   assert.equal(candidate.observedSuccesses, 30);
@@ -118,7 +123,7 @@ test('the planner exposes a real denominator, classifies origin and names the be
       failureCount: 5, occurrences: 5, lastSeen: now(),
     }],
     failureMemory: [],
-  }, { minOccurrences: 2 });
+  }, { now: PLANNER_NOW, minOccurrences: 2 });
   assert.equal(caller.candidates.length, 0);
   assert.equal(caller.rejected[0].reason, 'caller-input');
 });
@@ -140,7 +145,7 @@ test('a caller-input failure cannot lift one actionable failure over the floor',
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   assert.equal(planned.candidates.length, 0);
   const rejected = planned.rejected.find((entry) => entry.problemKey === 'tool run code');
   assert.equal(rejected?.reason, 'insufficient-evidence');
@@ -165,7 +170,7 @@ test('a mixed target reports actionable occurrences and frequency, not the calle
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool run code');
   assert.ok(candidate, JSON.stringify(planned.rejected));
   assert.equal(candidate.occurrences, 4);
@@ -199,7 +204,7 @@ test('a newer caller-input failure does not reopen an actionable resolved target
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   assert.equal(planned.candidates.length, 0);
   assert.equal(planned.rejected.find((entry) => entry.problemKey === 'tool run code')?.reason, 'already-resolved');
 });
@@ -212,7 +217,7 @@ test('caller-input recency, regressions and refs do not raise a mixed target sco
     failureCount: 4, occurrences: 4, lastSeen: iso(10),
     metrics: { attemptssincefailure: { sum: 10, count: 4 }, successessincefailure: { sum: 6, count: 4 } },
   };
-  const plan = (extra) => planEvolutionCandidates({ knowledge: [actionable, ...extra], failureMemory: [] }, { minOccurrences: 3 });
+  const plan = (extra) => planEvolutionCandidates({ knowledge: [actionable, ...extra], failureMemory: [] }, { now: PLANNER_NOW, minOccurrences: 3 });
   const clean = plan([]).candidates.find((entry) => entry.problemKey === 'tool run code');
   const noisy = plan([{
     key: 'knowledge:args', scope: 'tool run code',
@@ -246,7 +251,7 @@ test('a rootCause-only failure stays actionable beside caller-input rows', () =>
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool run code');
   assert.ok(candidate, `the root-cause failure was discarded: ${JSON.stringify(planned.rejected)}`);
   assert.equal(candidate.attribution, 'classified');
@@ -272,7 +277,7 @@ test('a caller-input rootCause does not choose the actionable acceptance metric'
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool run code');
   assert.ok(candidate);
   assert.equal(candidate.acceptanceMetrics.some((metric) => metric.name === 'latencyMs'), false,
@@ -300,7 +305,7 @@ test('a duplicated knowledge key cannot inflate the actionable window', () => {
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool run code');
   assert.ok(candidate, JSON.stringify(planned.rejected));
   assert.equal(candidate.occurrences, 4);
@@ -326,7 +331,7 @@ test('generic untriaged counters cannot lift one actionable failure over the flo
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const rejected = planned.rejected.find((entry) => entry.problemKey === 'tool run code');
   assert.equal(rejected?.reason, 'insufficient-evidence');
   assert.equal(rejected?.occurrences, 1, 'the 100 generic counters are not actionable evidence');
@@ -350,7 +355,7 @@ test('a rootCause on one record does not attribute 100 generic counters', () => 
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const rejected = planned.rejected.find((entry) => entry.problemKey === 'tool run code');
   assert.equal(rejected?.reason, 'insufficient-evidence');
   assert.equal(rejected?.occurrences, 1, 'the rootCause applies only to its own record');
@@ -377,7 +382,7 @@ test('a smaller generic memory failure is not hidden by a larger classified one'
         failureCount: 2, occurrences: 2, lastSeen: iso(0),
       },
     ],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   // The generic row is newer, but it is not actionable; the older actionable
   // failure is already resolved, so the target must stay resolved.
   assert.equal(planned.candidates.length, 0);
@@ -405,7 +410,7 @@ test('unclassified failure conclusions stay historical, not actionable occurrenc
     ],
     failureMemory: [],
     versions,
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool run code');
   assert.ok(candidate, JSON.stringify(planned.rejected));
   assert.equal(candidate.occurrences, 4, 'the ten unclassified verdicts do not count as actionable occurrences');
@@ -429,7 +434,7 @@ test('a mixed candidate reports the actionable firstSeen, not an excluded failur
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool run code');
   assert.ok(candidate, JSON.stringify(planned.rejected));
   assert.equal(candidate.firstSeen, '2026-11-01T00:00:00.000Z');
@@ -457,7 +462,7 @@ test('a mixed degradation candidate reports the earliest loss firstSeen', () => 
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool read');
   assert.ok(candidate, JSON.stringify(planned.rejected));
   assert.equal(candidate.firstSeen, '2026-02-01T00:00:00.000Z');
@@ -480,7 +485,7 @@ test('one caller-input mode does not discard a tool target with actionable failu
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool run code');
   assert.ok(candidate, `the mixed origin discarded the target: ${JSON.stringify(planned.rejected)}`);
   // The group is no longer labelled as caller input as a whole; the excluded
@@ -505,7 +510,7 @@ test('an actionable mode beyond the first three still prevents a caller-input re
       row('knowledge:code', 'official operation failure code run failure', 6),
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool run code');
   assert.ok(candidate, `the fourth mode was dropped before classification: ${JSON.stringify(planned.rejected)}`);
   assert.equal(candidate.origin, 'unknown');
@@ -530,7 +535,7 @@ test('the classification is not bounded by the display list', () => {
       failureCount: 5, occurrences: 5, lastSeen: now,
     }],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool run code');
   assert.ok(candidate, `the 25th mode was dropped: ${JSON.stringify(planned.rejected)}`);
   assert.equal(candidate.origin, 'unknown');
@@ -540,7 +545,7 @@ test('the classification is not bounded by the display list', () => {
 test('the mixed origin does not depend on record order', () => {
   const now = new Date().toISOString();
   const row = (key, problem) => ({ key, scope: 'tool bash', problem, failureCount: 3, occurrences: 3, lastSeen: now });
-  const plan = (rows) => planEvolutionCandidates({ knowledge: rows, failureMemory: [] }, { minOccurrences: 3 });
+  const plan = (rows) => planEvolutionCandidates({ knowledge: rows, failureMemory: [] }, { now: PLANNER_NOW, minOccurrences: 3 });
   const forward = plan([
     row('knowledge:code', 'official operation failure code run failure'),
     row('knowledge:guard', 'official operation failure composition guard denied'),
@@ -571,7 +576,7 @@ test('a group whose modes are all caller input still stays rejected', () => {
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   assert.equal(planned.candidates.length, 0);
   assert.equal(planned.rejected[0].reason, 'caller-input');
 });
@@ -584,7 +589,7 @@ test('the observed rate uses the window denominator, not the all-time count', ()
       metrics: { attemptssincefailure: { sum: 40, count: 10 }, successessincefailure: { sum: 30, count: 10 } },
     }],
     failureMemory: [],
-  }, { minOccurrences: 2 });
+  }, { now: PLANNER_NOW, minOccurrences: 2 });
   assert.equal(planned.candidates[0].observedAttempts, 40);
   assert.equal(planned.candidates[0].observedFailureRate, 0.25);
 });
@@ -596,7 +601,7 @@ test('normalized failure modes are classified on their stored spelling', () => {
       failureCount: 4, occurrences: 4, lastSeen: now(),
     }],
     failureMemory: [],
-  }, { minOccurrences: 2 });
+  }, { now: PLANNER_NOW, minOccurrences: 2 });
   assert.equal(planned.candidates.length, 0);
   assert.equal(planned.rejected[0].reason, 'caller-input');
 });
@@ -608,7 +613,7 @@ test('a host-origin target does not declare a workflow benefit model', () => {
       failureCount: 5, occurrences: 5, lastSeen: now(),
     }],
     failureMemory: [],
-  }, { minOccurrences: 2 });
+  }, { now: PLANNER_NOW, minOccurrences: 2 });
   assert.equal(planned.candidates[0].origin, 'host');
   assert.equal(planned.candidates[0].benefitModel, undefined);
 });
@@ -646,7 +651,7 @@ test('caller-input beside mode-less generic failures keeps an unattributed candi
     problem: 'official operation failure invalid args',
     failureCount: 1, occurrences: 1, lastSeen: at,
   });
-  const planned = planEvolutionCandidates({ knowledge, failureMemory: [] }, { minOccurrences: 3 });
+  const planned = planEvolutionCandidates({ knowledge, failureMemory: [] }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool read');
   assert.ok(candidate, `the generic failures were discarded: ${JSON.stringify(planned.rejected)}`);
   assert.equal(candidate.attribution, 'unattributed');
@@ -677,7 +682,7 @@ test('caller-input beside generic failures keeps only the generic dedup and rece
       problem: 'official operation failure host operation failure',
       failureCount: 3, occurrences: 3, lastSeen: '2026-01-01T00:00:00.000Z', decision: 'failed',
     }],
-  }, { minOccurrences: 2 });
+  }, { now: PLANNER_NOW, minOccurrences: 2 });
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool read');
   assert.ok(candidate, `generic failures were lost: ${JSON.stringify(planned.rejected)}`);
   assert.equal(candidate.occurrences, 3, 'knowledge sum and memory max are not added together');
@@ -700,7 +705,7 @@ test('a caller-input rootCause does not classify a generic-failure candidate', (
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 2 });
+  }, { now: PLANNER_NOW, minOccurrences: 2 });
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool read');
   assert.ok(candidate, `candidate lost: ${JSON.stringify(planned.rejected)}`);
   assert.equal(candidate.attribution, 'unattributed');

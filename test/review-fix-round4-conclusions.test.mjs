@@ -11,6 +11,11 @@ import { openSharedExperience } from '../lib/shared-experience.js';
 import { planEvolutionCandidates, strategyFingerprint } from '../lib/experience-plan.js';
 import { failureMemoryExperienceRecord } from '../lib/experience-recall.js';
 
+// `planEvolutionCandidates()` refuses to read a clock: `now` is a required
+// input, so this suite passes one explicit timestamp for every plan it builds
+// instead of relying on the removed `Date.now()` fallback.
+const PLANNER_NOW = Date.now();
+
 const VERSIONS = { dsh: '0.2.2-rc.5', cordis: '4.0.0', evolution: '0.2.18' };
 const TARGET = 'tool:read';
 const STRATEGY = 'add a streaming read tool';
@@ -43,7 +48,7 @@ test('a neutral conclusion keeps a prior no-benefit verdict authoritative', (t) 
   assert.equal(found.best.knowledgeKey, negative.knowledgeKey, 'the canonical row is unchanged; only its verdict projection is restored');
   const discovered = store.discover({ window: 500 }).records.find((row) => row.key === negative.knowledgeKey);
   assert.equal(discovered.decision, 'no-benefit', 'planning sees the same restored verdict');
-  const plan = planEvolutionCandidates({ knowledge: store.discover({ window: 500 }).records, failureMemory: [], versions: VERSIONS });
+  const plan = planEvolutionCandidates({ knowledge: store.discover({ window: 500 }).records, failureMemory: [], versions: VERSIONS }, { now: PLANNER_NOW });
   assert.ok(plan.candidates.some((candidate) => candidate.provenIneffective?.some((row) => row.decision === 'no-benefit')),
     `the hard ineffectiveness gate must still see the verdict, got ${JSON.stringify(plan.rejected)}`);
 });
@@ -84,7 +89,7 @@ test('a later adoption supersedes an older negative verdict before a neutral fac
   conclusion(store, bridge, 3, { id: 'e3', decision: 'insufficient-evidence', at: '2026-11-03T00:00:00.000Z' });
   const found = store.findConclusions({ target: TARGET, strategyFingerprint: FINGERPRINT, applicability: VERSIONS });
   assert.equal(found.best.decision, 'insufficient-evidence');
-  const plan = planEvolutionCandidates({ knowledge: store.discover({ window: 500 }).records, failureMemory: [], versions: VERSIONS });
+  const plan = planEvolutionCandidates({ knowledge: store.discover({ window: 500 }).records, failureMemory: [], versions: VERSIONS }, { now: PLANNER_NOW });
   assert.equal(plan.candidates.some((candidate) => candidate.provenIneffective?.some((row) => row.decision === 'no-benefit')), false);
 });
 
@@ -97,7 +102,7 @@ test('failure memory is planned against the declared target, not its telemetry h
     result: { category: 'runtime-trial' },
     lastSeenAt: '2026-11-20T00:00:00.000Z',
   }].map((entry) => failureMemoryExperienceRecord(entry));
-  const plan = planEvolutionCandidates({ knowledge: [], failureMemory: memory, versions: VERSIONS });
+  const plan = planEvolutionCandidates({ knowledge: [], failureMemory: memory, versions: VERSIONS }, { now: PLANNER_NOW });
   assert.equal(plan.candidates.some((candidate) => /^[a-f0-9]{64}$/.test(candidate.problemKey)), false,
     `patternKey hashes must not become pseudo-problems, got ${JSON.stringify(plan.candidates.map((c) => c.problemKey))}`);
   assert.ok(plan.candidates.some((candidate) => candidate.problemKey === 'tool read'),
@@ -113,7 +118,7 @@ test('raw and canonical spellings of one problem produce a single candidate', ()
   const plan = planEvolutionCandidates({
     knowledge: [row('tool:read', 'knowledge:raw'), row('tool read', 'knowledge:canonical')],
     failureMemory: [], versions: VERSIONS,
-  });
+  }, { now: PLANNER_NOW });
   assert.deepEqual(plan.candidates.map((candidate) => candidate.problemKey), ['tool read'],
     `one problem must not split into two candidates, got ${JSON.stringify(plan.candidates.map((c) => c.problemKey))}`);
   assert.equal(plan.candidates[0].occurrences, 6, 'evidence from both spellings is combined');
@@ -125,11 +130,11 @@ test('the stored "tool missing" form is a capability gap, not caller input', () 
     failureMode: mode, occurrences: 4, failureCount: 4, lastSeen: '2026-11-20T00:00:00.000Z',
     key: `knowledge:${mode}`,
   });
-  const gap = planEvolutionCandidates({ knowledge: [row('e tool missing')], failureMemory: [], versions: VERSIONS });
+  const gap = planEvolutionCandidates({ knowledge: [row('e tool missing')], failureMemory: [], versions: VERSIONS }, { now: PLANNER_NOW });
   assert.equal(gap.rejected.some((entry) => entry.reason === 'caller-input'), false);
   assert.ok(gap.candidates.some((candidate) => candidate.origin === 'capability-gap'),
     `E_TOOL_NOT_FOUND is a capability gap, got ${JSON.stringify(gap.rejected)}`);
   // An edit-context loss is still the caller's own problem.
-  const caller = planEvolutionCandidates({ knowledge: [row('fs edit missing')], failureMemory: [], versions: VERSIONS });
+  const caller = planEvolutionCandidates({ knowledge: [row('fs edit missing')], failureMemory: [], versions: VERSIONS }, { now: PLANNER_NOW });
   assert.ok(caller.rejected.some((entry) => entry.reason === 'caller-input'));
 });

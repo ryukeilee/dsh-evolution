@@ -14,6 +14,11 @@ import { Context } from '@deepseek-ai/cordis';
 import { apply as applyCollector } from '../lib/experience-collector.js';
 import { planEvolutionCandidates } from '../lib/experience-plan.js';
 
+// `planEvolutionCandidates()` refuses to read a clock: `now` is a required
+// input, so this suite passes one explicit timestamp for every plan it builds
+// instead of relying on the removed `Date.now()` fallback.
+const PLANNER_NOW = Date.now();
+
 function temporary(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evolution-recovery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -89,7 +94,7 @@ test('five failures then five successes write a recovery fact and resolve the ta
     assert.equal(recovery.scope, 'tool read');
     assert.equal(recovery.failureCount, 0, 'a recovery is not a failure');
     assert.ok(recovery.successCount >= 1, 'a recovery is a success');
-    const plan = planEvolutionCandidates({ knowledge: records, failureMemory: [] });
+    const plan = planEvolutionCandidates({ knowledge: records, failureMemory: [] }, { now: PLANNER_NOW });
     assert.equal(plan.selected, null, 'the recovered target must not be selected');
     const rejected = plan.rejected.find((row) => row.problemKey === 'tool read');
     assert.ok(rejected, `tool read should be rejected, got ${JSON.stringify(plan)}`);
@@ -105,7 +110,7 @@ test('four successes stay in the window and keep the target a candidate', async 
   emitRun(app, agent, 'four', 5, 4);
   const records = app.get('evolutionExperience').store.discover().records;
   assert.equal(recoveryRows(records).length, 0, 'below the threshold no recovery fact is written');
-  const plan = planEvolutionCandidates({ knowledge: records, failureMemory: [] });
+  const plan = planEvolutionCandidates({ knowledge: records, failureMemory: [] }, { now: PLANNER_NOW });
   const candidate = plan.candidates.find((row) => row.problemKey === 'tool read');
   assert.ok(candidate, `tool read should still be a candidate: ${JSON.stringify(plan)}`);
 });
@@ -117,7 +122,7 @@ test('four clean successes plus one truncated success do not write a recovery fa
   app.emit('tools/result', { agent, name: 'read', callId: 'clean-truncated' }, truncatedRead());
   const records = app.get('evolutionExperience').store.discover().records;
   assert.equal(recoveryRows(records).length, 0, 'a degraded success does not count toward recovery');
-  const plan = planEvolutionCandidates({ knowledge: records, failureMemory: [] });
+  const plan = planEvolutionCandidates({ knowledge: records, failureMemory: [] }, { now: PLANNER_NOW });
   assert.ok(plan.candidates.some((row) => row.problemKey === 'tool read'),
     `tool read should still be a candidate: ${JSON.stringify(plan)}`);
 });
@@ -137,7 +142,7 @@ test('a new failure reopens the target and a second episode writes a second reco
 
     mock.timers.setTime(t0 + 2000);
     emitRun(app, agent, 'episode-2', 5, 0);
-    const reopened = planEvolutionCandidates({ knowledge: store.discover().records, failureMemory: [] });
+    const reopened = planEvolutionCandidates({ knowledge: store.discover().records, failureMemory: [] }, { now: PLANNER_NOW });
     assert.ok(reopened.candidates.some((row) => row.problemKey === 'tool read'),
       `a fresh failure must reopen the target: ${JSON.stringify(reopened.rejected)}`);
     emitRun(app, agent, 'episode-2-ok', 0, 5);
@@ -150,7 +155,7 @@ test('a new failure reopens the target and a second episode writes a second reco
     const recoveries = recoveryRows(store.discover().records);
     assert.equal(recoveries.length, 1, 'both recovery facts merge into one canonical row');
     assert.equal(recoveries[0].successCount, 2, 'the second event is counted in the same row');
-    const settled = planEvolutionCandidates({ knowledge: store.discover().records, failureMemory: [] });
+    const settled = planEvolutionCandidates({ knowledge: store.discover().records, failureMemory: [] }, { now: PLANNER_NOW });
     assert.equal(settled.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
   } finally {
     mock.timers.reset();
@@ -187,7 +192,7 @@ test('a bash non-zero exit does not count as a clean success or write recovery',
   emitBashRun(app, agent, 'bash-exit', 5, 5);
   const records = app.get('evolutionExperience').store.discover().records;
   assert.equal(recoveryRows(records).length, 0, 'a failed bash exit must not write a recovery fact');
-  const plan = planEvolutionCandidates({ knowledge: records, failureMemory: [] });
+  const plan = planEvolutionCandidates({ knowledge: records, failureMemory: [] }, { now: PLANNER_NOW });
   assert.ok(plan.candidates.some((row) => row.problemKey === 'tool bash'),
     `tool bash should still be a candidate: ${JSON.stringify(plan)}`);
 });
@@ -204,7 +209,7 @@ test('a truncated success breaks the clean streak before a recovery is durable',
   app.emit('tools/result', { agent, name: 'read', callId: 'streak-final' }, succeeded());
   const records = app.get('evolutionExperience').store.discover().records;
   assert.equal(recoveryRows(records).length, 0, 'the streak was broken by the truncated read');
-  const plan = planEvolutionCandidates({ knowledge: records, failureMemory: [] });
+  const plan = planEvolutionCandidates({ knowledge: records, failureMemory: [] }, { now: PLANNER_NOW });
   assert.ok(plan.candidates.some((row) => row.problemKey === 'tool read'),
     `tool read should still be a candidate: ${JSON.stringify(plan)}`);
 });
@@ -228,7 +233,7 @@ test('a qualifying loss stays a candidate even when a later recovery exists', as
   const records = app.get('evolutionExperience').store.discover().records;
   assert.equal(recoveryRows(records).length, 1, 'the clean streak still writes a recovery fact');
   assert.ok(records.some((row) => row.issueType === 'tool degradation'), 'the losses must be durable');
-  const plan = planEvolutionCandidates({ knowledge: pinRecoveryLater(records), failureMemory: [] });
+  const plan = planEvolutionCandidates({ knowledge: pinRecoveryLater(records), failureMemory: [] }, { now: PLANNER_NOW });
   const candidate = plan.candidates.find((row) => row.problemKey === 'tool read');
   assert.ok(candidate, `a qualifying loss must keep the target a candidate: ${JSON.stringify(plan)}`);
   assert.ok(candidate.loss && candidate.loss.occurrences >= 3, 'the loss evidence must be preserved');
@@ -276,7 +281,7 @@ test('a same-millisecond recovery waits for a later clean success and stays one 
     app.emit('tools/result', { agent, name: 'read', callId: 'clock-later' }, succeeded());
     const after = store.discover().records;
     assert.equal(recoveryRows(after).length, 1, 'the first later-millisecond clean success writes recovery');
-    const settled = planEvolutionCandidates({ knowledge: after, failureMemory: [] });
+    const settled = planEvolutionCandidates({ knowledge: after, failureMemory: [] }, { now: PLANNER_NOW });
     assert.equal(settled.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
 
     const events = store.stats().events;

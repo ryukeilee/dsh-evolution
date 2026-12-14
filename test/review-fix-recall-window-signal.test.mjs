@@ -73,3 +73,27 @@ test('a store inside the window is not reported truncated', (t) => {
   assert.equal(result.scanned, 5);
   assert.equal(result.truncated, false);
 });
+
+// `maxConsidered` is the second way a bounded read can withhold history, and it
+// is the same contract: `truncated` must say so. It used to skip the rows older
+// than the window without any signal, so `recall()` answered
+// `scanned: 3, considered: 1, truncated: false` for a store it had only read a
+// third of - a complete-looking answer, and the opposite of what the outer SQL
+// window already reports.
+test('a maxConsidered window that skipped rows is reported truncated', (t) => {
+  const store = openSharedExperience(scratch(t));
+  t.after(() => store.close());
+  for (let index = 0; index < 3; index += 1) {
+    store.recordFailure({ id: crypto.createHash('sha256').update(`narrow-${index}`).digest('hex'),
+      type: 'tool/error', code: 'HOST_OPERATION_FAILED', target: `tool:kept-${index}`, metrics: { n: index } });
+  }
+  const narrowed = store.recall({ problem: 'kept' }, { limits: { maxConsidered: 1 } });
+  assert.equal(narrowed.scanned, 3);
+  assert.equal(narrowed.considered, 1);
+  assert.equal(narrowed.truncated, true, 'the scan window withheld two rows the caller must know about');
+
+  // A window nothing was skipped from stays a complete answer.
+  const full = store.recall({ problem: 'kept' });
+  assert.equal(full.considered, 3);
+  assert.equal(full.truncated, false);
+});

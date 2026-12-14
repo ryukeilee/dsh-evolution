@@ -381,3 +381,36 @@ test('the stored conclusion body keeps the canonical scope marker the windowed r
   assert.ok(row?.body, 'one canonical row was written');
   assert.ok(row.body.includes('"scope":"plugin edge-cache"'), row.body);
 });
+
+// A canonical body that no longer parses is damaged persisted state, not an
+// absent record (AGENTS.md invariant 2), and a read that cannot vouch for the
+// store must say so instead of answering from a prefix of it (invariant 7).
+// `findConclusions()` and `discover()` used to `continue` past an unparseable
+// body, so a store that does hold this target's conclusion returned
+// `matches: []` / `records: []` with `truncated: false` - a complete-looking
+// empty answer built from a record that exists but cannot be read. `recall()`
+// already refuses the same damage, and both bounded reads now refuse it too.
+test('a matched conclusion row with a damaged body is refused, not reported absent', (t) => {
+  const root = temporary(t);
+  const store = openSharedExperience(root);
+  store.recordConclusion(conclude({ experimentId: 'exp-damaged', decision: 'no-benefit' }), ORIGIN);
+  assert.equal(store.findConclusions({ target: TARGET, applicability: VERSIONS }).matches.length, 1);
+  assert.equal(store.discover().records.length, 1);
+  store.close();
+  // Keep the row, its key, and both markers the scoped read matches on; break
+  // only the JSON. The fact is still there, it can just no longer be read.
+  const db = new DatabaseSync(path.join(root, 'experience.sqlite'));
+  t.after(() => { try { db.close(); } catch { /* closed by the test */ } });
+  const body = db.prepare('SELECT body FROM knowledge').get().body;
+  const damaged = body.slice(0, -1);
+  assert.notEqual(damaged, body, 'the fixture really changed the bytes');
+  assert.throws(() => JSON.parse(damaged), SyntaxError, 'the damaged body is not valid JSON');
+  db.prepare('UPDATE knowledge SET body=?').run(damaged);
+  db.close();
+  const reopened = openSharedExperience(root);
+  t.after(() => { try { reopened.close(); } catch { /* closed by the test */ } });
+  assert.throws(() => reopened.findConclusions({ target: TARGET, applicability: VERSIONS }),
+    /E_EXPERIENCE_CORRUPT_RECORD/, 'a matched but unreadable conclusion is not "never recorded"');
+  assert.throws(() => reopened.discover(), /E_EXPERIENCE_CORRUPT_RECORD/,
+    'discovery cannot report an empty store while it holds an unreadable fact');
+});
