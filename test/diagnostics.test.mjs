@@ -2266,6 +2266,10 @@ test('an unlistable data root is reported, never thrown out of the report', asyn
 
 test('each unlistable subdirectory is uninspectable evidence, not an empty set', async () => {
   const { home, paths } = freshHome('unlistable-children');
+  // A valid aggregate puts the domain check on the pending/orphan-staging
+  // branch, which is the only branch that reports `orphanStaging`. The staging
+  // directory itself is the unlistable path in this fixture.
+  writeDomain(paths, domainGlobal());
   for (const entry of [paths.archiveDir, paths.dockyardDir, paths.pluginRoot, paths.promotionStateDir, paths.domainStagingDir]) {
     fs.mkdirSync(path.dirname(entry), { recursive: true });
     fs.writeFileSync(entry, 'not a directory');
@@ -2277,12 +2281,13 @@ test('each unlistable subdirectory is uninspectable evidence, not an empty set',
   assert.equal(archives.evidence.listingError, 'ENOTDIR');
   assert.equal(archives.evidence.dockyard.files, null, 'the dockyard file set is unknown, not empty');
   assert.equal(archives.evidence.dockyard.jsonl, null, 'the per-file JSONL inspection is unknown, not an empty list');
-  assert.deepEqual(archives.evidence.dockyard.sealTemporaries, []);
+  assert.equal(archives.evidence.dockyard.sealTemporaries, null, 'seal temporaries are unknown, not an empty list');
   assert.ok(archives.evidence.problems.some((problem) => problem.includes('cannot be listed')));
 
   const domain = checkOf(report, 'state.domain');
   assert.equal(domain.evidence.staging, null);
   assert.equal(domain.evidence.stagingListingError, 'ENOTDIR');
+  assert.equal(domain.evidence.orphanStaging, null, 'orphan staging is unknown, not an empty list');
 
   const journal = checkOf(report, 'promotion.journal');
   assert.equal(journal.evidence.leftovers, null, 'leftovers are unknown, not an empty list');
@@ -2292,6 +2297,7 @@ test('each unlistable subdirectory is uninspectable evidence, not an empty set',
 
   const composition = checkOf(report, 'promotion.composition');
   assert.equal(composition.evidence.pluginRootListingError, 'ENOTDIR');
+  assert.equal(composition.evidence.orphanDirs, null, 'orphan plugin directories are unknown, not an empty list');
   assert.ok(composition.evidence.problems.some((problem) => problem.includes('promoted plugin root cannot be listed')));
 });
 

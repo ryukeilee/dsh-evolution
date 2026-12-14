@@ -17,6 +17,7 @@ import {
   publishSharedRecord,
   readSharedIndex,
   recordedHostForProfile,
+  sharingPaths,
   writeConsumerState,
 } from '../lib/promoted-sharing.js';
 
@@ -55,6 +56,10 @@ function run(args) {
   let json = null;
   try { json = JSON.parse(result.stdout); } catch { /* reported by callers */ }
   return { code: result.status, stdout: result.stdout, stderr: result.stderr, json };
+}
+
+async function exists(file) {
+  try { await fs.stat(file); return true; } catch { return false; }
 }
 
 test('list reports an absent index as Desktop-only', async (t) => {
@@ -170,6 +175,52 @@ test('reset reports cleared:false when no activation row matches', async (t) => 
 
   const real = run(['reset', '--data-root', env.root, '--plugin', pluginId, '--profile', 'acp', '--json']);
   assert.equal(real.json.cleared, true);
+});
+
+// A separate case rather than more assertions in the mixed one above, because
+// that fixture publishes and writes consumer state first (both take the publish
+// lock, so `.publish.lock.sqlite` legitimately exists) and ends in a successful
+// reset; the negative and positive halves would then fight over the same file.
+// The guarantee under test is about bytes and locks, not only the receipt.
+test('a reset with no matching activation row takes no publish lock and rewrites no bytes', async (t) => {
+  const env = await fixture(t);
+  const sharing = sharingPaths({ dataRoot: env.root });
+  const stateFile = sharing.statePath('acp');
+  const otherId = 'evolution-promoted-ffffffffffff';
+  const failedRow = (id) => consumerStateDocument({
+    profile: 'acp', host: env.record.host, indexUpdatedAt: '2026-01-02T00:00:00.000Z', compositionPath: null,
+    plugins: [{ id, status: 'failed', reason: 'plugin-apply-failed' }],
+  });
+  assert.equal((await publishSharedRecord({ dataRoot: env.root, pluginRoot: env.pluginRoot }, env.record)).status, 'published');
+  await writeConsumerState({ dataRoot: env.root }, 'acp', failedRow(otherId));
+  // Publishing and the state write above both take the publish lock, so setup
+  // leaves the lock database behind: the command under test starts from a root
+  // where it does not exist, so its presence afterwards can only be its own.
+  await fs.rm(sharing.lockPath, { force: true });
+  assert.equal(await exists(sharing.lockPath), false);
+  const before = HEX(await fs.readFile(stateFile));
+
+  const noMatch = run(['reset', '--data-root', env.root, '--plugin', pluginId, '--profile', 'acp', '--json']);
+  assert.equal(noMatch.code, 0, noMatch.stderr);
+  assert.equal(noMatch.json.cleared, false);
+  assert.equal(noMatch.json.detail, 'no-activation-row');
+  assert.equal(await exists(sharing.lockPath), false, 'a no-op reset must not acquire the publish session lock');
+  assert.equal(HEX(await fs.readFile(stateFile)), before, 'the consumer state document must stay byte-identical');
+
+  // Positive control: the same command on a *matching* row must still serialize
+  // under the publish lock. Without this, "no lock database" above would also
+  // pass if the write path had simply stopped locking.
+  await writeConsumerState({ dataRoot: env.root }, 'acp', failedRow(pluginId));
+  await fs.rm(sharing.lockPath, { force: true });
+  const matched = run(['reset', '--data-root', env.root, '--plugin', pluginId, '--profile', 'acp', '--json']);
+  assert.equal(matched.code, 0, matched.stderr);
+  assert.equal(matched.json.cleared, true);
+  assert.equal(await exists(sharing.lockPath), true, 'the write path still serializes under the publish session lock');
+  const cleared = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+  assert.equal(cleared.plugins.length, 1);
+  assert.equal(cleared.plugins[0].id, pluginId);
+  assert.equal(cleared.plugins[0].status, 'pending-restart');
+  assert.equal(cleared.plugins[0].reason, 'operator-reset');
 });
 
 test('revalidate adopts isolated-host evidence and refuses mismatched bytes', async (t) => {

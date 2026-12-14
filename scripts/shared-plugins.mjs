@@ -44,7 +44,11 @@
  *                                          --profile acp|web --approval <owner words>
  *   [--data-root <dir>] [--json]
  *
- * Exit codes: 0 success, 1 refused/invalid input, 2 unreadable state.
+ * Exit codes: 0 success, 1 refused/invalid input, 2 unreadable state. Refusal
+ * wins over unreadable state: a damaged index or evidence file makes
+ * `disable` / `enable` / `approve` / `supersede` / `revoke-supersede` /
+ * `revalidate` / `reset` exit 1, never 2. Only `list` reports "state could not
+ * be read" as exit 2.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -259,7 +263,9 @@ async function commandReset(options) {
   const result = await resetConsumerPluginState(paths, options.profile, pluginId);
   // `cleared` must mean a sticky failure row was actually rewritten. A no-op
   // (absent state, wrong plugin id, nothing to retry in this profile) reports
-  // the reason instead of a success receipt for a change that did not happen.
+  // the reason instead of a success receipt for a change that did not happen;
+  // it also neither rewrites the consumer state document nor acquires the
+  // publish session lock (see `resetConsumerPluginState`).
   if (!result.cleared) return { ok: true, pluginId, profile: options.profile, cleared: false, detail: result.detail ?? 'no consumer state' };
   return { ok: true, pluginId, profile: options.profile, cleared: true };
 }
