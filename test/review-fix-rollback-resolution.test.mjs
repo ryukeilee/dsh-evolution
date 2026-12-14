@@ -15,6 +15,11 @@ import path from 'node:path';
 import { openSharedExperience } from '../lib/shared-experience.js';
 import { planEvolutionCandidates, strategyFingerprint } from '../lib/experience-plan.js';
 
+// `planEvolutionCandidates()` refuses to read a clock: `now` is a required
+// input, so this suite passes one explicit timestamp for every plan it builds
+// instead of relying on the removed `Date.now()` fallback.
+const PLANNER_NOW = Date.now();
+
 function scratch(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rollback-resolution-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -49,7 +54,7 @@ function replayRollback(root) {
   event('canary-failed', 'exp-2', new Date(Date.now() + 2).toISOString());
   const knowledge = store.discover({ window: 500 }).records;
   const versions = { dsh: '0.2.2-rc.5', cordis: '4.0.0', evolution: '0.2.18' };
-  const plan = planEvolutionCandidates({ knowledge, failureMemory: [], versions });
+  const plan = planEvolutionCandidates({ knowledge, failureMemory: [], versions }, { now: PLANNER_NOW });
   return { store, knowledge, plan };
 }
 
@@ -76,7 +81,7 @@ test('the loop cannot manufacture a candidate from its own failed experiments', 
       target: 'tool:read', failureMode: 'experiment-failed' }, bridge,
     { sequence: (sequence += 1), writer: 'rollback-fixture-writer' });
   }
-  const plan = planEvolutionCandidates({ knowledge: store.discover({ window: 500 }).records, failureMemory: [] });
+  const plan = planEvolutionCandidates({ knowledge: store.discover({ window: 500 }).records, failureMemory: [] }, { now: PLANNER_NOW });
   assert.deepEqual(plan.candidates.map((candidate) => candidate.problemKey), [],
     'three failed experiments are not three observed failures of the target');
 });
@@ -89,13 +94,13 @@ test('historical experiment-failed rows in an upgraded store are not problem evi
     issueType: 'problem', failureMode: 'experiment-failure', occurrences: 3, failureCount: 3,
     lastSeen: new Date().toISOString(), key: 'knowledge:legacy-experiment-failed',
   }];
-  const plan = planEvolutionCandidates({ knowledge: legacy, failureMemory: [] });
+  const plan = planEvolutionCandidates({ knowledge: legacy, failureMemory: [] }, { now: PLANNER_NOW });
   assert.deepEqual(plan.candidates.map((candidate) => candidate.problemKey), []);
   // The same row with a real problem mode becomes a candidate: the empty result
   // above is caused by the lifecycle filter, not by a malformed fixture.
   const control = planEvolutionCandidates({
     knowledge: legacy.map((row) => ({ ...row, failureMode: 'real-tool-failure' })),
     failureMemory: [],
-  });
+  }, { now: PLANNER_NOW });
   assert.deepEqual(control.candidates.map((candidate) => candidate.problemKey), ['tool read']);
 });

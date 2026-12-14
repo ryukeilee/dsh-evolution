@@ -17,6 +17,11 @@ import { apply as applyCollector, detectDegradation } from '../lib/experience-co
 import { planEvolutionCandidates } from '../lib/experience-plan.js';
 import { withVerificationCall } from '../lib/verification-call.js';
 
+// `planEvolutionCandidates()` refuses to read a clock: `now` is a required
+// input, so this suite passes one explicit timestamp for every plan it builds
+// instead of relying on the removed `Date.now()` fallback.
+const PLANNER_NOW = Date.now();
+
 function temporary(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evolution-degradation-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -93,7 +98,7 @@ test('verification roots cannot create or recover workflow losses on the same ag
   const failure = records.find((row) => row.failureCount > 0);
   assert.equal(failure.scope, 'tool grep');
   assert.equal(failure.metrics.attemptssincefailure.sum, 1);
-  const plan = planEvolutionCandidates({ knowledge: records });
+  const plan = planEvolutionCandidates({ knowledge: records }, { now: PLANNER_NOW });
   assert.equal(plan.selected, null);
   assert.equal(plan.rejected.find((row) => row.problemKey === 'tool read').occurrences, 2);
 });
@@ -140,7 +145,7 @@ test('the planner ranks a degradation by frequency, recovery cost and recoverabi
       recoveryCalls: 1,
     });
   }
-  const planned = planEvolutionCandidates({ knowledge: store.discover().records, failureMemory: [] }, { minOccurrences: 3 });
+  const planned = planEvolutionCandidates({ knowledge: store.discover().records, failureMemory: [] }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool read');
   assert.ok(candidate, `no tool read candidate: ${JSON.stringify(planned)}`);
   assert.equal(candidate.attribution, 'classified');
@@ -181,7 +186,7 @@ test('the planner ranks a degradation by frequency, recovery cost and recoverabi
       metrics: { recoverycalls: { sum: 9, count: 3 } }, recoveryTool: 'tool:bash',
     }],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const withNoCost = planEvolutionCandidates({
     knowledge: [{
       key: 'knowledge:free', scope: 'tool read', issueType: 'tool degradation', failureMode: 'line-truncated',
@@ -189,7 +194,7 @@ test('the planner ranks a degradation by frequency, recovery cost and recoverabi
       metrics: { recoverycalls: { sum: 0, count: 3 } }, recoveryTool: '',
     }],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   assert.ok(withCost.candidates[0].score > withNoCost.candidates[0].score);
 });
 
@@ -208,7 +213,7 @@ test('cumulative recovery calls are never attributed to one recorded recovery to
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates[0];
   assert.ok(candidate);
   assert.equal(candidate.improvement, 'context-policy');
@@ -239,7 +244,7 @@ test('each loss kind keeps its own occurrence and recovery evidence', () => {
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates[0];
   assert.ok(candidate, JSON.stringify(planned.rejected));
   assert.deepEqual(candidate.loss.kinds.sort(), ['line-truncated', 'output-capped']);
@@ -269,7 +274,7 @@ test('a degradation outside the tool hook scope keeps the tool form and its exis
       metrics: { recoverycalls: { sum: 3, count: 5 } }, recoveryTool: 'tool:bash',
     }],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates[0];
   assert.ok(candidate);
   assert.equal(candidate.improvement, 'tool');
@@ -286,7 +291,7 @@ test('a degradation outside the tool hook scope keeps the tool form and its exis
       metrics: { recoverycalls: { sum: 3, count: 5 } }, recoveryTool: 'free text with spaces',
     }],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   assert.equal(invalidTool.candidates[0].improvement, 'tool');
 
   const failedRecovery = planEvolutionCandidates({
@@ -296,7 +301,7 @@ test('a degradation outside the tool hook scope keeps the tool form and its exis
       metrics: { recoverycalls: { sum: 3, count: 5 } }, recoveryStatus: 'failed', recoveryTool: 'tool:timeout',
     }],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   assert.equal(failedRecovery.candidates[0].improvement, 'tool');
   assert.equal(failedRecovery.candidates[0].baselinePath, null);
 
@@ -307,7 +312,7 @@ test('a degradation outside the tool hook scope keeps the tool form and its exis
       metrics: { recoverycalls: { sum: 3, count: 5 } }, recoveryStatus: 'observed', recoveryTool: 'timeout',
     }],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   assert.equal(bareReason.candidates[0].improvement, 'tool');
 });
 
@@ -319,7 +324,7 @@ test('an ordinary capability failure still recommends a tool, not a policy hook'
       failureCount: 5, occurrences: 5, lastSeen: new Date().toISOString(),
     }],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates[0];
   assert.ok(candidate);
   assert.equal(candidate.improvement, 'tool');
@@ -339,7 +344,7 @@ test('a loss without an observed recovery path is not promoted to a policy hook'
       metrics: { recoverycalls: { sum: 0, count: 5 } },
     }],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates[0];
   assert.ok(candidate);
   assert.equal(candidate.loss.recoverable, false);
@@ -355,7 +360,7 @@ test('a rare degradation stays rejected below the evidence floor', () => {
       metrics: { recoverycalls: { sum: 2, count: 2 } },
     }],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   assert.equal(planned.candidates.length, 0);
   assert.equal(planned.rejected[0].reason, 'insufficient-evidence');
 });
@@ -375,7 +380,7 @@ test('an unrelated caller-input error does not discard a qualifying degradation'
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool read');
   assert.ok(candidate, `the degradation was discarded: ${JSON.stringify(planned.rejected)}`);
   assert.ok(candidate.loss);
@@ -387,7 +392,7 @@ test('an unrelated caller-input error does not discard a qualifying degradation'
       failureCount: 5, occurrences: 5, lastSeen: now,
     }],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   assert.equal(pureError.candidates.length, 0);
 });
 
@@ -406,7 +411,7 @@ test('a single degradation cannot borrow unrelated errors to cross the threshold
       },
     ],
     failureMemory: [],
-  }, { minOccurrences: 3 });
+  }, { now: PLANNER_NOW, minOccurrences: 3 });
   assert.equal(planned.candidates.length, 0);
   const rejected = planned.rejected.find((entry) => entry.problemKey === 'tool read');
   assert.ok(rejected);
@@ -424,8 +429,8 @@ test('a below-threshold degradation does not change an ordinary failure candidat
     occurrences: 1, failureCount: 0, successCount: 0, lastSeen: now,
     metrics: { recoverycalls: { sum: 0, count: 1 } },
   };
-  const withLoss = planEvolutionCandidates({ knowledge: [...errors, truncation], failureMemory: [] }, { minOccurrences: 3 });
-  const without = planEvolutionCandidates({ knowledge: errors, failureMemory: [] }, { minOccurrences: 3 });
+  const withLoss = planEvolutionCandidates({ knowledge: [...errors, truncation], failureMemory: [] }, { now: PLANNER_NOW, minOccurrences: 3 });
+  const without = planEvolutionCandidates({ knowledge: errors, failureMemory: [] }, { now: PLANNER_NOW, minOccurrences: 3 });
   const candidate = withLoss.candidates.find((entry) => entry.problemKey === 'tool read');
   assert.ok(candidate);
   assert.equal(candidate.loss, null);

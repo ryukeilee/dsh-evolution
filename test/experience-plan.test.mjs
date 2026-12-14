@@ -153,9 +153,9 @@ test('plan: cross-version attempts are recorded but never verified', () => {
 });
 
 test('plan: no candidates reports the specific reason', () => {
-  assert.equal(planEvolutionCandidates({}, {}).none.reason, 'store-unavailable');
-  assert.equal(planEvolutionCandidates({ knowledge: undefined }, {}).none.reason, 'store-unavailable');
-  assert.equal(planEvolutionCandidates({ knowledge: [], failureMemory: [] }, {}).none.reason, 'no-failure-signal');
+  assert.equal(planEvolutionCandidates({}, { now: BASE }).none.reason, 'store-unavailable');
+  assert.equal(planEvolutionCandidates({ knowledge: undefined }, { now: BASE }).none.reason, 'store-unavailable');
+  assert.equal(planEvolutionCandidates({ knowledge: [], failureMemory: [] }, { now: BASE }).none.reason, 'no-failure-signal');
   const thin = planEvolutionCandidates({
     knowledge: [record({ key: 'knowledge:f1', scope: 'tool:read_file', failureCount: 1, occurrences: 1, failureMode: 'timeout' })],
   }, { now: BASE });
@@ -164,7 +164,7 @@ test('plan: no candidates reports the specific reason', () => {
   // The floor is 2: a caller cannot lower it to 1.
   const floor = planEvolutionCandidates({
     knowledge: [record({ key: 'knowledge:f1', scope: 'tool:read_file', failureCount: 1, occurrences: 1 })],
-  }, { minOccurrences: 1 });
+  }, { now: BASE, minOccurrences: 1 });
   assert.equal(floor.none.reason, 'insufficient-evidence');
 });
 
@@ -341,4 +341,39 @@ test('plan: long text and heavy groups stay inside the declared bounds', () => {
   assert.equal(plan.candidates.length, 1);
   assert.equal(plan.candidates[0].problemKey.length, EXPERIENCE_PLAN_LIMITS.maxText);
   assert.equal(plan.candidates[0].occurrences, 6);
+});
+
+// The planner's contract is "no I/O, no clock (the caller passes `now`), no
+// model". It used to fall back to `Date.now()` when `now` was omitted, which
+// made one sources-and-options input score and order differently between two
+// calls — and this planner is the authority for ranking historical failure
+// candidates, so the non-reproducibility landed exactly on the ranking. `now`
+// is now required and validated, and nothing here reads a clock.
+test('plan: a missing or non-finite `now` is refused and no clock is read', () => {
+  const knowledge = [
+    record({ key: 'knowledge:f1', scope: 'tool:read_file', failureCount: 2, occurrences: 2, failureMode: 'timeout', lastSeen: iso(BASE) }),
+  ];
+  const realNow = Date.now;
+  let clockCalls = 0;
+  Date.now = () => { clockCalls += 1; return BASE; };
+  try {
+    for (const options of [undefined, {}, { now: NaN }, { now: Infinity }, { now: -Infinity },
+      { now: '1700000000000' }, { now: null }, { now: new Date(BASE) }]) {
+      assert.throws(() => planEvolutionCandidates({ knowledge, versions: VERSIONS }, options),
+        /E_EXPERIENCE_PLAN_NOW/, `options ${JSON.stringify(options)} must be refused`);
+    }
+    // No arguments at all is refused the same way: the rule does not depend on
+    // which argument happened to be missing.
+    assert.throws(() => planEvolutionCandidates(), /E_EXPERIENCE_PLAN_NOW/);
+    assert.throws(() => planEvolutionCandidates({ knowledge, versions: VERSIONS }), /E_EXPERIENCE_PLAN_NOW/);
+    assert.equal(clockCalls, 0, 'the planner read no clock while refusing');
+    // Two identical inputs produce one identical plan: the timestamp is the
+    // caller's value, not the run's.
+    const first = planEvolutionCandidates({ knowledge, versions: VERSIONS }, { now: BASE });
+    const second = planEvolutionCandidates({ knowledge, versions: VERSIONS }, { now: BASE });
+    assert.deepEqual(first, second);
+    assert.equal(clockCalls, 0, 'the planner read no clock while planning');
+  } finally {
+    Date.now = realNow;
+  }
 });
