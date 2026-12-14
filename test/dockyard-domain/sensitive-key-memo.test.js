@@ -27,13 +27,15 @@ function writeModule(text) {
   return { dir, url: pathToFileURL(file).href };
 }
 
-// The pre-memo reference: compute every time, no cache. Verbatim from the
-// release this change is measured against.
+// The pre-memo reference: compute every time, no cache, and share the
+// production normalization and needle list verbatim. What this differential
+// isolates is the memo alone; a classifier difference between the two sides
+// would make the memo answer for a change it did not make.
 const PARTS = Object.freeze([
-  'accesstoken', 'refreshtoken', 'token', 'secret', 'credential', 'credentialref', 'apikey', 'password',
+  'accesstoken', 'refreshtoken', 'token', 'secret', 'credential', 'credentialref', 'apikey', 'password', 'privatekey',
 ]);
 function reference(key) {
-  const normalized = String(key).toLowerCase();
+  const normalized = String(key).toLowerCase().replace(/[^a-z0-9]/g, "");
   return PARTS.some((needle) => normalized.includes(needle));
 }
 
