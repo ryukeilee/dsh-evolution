@@ -342,17 +342,78 @@ test('a host that dropped a replaced private surface still reports it as satisfi
   ]);
 });
 
+// Regression: a surface whose probe accepts the wrong shape is reported as
+// answered on a host that cannot answer it. `profileContext` binds the host's own
+// `ProfileContext`, and every reader in this bundle takes exactly one field of it:
+// `lib/index.js`, `promoted-consumer.js` (`resolveConsumerProfile`),
+// `self-evolution-review.js` and the orchestrator all read `?.name` as the
+// identifier of the profile this process booted, falling back to
+// `config.profile` / `DSH_PROFILE` / `null` when it is not a usable string.
+// `isObject()` alone therefore reported the surface as satisfied for a bind that
+// carries nothing the code can use — an empty object was indistinguishable from
+// a working profile identity in `runtime.internal-api`, which is the one check
+// that exists to say whether this read works.
+test('the profile surface probes the shape its readers use, not just a bound object', () => {
+  const api = "ctx.get('profileContext') (booted profile identity)";
+  const probed = (ctx) => probeSurfaces(ctx).probes.find((probe) => probe.api === api).ok;
+  const answers = (service) => probed({ get: (name) => name === 'profileContext' ? service : undefined });
+
+  assert.equal(answers(undefined), false, 'an absent service is unavailable');
+  assert.equal(answers(null), false);
+  assert.equal(answers({}), false, 'an empty object carries no profile identity, so nothing is answered');
+  assert.equal(answers({ dir: '/home/example/.dsh/profiles/web' }), false, 'a ProfileContext without a usable name is not a profile identity');
+  assert.equal(answers({ name: '' }), false, 'an empty name is not a profile identifier');
+  assert.equal(answers({ name: '   ' }), false, 'a blank name is not a profile identifier either');
+  assert.equal(answers({ name: 42 }), false, 'the readers require a string');
+  assert.equal(answers('web'), false, 'a primitive answer is not the service');
+  assert.equal(answers({ name: 'web' }), true, 'the shape every reader uses satisfies the surface');
+
+  // Contained like every other probe: a throwing getter answers "unavailable",
+  // it does not escape the probe and does not become a lifecycle result.
+  const hostile = {};
+  Object.defineProperty(hostile, 'name', { get() { throw new Error('unreadable'); } });
+  assert.equal(answers(hostile), false);
+  const throwing = probeSurfaces({ get() { throw new Error('dependency not loaded'); } });
+  assert.equal(throwing.probes.find((probe) => probe.api === api).ok, false);
+  assert.ok(throwing.advisoryUnavailable.includes(api), 'an unreadable advisory service stays advisory, never required-unavailable');
+});
+
+// The host-service reads this bundle performs, in every spelling the sources use:
+// `ctx.get('x')`, `ctx?.get('x')`, `ctx.get?.('x')`, `ctx?.get?.('x')`, and the
+// same through an owning context (`this.ctx…`). The receiver has to end in `ctx`,
+// otherwise an unrelated map read (`composed.sections.get('dsh-evolution')`) would
+// be reported as a host service.
+const HOST_SERVICE_READ = /\b[\w$]*ctx\s*\??\.\s*get\s*(?:\?\.)?\s*\(\s*(['"])([A-Za-z][\w-]*)\1\s*\)/g;
+const hostServiceReads = (source) => [...source.matchAll(HOST_SERVICE_READ)].map((match) => match[2]);
+
+// The scan used to accept only the plain `ctx.get('<name>')` call, so the optional
+// spellings — which is how most of these reads are written, because `ctx.get` is
+// absent on some hosts — were silently outside the scan it claims to perform.
+test('the host-service scan sees every spelling of the accessor', () => {
+  assert.deepEqual(hostServiceReads([
+    "const a = ctx.get('plainService');",
+    "const b = ctx?.get('optionalReceiver');",
+    "const c = ctx.get?.('optionalMethod');",
+    "const d = ctx?.get?.('fullyOptional');",
+    "const e = this.ctx.get?.('owningContext');",
+  ].join('\n')), ['plainService', 'optionalReceiver', 'optionalMethod', 'fullyOptional', 'owningContext']);
+  // The exact shape `lib/desktop-task-host.js` uses for `agentPresets`.
+  assert.deepEqual(hostServiceReads("const presets = ctx.get?.('agentPresets') ?? null;"), ['agentPresets']);
+  assert.deepEqual(hostServiceReads("const section = composed?.sections?.get('dsh-evolution');"), [], 'a map read is not a host-service read');
+  assert.deepEqual(hostServiceReads("const p = state.positions.get('id');"), []);
+});
+
 // Regression: `lib/cordis-compat.js` is the single source of truth for the host
 // surfaces this bundle touches, and `runtime.internal-api` reports each recorded
-// entry individually. A host service the code reads through `ctx.get()` but the
-// table does not record is therefore invisible to that report: a host that drops
-// or renames it degrades the session and nothing says so. `lib/index.js` read
-// `ctx.get('profileContext')` to attribute the in-session report to the profile it
-// was booted from while every sibling host service (tools, loader,
-// pluginPackages, cordisInspect) was recorded, so the profile attribution could
-// fall back to `null` — losing the composition and per-profile version audit —
-// without a single probe turning degraded. The scan runs over the real sources,
-// so a new `ctx.get(...)` read cannot arrive without its record.
+// entry individually. A host service the code reads through the host's `get()`
+// accessor but the table does not record is therefore invisible to that report: a
+// host that drops or renames it degrades the session and nothing says so.
+// `lib/index.js` read `ctx.get('profileContext')` to attribute the in-session
+// report to the profile it was booted from while every sibling host service
+// (tools, loader, pluginPackages, cordisInspect) was recorded, so the profile
+// attribution could fall back to `null` without a single probe turning degraded.
+// The scan runs over the real sources, so a new read cannot arrive without its
+// record.
 test('every host service the bundle reads through ctx.get() is a recorded surface', async () => {
   const files = [];
   const walk = async (directory) => {
@@ -367,14 +428,14 @@ test('every host service the bundle reads through ctx.get() is a recorded surfac
   const read = new Map();
   for (const file of files) {
     const source = await fs.readFile(file, 'utf8');
-    for (const match of source.matchAll(/ctx\.get\(\s*['"]([A-Za-z][\w-]*)['"]\s*\)/g)) {
-      if (!read.has(match[1])) read.set(match[1], []);
-      read.get(match[1]).push(path.relative(repoRoot, file));
+    for (const service of hostServiceReads(source)) {
+      if (!read.has(service)) read.set(service, []);
+      read.get(service).push(path.relative(repoRoot, file));
     }
   }
 
   assert.deepEqual([...read.keys()].sort(), [
-    'cordisInspect', 'loader', 'pluginPackages', 'profileContext', 'tools',
+    'agentPresets', 'cordisInspect', 'loader', 'pluginPackages', 'profileContext', 'tools',
   ], 'the scanned host-service reads changed; review them against the recorded surfaces');
   const recorded = recordedSurfaces().map((surface) => surface.api).join('\n');
   for (const [service, sites] of read) {
