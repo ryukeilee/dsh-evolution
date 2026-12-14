@@ -381,12 +381,22 @@ test('redaction without an own __proto__ key keeps the pre-fix bytes', () => {
 // projections are what the memory port persists (lineage, strategies, proposals,
 // cycles), so an unredacted credential under another spelling reached durable
 // state and the cold archive.
-test('redaction catches every separator spelling of a credential key', () => {
-  const dropped = ['apiKey', 'api_key', 'api-key', 'API KEY', 'accessToken', 'access-token', 'refreshToken', 'refresh_token', 'privateKey', 'private_key', 'password', 'clientSecret'];
+test('redaction catches credential and auth-token spellings while preserving token metrics', () => {
+  const dropped = [
+    'apiKey', 'api_key', 'api-key', 'API KEY', 'accessToken', 'access-token', 'refreshToken', 'refresh_token',
+    'authToken', 'auth_token', 'sessionToken', 'session-token', 'idToken', 'id_token',
+    'bearerToken', 'bearer-token', 'csrfToken', 'csrf_token', 'xsrfToken', 'xsrf_token',
+    'privateKey', 'private_key', 'password', 'clientSecret',
+  ];
   for (const key of dropped) assert.deepEqual(safeValue({ [key]: 'SECRET', keep: 1 }), { keep: 1 }, key);
-  // Metric fields are not credentials and must survive: this list has no bare
-  // `token` needle, so `tokenUsage` and `tokens` are still recorded.
-  assert.deepEqual(safeValue({ tokenUsage: 42, tokens: 7, keep: 1 }), { tokenUsage: 42, tokens: 7, keep: 1 });
+  // Authentication-token names are explicit rather than a bare `token` needle,
+  // so domain metrics and their separator variants remain unchanged.
+  const metrics = {
+    tokenUsage: 42, tokens: 7, tokenCount: 6, inputTokens: 5, outputTokens: 4,
+    token_usage: 42, token_count: 6, input_tokens: 5, output_tokens: 4,
+    'token-usage': 42, 'token-count': 6, 'input-tokens': 5, 'output-tokens': 4,
+  };
+  assert.deepEqual(safeValue(metrics), metrics);
 });
 
 // The grouping key collapsed whitespace with `/\\s+/g`, a literal-backslash
