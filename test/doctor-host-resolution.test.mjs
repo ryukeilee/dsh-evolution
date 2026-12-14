@@ -2103,7 +2103,37 @@ test('a damaged consumer state is an honest operator action, not a restart', asy
   assert.doesNotMatch(check.summary, /restart the affected consumer\(s\)/i);
   // The evidence names that exact path next to the unverified status.
   assert.equal(check.evidence.consumers.acp.statePath, statePath);
+  // This report used to contradict itself: the generic degraded preamble said
+  // "a publish after the entry started needs a restart (HMR stays off)" even
+  // here, one sentence before "a restart cannot repair them". `pendingRestart`
+  // is empty, so no restart is being requested anywhere and the generic
+  // sentence (and its preamble) must stay silent.
+  assert.deepEqual(check.evidence.pendingRestart, []);
+  assert.doesNotMatch(check.remediation, /needs a restart/i);
+  assert.doesNotMatch(check.remediation, /Read the per-profile consumer state/i);
   // No weakened gate: a damaged state still offers no repair.
   assert.equal(check.recoverable, false);
   assert.equal(report.repairs.some((repair) => repair.check === 'promotion.sharing'), false);
+});
+
+// The other half of the same rule: conditionalising the preamble must not
+// delete the restart guidance where a publish really did land after the entry
+// started. The state below observed an older index, so `pendingRestart` names
+// the profile and the report has to keep asking for the restart.
+test('a consumer that loaded an older index keeps the restart guidance', async (t) => {
+  const home = doctorHome(t);
+  const plugin = sharingPlugin(home, 'eeeeeeeeeeee');
+  const record = sharingRecord(plugin, 'eeeeeeeeeeee');
+  const { shared, updatedAt } = writeSharingIndex(home, [record]);
+  writeAcpConsumerState(shared, {
+    updatedAt: '2025-12-01T00:00:00.000Z',
+    rows: [{ id: record.id, status: 'active', reason: null, sourceSha256: record.sourceSha256 }],
+  });
+
+  const report = await collectDiagnostics({ dshHome: home, home: true, probe: { skipComposition: true } });
+  const check = report.checks.find((row) => row.id === 'promotion.sharing');
+  assert.equal(check.level, 'degraded', JSON.stringify(check.evidence));
+  assert.deepEqual(check.evidence.pendingRestart, ['acp']);
+  assert.match(check.remediation, /a publish after the entry started needs a restart \(HMR stays off\)/i);
+  assert.match(check.remediation, /Restart the consumer profile\(s\) acp/);
 });
