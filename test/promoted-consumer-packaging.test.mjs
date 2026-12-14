@@ -82,7 +82,11 @@ test('setup plan reports the promoted-plugin consumer for acp and web', (t) => {
   const tarball = path.join(home, 'candidate.tgz');
   fs.writeFileSync(tarball, 'candidate bytes');
   const plan = setupPlan({ home, tarball, cli: 'dsh' });
-  assert.deepEqual(plan.map((item) => item.profile), ['desktop', 'acp', 'web']);
+  // The plan is in attempt order. The Desktop profile is Electron-managed and
+  // only its bundled CLI accepts it, so it is attempted last: a CLI that cannot
+  // manage it still configures acp and web instead of stopping with nothing
+  // installed.
+  assert.deepEqual(plan.map((item) => item.profile), ['acp', 'web', 'desktop']);
   for (const item of plan) {
     const rows = yaml.load(item.next);
     assert.equal(rows.find((row) => row.id === 'evolution-promoted-consumer').disabled, item.profile === 'desktop');

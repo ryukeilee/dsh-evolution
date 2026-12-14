@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { openSharedExperience, experienceEventId } from '../lib/shared-experience.js';
 import { normalizeKnowledgeEvent, mergeKnowledgeEntry } from '../lib/dockyard-domain/knowledge.js';
 import { managedPatch, setupPlan } from '../scripts/setup-experience.mjs';
@@ -17,6 +18,7 @@ import { composeEntries } from '@deepseek-ai/dsh-app-boot';
 import { finalizeExperienceRecall } from '../lib/experience-recall.js';
 
 const moduleUrl = new URL('../lib/shared-experience.js', import.meta.url).href;
+const repoRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 function temporary(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evolution-experience-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -211,6 +213,44 @@ test('different bytes at one development tarball path produce different official
   assert.equal(first.length, 3);
   assert.ok(first.every(item => item.artifact === first[0].artifact));
   assert.ok(!fs.existsSync(first[0].artifact), 'planning must not write a cache or profile');
+});
+
+test('setup installs the profiles a plain CLI can manage before the Electron-managed one', t => {
+  if (process.platform === 'win32') { t.skip('the stub CLI is a POSIX shell script'); return; }
+  const root = temporary(t);
+  const tarball = path.join(root, 'candidate.tgz');
+  fs.writeFileSync(tarball, 'candidate bytes');
+  // Order is the only thing that decides what is installed when one profile
+  // fails: the Desktop profile is Electron-managed and the ordinary official CLI
+  // refuses it, so attempting it first used to stop the run before acp and web.
+  assert.deepEqual(setupPlan({ home: root, tarball, cli: 'dsh' }).map((item) => item.profile), ['acp', 'web', 'desktop']);
+  const stub = path.join(root, 'stub-dsh');
+  fs.writeFileSync(stub, `#!/bin/sh
+profile=
+previous=
+for argument in "$@"; do
+  if [ "$previous" = "--profile" ]; then profile="$argument"; fi
+  previous="$argument"
+done
+if [ "$profile" = "desktop" ]; then
+  echo 'error: profile "desktop" is managed exclusively by the Electron application' >&2
+  exit 1
+fi
+mkdir -p "$DSH_HOME/profiles/$profile/node_modules/dsh-evolution" || exit 1
+printf '{"name":"dsh-evolution","version":"0.3.0"}' > "$DSH_HOME/profiles/$profile/node_modules/dsh-evolution/package.json"
+`, { mode: 0o755 });
+  const run = spawnSync(process.execPath, [
+    path.join(repoRoot, 'scripts', 'setup-experience.mjs'),
+    '--tarball', tarball, '--home', root, '--cli', stub, '--apply',
+  ], { encoding: 'utf8' });
+  assert.equal(run.status, 1);
+  // The failed profile is named, and the completed set is reported truthfully.
+  assert.match(run.stderr, /Installation stopped at desktop; completed: acp, web/);
+  for (const profile of ['acp', 'web']) {
+    assert.ok(fs.existsSync(path.join(root, 'profiles', profile, 'node_modules', 'dsh-evolution', 'package.json')),
+      `${profile} must be installed before the unmanageable profile is attempted`);
+  }
+  assert.equal(fs.existsSync(path.join(root, 'profiles', 'desktop')), false);
 });
 
 test('shared publication can recover from the authenticated bridge without trusting a foreign event', t => {

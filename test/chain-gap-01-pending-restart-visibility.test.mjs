@@ -249,7 +249,11 @@ test('an unreadable revocation table cannot be mistaken for restored eligibility
   }));
   await fs.writeFile(sharingPaths(env.cliPaths).disablePath, '{invalid\n');
   const run = runCli(['list'], env.cliPaths.dataRoot);
-  assert.equal(run.code, 0, run.stderr);
+  // `invalid` is unreadable state, which the CLI header documents as exit 2 and
+  // the doctor reports as blocking for the same files. The restart projection
+  // below is still present: `[]` means "no *provable* pending restart", which is
+  // a different fact from "the revocation table says nothing is revoked".
+  assert.equal(run.code, 2, run.stderr);
   assert.equal(run.json.disableStatus, 'invalid');
   assert.equal(run.json.consumers.acp.needsRestart, false);
   assert.deepEqual(run.json.pendingRestartProfiles, []);

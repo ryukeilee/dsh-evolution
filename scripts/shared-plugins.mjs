@@ -178,14 +178,23 @@ async function commandList(options) {
   const disable = await readDisableState(paths);
   const consumers = {};
   const consumerStates = {};
+  // "Cannot read" is not "recorded nothing": an unreadable revocation table or
+  // consumer state used to be projected as an empty set, so this report claimed
+  // `ok` and no revocations for a data root where the doctor reports the same
+  // files as blocking. Each projection is `null` when the source is unreadable
+  // and the verdict below covers both states.
+  const disableKnown = disable.status === 'ok' || disable.status === 'absent';
   for (const profile of SHARED_CONSUMER_PROFILES) {
     const state = await readConsumerState(paths, profile);
     if (state.state) consumerStates[profile] = state.state;
+    const known = state.status === 'ok' || state.status === 'absent';
     consumers[profile] = {
       status: state.status,
       updatedAt: state.state?.updatedAt ?? null,
       observedIndexUpdatedAt: state.state?.observedIndexUpdatedAt ?? null,
-      plugins: (state.state?.plugins || []).map((row) => ({ id: row.id, status: row.status, reason: row.reason ?? null, activatedAt: row.activatedAt ?? null })),
+      plugins: known
+        ? (state.state?.plugins || []).map((row) => ({ id: row.id, status: row.status, reason: row.reason ?? null, activatedAt: row.activatedAt ?? null }))
+        : null,
     };
   }
   const restartDetails = pendingRestartDetails(index.updatedAt, index.records, consumerStates, disable.entries, disable.status);
@@ -210,11 +219,17 @@ async function commandList(options) {
       host: record.host,
       source,
       revalidation: Array.isArray(record.revalidation) ? record.revalidation : [],
-      disabledProfiles: (disable.entries || []).filter((entry) => entry.pluginId === record.id).map((entry) => entry.profile),
+      disabledProfiles: disableKnown
+        ? (disable.entries || []).filter((entry) => entry.pluginId === record.id).map((entry) => entry.profile)
+        : null,
     });
   }
+  const consumersKnown = SHARED_CONSUMER_PROFILES.every((profile) => consumers[profile].plugins !== null);
   return {
-    ok: index.status === 'ok' || index.status === 'absent',
+    // Every state this report read decides the verdict, not only the index: the
+    // header documents exit code 2 for unreadable state, and the operator uses
+    // `ok`/`$?` to decide whether the snapshot is safe to compare against.
+    ok: (index.status === 'ok' || index.status === 'absent') && disableKnown && consumersKnown,
     indexPath: sharingPaths(paths).indexPath,
     indexStatus: index.status,
     disableStatus: disable.status,
@@ -242,7 +257,10 @@ async function commandReset(options) {
   const pluginId = pluginIdOf(options.plugin);
   const { resetConsumerPluginState } = await import('../lib/promoted-sharing.js');
   const result = await resetConsumerPluginState(paths, options.profile, pluginId);
-  if (!result.cleared) return { ok: true, pluginId, profile: options.profile, cleared: false, detail: 'no consumer state' };
+  // `cleared` must mean a sticky failure row was actually rewritten. A no-op
+  // (absent state, wrong plugin id, nothing to retry in this profile) reports
+  // the reason instead of a success receipt for a change that did not happen.
+  if (!result.cleared) return { ok: true, pluginId, profile: options.profile, cleared: false, detail: result.detail ?? 'no consumer state' };
   return { ok: true, pluginId, profile: options.profile, cleared: true };
 }
 
@@ -478,12 +496,22 @@ async function commandRevokeSupersede(options) {
  * Every command reports which consumer profiles have not loaded the index the
  * command just changed. The predicate is the doctor's own, so a successful
  * approve/supersede/disable/enable can never disagree with `promotion.sharing`.
+ *
+ * The projection is reported in every state, a failed verdict included: the
+ * operator reads it to decide whether a restart is still owed, and a missing
+ * key would read as "nothing pending". `pendingRestartProfiles` and
+ * `pendingRestartDetails` are therefore always arrays; `[]` means "no
+ * *provable* pending restart", which is a different fact from "this data root
+ * proves nothing is pending". `restartGuidance` stays conditional because it is
+ * the instruction text for a reason that actually exists.
  */
 async function withRestartGuidance(options, result) {
-  if (!result || result.ok === false) return result;
+  if (!result) return result;
   const paths = pathsFor(options);
   const [index, disable] = await Promise.all([readSharedIndex(paths), readDisableState(paths)]);
-  if (index.status !== 'ok' && index.status !== 'absent') return { ...result, pendingRestartProfiles: [] };
+  // An unreadable index leaves every restart reason unprovable, and the doctor
+  // reports the same file as blocking. The projection is still the same shape.
+  if (index.status !== 'ok' && index.status !== 'absent') return { ...result, pendingRestartProfiles: [], pendingRestartDetails: [] };
   const states = {};
   for (const profile of SHARED_CONSUMER_PROFILES) {
     const state = await readConsumerState(paths, profile);

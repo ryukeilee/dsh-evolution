@@ -369,9 +369,14 @@ test('setup --apply reads back every profile even when configuration fails', () 
   assert.equal(result.status, 1, `exit ${result.status}: ${result.stdout}\n${result.stderr}`);
   const json = JSON.parse(result.stdout.slice(result.stdout.indexOf('{\n  "installSummary"')));
   assert.equal(json.installSummary.profiles.length, 3, 'all target profiles are still read back');
+  // The failing profile is the last one attempted (Desktop is Electron-managed,
+  // so the profiles the ordinary CLI can manage come first), and the readback
+  // still names every target: the two completed installs stay facts, the failed
+  // configuration is the unfinished one.
   assert.equal(json.installSummary.profiles.find((row) => row.profile === 'desktop').status, 'failed');
-  assert.equal(json.installSummary.profiles.find((row) => row.profile === 'web').status, 'not-attempted');
-  assert.match(result.stderr, /unfinished profiles: /);
+  assert.equal(json.installSummary.profiles.find((row) => row.profile === 'web').status, 'completed');
+  assert.deepEqual(json.installSummary.unfinished.map((row) => row.profile), ['desktop']);
+  assert.match(result.stderr, /unfinished profiles: desktop=0\.2\.23/, 'the failed configuration is the only unfinished profile');
 });
 
 test('setup --apply reports a failed plan through the same readback, dry-run keeps failing', () => {
@@ -390,9 +395,11 @@ test('setup --apply reports a failed plan through the same readback, dry-run kee
   assert.equal(applied.status, 1);
   const json = JSON.parse(applied.stdout.slice(applied.stdout.indexOf('{\n  "installSummary"')));
   assert.match(json.installError, /Setup planning failed: Tarball required/);
-  assert.deepEqual(json.installSummary.unfinished.map((row) => row.profile), ['desktop', 'acp', 'web']);
+  // The readback uses the same attempt order as the plan, so the operator sees
+  // one order everywhere (Desktop last: it is Electron-managed).
+  assert.deepEqual(json.installSummary.unfinished.map((row) => row.profile), ['acp', 'web', 'desktop']);
   assert.ok(json.installSummary.unfinished.every((row) => row.status === 'not-attempted'));
-  assert.match(applied.stderr, /unfinished profiles: desktop=unknown, acp=unknown, web=unknown/);
+  assert.match(applied.stderr, /unfinished profiles: acp=unknown, web=unknown, desktop=unknown/);
 
   const dry = run(false);
   assert.equal(dry.status, 1, 'dry-run still rejects an invalid plan before any readback');
