@@ -7,6 +7,7 @@ import {
   PROTOCOL_VERSION,
   SCHEMA_VERSION,
   TASK_ID_PATTERN,
+  TOOL_NAME_PATTERN,
   candidateSourceDigest,
   canTransition,
   createTaskState,
@@ -127,6 +128,49 @@ test('request validation rejects unknown, unbounded, and malformed fields', () =
   assert.equal(validateTaskRequest(badPlan((plan) => { plan.requestedTargetProfiles = ['desktop']; })).ok, false);
   assert.equal(validateTaskRequest(badPlan((plan) => { plan.requestedTargetProfiles = ['acp', 'acp']; })).ok, false);
   assert.equal(validateTaskRequest(badPlan((plan) => { plan.proposal.why = 7; })).ok, false);
+});
+
+test('a colon-named tool stays refused by the request validator', () => {
+  // The protocol validates a request's *input* names, so a colon stays out even
+  // though the official tool registry accepts one: this side is deliberately
+  // stricter than the PTC refusal bridge (`lib/ptc-transport.js`), which matches
+  // names that are already registered. Widening this rule would let a plan name
+  // a tool the canary descriptor and the client's confirm path were never
+  // checked against; merging the two rules is what once dropped the `run_code`
+  // fallback for a registered colon tool.
+  assert.equal(TOOL_NAME_PATTERN.test('tool:name'), false);
+  assert.equal(TOOL_NAME_PATTERN.test('team:policy'), false);
+  assert.equal(TOOL_NAME_PATTERN.test('_text_stats'), true, 'the protocol does accept a leading underscore');
+
+  const badPlan = (mutate) => {
+    const request = validRequest();
+    const plan = structuredClone(request.plan);
+    mutate(plan);
+    return { ...request, plan };
+  };
+  const targetTool = validateTaskRequest(badPlan((plan) => { plan.verification.targetTool = 'tool:name'; }));
+  assert.equal(targetTool.ok, false);
+  assert.match(targetTool.issues.join(', '), /plan\.verification\.targetTool is invalid/);
+  const sampleTool = validateTaskRequest(badPlan((plan) => { plan.verification.samples[0].tool = 'tool:name'; }));
+  assert.equal(sampleTool.ok, false);
+  assert.match(sampleTool.issues.join(', '), /\.tool is invalid/);
+  const workloadStep = validateTaskRequest(badPlan((plan) => {
+    plan.verification.workload = {
+      kind: 'workflow', id: 'workflow-1', repetitions: 1,
+      steps: [{ name: 'tool:name', role: 'target', candidateName: 'text_stats', arguments: {}, expected: { characters: 3 } }],
+    };
+  }));
+  assert.equal(workloadStep.ok, false);
+  assert.match(workloadStep.issues.join(', '), /workload tool name is invalid/);
+  // The same request with a protocol-shaped name is accepted, so the cases above
+  // fail on the name and nothing else.
+  const accepted = validateTaskRequest(badPlan((plan) => {
+    plan.verification.workload = {
+      kind: 'workflow', id: 'workflow-1', repetitions: 1,
+      steps: [{ name: 'text_stats', role: 'target', candidateName: 'text_stats', arguments: {}, expected: { characters: 3 } }],
+    };
+  }));
+  assert.equal(accepted.ok, true, accepted.issues?.join(', '));
 });
 
 test('phase transitions are closed and terminal phases never move', () => {

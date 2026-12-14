@@ -6,6 +6,8 @@
 // keeps its original path.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Context } from '@deepseek-ai/cordis';
+import { ToolRuntime, defineTool } from '@deepseek-ai/dsh-tools';
 import {
   PTC_WRAPPED_VALUE,
   ptcDirectCallRefusal,
@@ -22,6 +24,18 @@ const refusal = (toolName, { info = { name: 'ToolNotFoundError', code: 'UNKNOWN_
   },
 });
 
+/**
+ * A real `dsh-tools` registry, so "this name is registered" is official output
+ * rather than a claim made here. The registry decides whether a refusal for a
+ * name can exist at all, so the name-syntax cases below are only meaningful
+ * against it.
+ */
+function registry() {
+  const ctx = new Context();
+  ctx.provide('systemPrompt', { tools() {}, section() {}, getSectionOrder() { return 0; } });
+  return new ToolRuntime(ctx, { mode: 'native' });
+}
+
 test('the official PTC direct-call refusal is recognized for the exact tool', () => {
   assert.notEqual(ptcDirectCallRefusal(refusal('read'), 'read'), null);
   // A host that prefixes the pipeline context still carries the same shape.
@@ -30,43 +44,98 @@ test('the official PTC direct-call refusal is recognized for the exact tool', ()
   assert.notEqual(ptcDirectCallRefusal(refusal('read', { info: undefined }), 'read'), null);
 });
 
-test('the refusal is bound to every tool name the task protocol accepts', () => {
-  // The task protocol accepts a leading underscore, so the executor's refusal
-  // for such a name must be recognized instead of becoming an ordinary tool
-  // error the host never retries through `run_code`.
+test('the refusal is bound to every name a caller can hand the bridge', () => {
+  // The Desktop host's name syntax (the task protocol) accepts a leading
+  // underscore. Rejecting it here made the host read the executor's own refusal
+  // as an ordinary tool error and never take the official `run_code` path.
   assert.notEqual(ptcDirectCallRefusal(refusal('_text_stats'), '_text_stats'), null);
   assert.notEqual(ptcDirectCallRefusal(refusal('_read'), '_read'), null);
-  // Widening the leading character must not widen the binding: a name the
-  // protocol rejects is still not a refusal this bridge can attribute.
-  assert.equal(ptcDirectCallRefusal(refusal('_read'), '../escape'), null);
-  assert.equal(ptcDirectCallRefusal(refusal('_read'), ''), null);
-  assert.equal(ptcDirectCallRefusal(refusal('_read'), '_read extra'), null);
+  // A probe names its steps by `normalizeProbeScenario`'s syntax, which accepts
+  // a colon. Importing the task protocol's pattern here refused the colon, so a
+  // scenario step naming a registered `tool:name` lost its `run_code` fallback.
+  assert.notEqual(ptcDirectCallRefusal(refusal('tool:name'), 'tool:name'), null);
+  assert.notEqual(ptcDirectCallRefusal(refusal('team:policy'), 'team:policy'), null);
+  // The binding is still exact: a refusal that names another tool is not this
+  // tool's refusal, however similar the syntax is.
+  assert.equal(ptcDirectCallRefusal(refusal('tool:other'), 'tool:name'), null);
+  assert.notEqual(ptcDirectCallRefusal(refusal('a.b-c_d'), 'a.b-c_d'), null);
 });
 
-// The bridge and the task protocol must accept exactly the same tool names: a
-// plan may only name a tool the protocol accepts, and a refusal may only be
-// attributed to a name that can appear in a plan. The two patterns drifted once
-// (this side carried a `:`), so the table is the pin: every name either side
-// refuses, the other refuses too.
-test('the protocol and the bridge accept exactly the same tool names', () => {
-  const names = [
-    // Accepted on both sides.
-    'read', '_text_stats', '_read', 'a.b-c', 'evolution_propose', 'run_code',
-    // Refused on both sides.
-    'tool:name', 'team:policy', '', ' ', 'read now', 'a/b', '../escape', '9lives',
-    '-leading-dash', 'a'.repeat(129),
+test('a name no caller can produce is still not a refusal this bridge attributes', () => {
+  // Neither caller grammar accepts these, so they cannot reach the bridge at
+  // all; the bound keeps a quoted sentence from being attributed to one.
+  const unattributable = [
+    '', ' ', 'read now', 'a/b', 'a\\b', '../escape', '.hidden', '-dash',
+    ':colon', '\ttab', 'read\u0000', 'émoji', 'a'.repeat(129),
   ];
-  for (const name of names) {
-    const accepted = TOOL_NAME_PATTERN.test(name);
-    const recognized = ptcDirectCallRefusal(refusal(name), name) !== null;
-    assert.equal(recognized, accepted,
-      `${JSON.stringify(name)}: the protocol says ${accepted ? 'accepted' : 'refused'}, the bridge says ${recognized ? 'recognized' : 'ignored'}`);
+  for (const name of unattributable) {
+    assert.equal(ptcDirectCallRefusal(refusal(name), name), null, `${JSON.stringify(name)} must not be attributed`);
   }
-  // The one name the two sides disagreed on, stated on its own so a regression
-  // names the case instead of only the table.
-  assert.equal(TOOL_NAME_PATTERN.test('tool:name'), false);
-  assert.equal(ptcDirectCallRefusal(refusal('tool:name'), 'tool:name'), null,
-    'a colon is not part of the tool-name syntax on either side');
+});
+
+// The bridge and the task protocol must stay *different* rules. The protocol
+// validates a request's input names, so it refuses a colon; the bridge matches
+// a name that is already registered, and the registry accepts a colon. Merging
+// them in either direction is a defect: importing the protocol's pattern lost
+// the `run_code` fallback for a registered colon tool, and widening the
+// protocol would let a plan name a tool the canary descriptor and the client's
+// confirm path were never checked against.
+test('the bridge accepts more names than the task protocol, on purpose', () => {
+  // Accepted by both: the protocol's grammar with no colon.
+  for (const name of ['read', '_text_stats', '_read', 'a.b-c', 'evolution_propose', 'run_code', 'UPPER']) {
+    assert.equal(TOOL_NAME_PATTERN.test(name), true, `${JSON.stringify(name)} is a protocol name`);
+    assert.notEqual(ptcDirectCallRefusal(refusal(name), name), null, `${JSON.stringify(name)} is bound by both`);
+  }
+  // Reachable only through a probe scenario: registered, and named with a colon.
+  for (const name of ['tool:name', 'team:policy', 'a:b:c']) {
+    assert.equal(TOOL_NAME_PATTERN.test(name), false, `${JSON.stringify(name)} must stay refused by the protocol`);
+    assert.notEqual(ptcDirectCallRefusal(refusal(name), name), null, `${JSON.stringify(name)} must still reach run_code`);
+  }
+  // Reachable only through the task protocol: `_`-leading is not a probe name.
+  assert.equal(TOOL_NAME_PATTERN.test('_text_stats'), true);
+  assert.notEqual(ptcDirectCallRefusal(refusal('_text_stats'), '_text_stats'), null);
+});
+
+// The end of the path the reviewer asked for: a registered colon-named tool is
+// not dropped when the executor refuses its direct call — the caller re-issues
+// the same call inside a `run_code` program, and that program reaches the tool
+// body through the official registry.
+test('a registered colon-named tool is rerouted through run_code', async () => {
+  const runtime = registry();
+  const bodies = [];
+  const dispose = runtime.register(defineTool({
+    name: 'tool:name',
+    description: 'colon-named fixture',
+    parameters: { text: { type: 'string', required: true } },
+    output: {
+      schema: { type: 'object', additionalProperties: false, properties: { characters: { type: 'integer', required: true } } },
+      render: (_args, value) => [{ type: 'text', text: String(value.characters) }],
+    },
+    async execute({ text }) {
+      bodies.push(text);
+      return { characters: text.length };
+    },
+  }));
+  assert.notEqual(runtime.get('tool:name'), undefined, 'the official registry resolves a colon name');
+
+  // The executor refuses the model-direct call; recognizing it is the whole
+  // condition for taking the official transport instead.
+  const recognized = ptcDirectCallRefusal(refusal('tool:name'), 'tool:name');
+  assert.equal(typeof recognized, 'string', 'the refusal for a registered colon name is recognized');
+
+  const program = ptcKernelCallProgram('tool:name', { text: 'abc' });
+  assert.ok(program.includes('await tools["tool:name"](args)'), 'the program addresses the tool by its registered name');
+  const runCode = new Function('tools', `return (async () => {\n${program}\n})();`);
+  const tools = new Proxy({}, { get: (_target, name) => async (args) => {
+    const definition = runtime.get(name);
+    return definition === undefined || definition === null ? undefined : definition.execute(args);
+  } });
+  const envelope = await runCode(tools);
+  assert.deepEqual(ptcWrappedEnvelope({ logs: [], result: envelope }), { [PTC_WRAPPED_VALUE]: { characters: 3 } });
+  assert.deepEqual(bodies, ['abc'], 'the registered tool body ran through the transport');
+
+  dispose();
+  assert.equal(runtime.get('tool:name'), undefined, 'the registration is the fixture\'s own');
 });
 
 test('an ordinary error quoting the refusal phrase is not recognized', () => {
