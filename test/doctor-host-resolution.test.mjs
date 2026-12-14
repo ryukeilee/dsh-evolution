@@ -2072,3 +2072,38 @@ test('an unsupported superseded-by row stays an actionable degraded activation',
     profile: 'acp', id: record.id, status: 'disabled', reason: 'superseded-by',
   }]);
 });
+
+test('a damaged consumer state is an honest operator action, not a restart', async (t) => {
+  const home = doctorHome(t);
+  const plugin = sharingPlugin(home, 'dddddddddddd');
+  const record = sharingRecord(plugin, 'dddddddddddd');
+  const { shared } = writeSharingIndex(home, [record]);
+  // A state file the consumer can never rewrite: `claimConsumerSession()`
+  // refuses to overwrite an invalid state and `dsh-evolution-shared reset`
+  // refuses it too, so a restart provably cannot repair this profile.
+  const statePath = path.join(shared, 'consumers', 'acp.json');
+  fs.writeFileSync(statePath, '{ this is not json\n');
+
+  const report = await collectDiagnostics({ dshHome: home, home: true, probe: { skipComposition: true } });
+  const check = report.checks.find((row) => row.id === 'promotion.sharing');
+  assert.equal(check.level, 'degraded', JSON.stringify(check.evidence));
+  // The fact is kept: the profile is still reported as unverified.
+  assert.deepEqual(check.evidence.unverifiedConsumers, [{ profile: 'acp', status: 'invalid' }]);
+  // The remediation has to be executable by the operator: it names the exact
+  // file the doctor read and asks for a restore-or-decide, instead of the
+  // restart the consumer refuses to honour.
+  assert.ok(check.remediation.includes(statePath), check.remediation);
+  assert.match(check.remediation, /restore it from a valid backup/i);
+  assert.match(check.remediation, /decide explicitly how to dispose of it/i);
+  assert.match(check.remediation, /a restart cannot repair/i);
+  // The provably wrong instruction is gone from both summary and remediation.
+  assert.doesNotMatch(check.remediation, /restart the consumer\(s\) with unreadable state/i);
+  assert.doesNotMatch(check.remediation, /a fresh start is needed/i);
+  assert.match(check.summary, /no restart repairs it/i);
+  assert.doesNotMatch(check.summary, /restart the affected consumer\(s\)/i);
+  // The evidence names that exact path next to the unverified status.
+  assert.equal(check.evidence.consumers.acp.statePath, statePath);
+  // No weakened gate: a damaged state still offers no repair.
+  assert.equal(check.recoverable, false);
+  assert.equal(report.repairs.some((repair) => repair.check === 'promotion.sharing'), false);
+});
