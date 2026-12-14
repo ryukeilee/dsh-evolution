@@ -266,3 +266,120 @@ test('a preset that never archived an experiment imports without an archive root
       'no archive directory is invented for a source that had none');
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+/**
+ * Round 12 (D3): a runtime without `O_NOFOLLOW` silently degraded to a plain
+ * `open`.
+ *
+ * The copy opened the source with `O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)`, so
+ * a platform that does not export the constant opened the file like any other
+ * open and followed whatever link was there. The digest mismatch that follows
+ * does not make that harmless: a failed verification deliberately preserves its
+ * staging directory, so bytes read from outside the snapshot would stay on disk.
+ * The importer now refuses the run before it resolves or creates any path. These
+ * tests pass an explicit `constants` table — the same seam every caller leaves at
+ * its default — so the refusal is exercised without touching `fs.constants`.
+ */
+const NO_NOFOLLOW_REFUSAL = /no usable O_NOFOLLOW/;
+
+test('the premise: plain O_RDONLY follows a source that was swapped for a link', async (t) => {
+  if (!fs.constants || !fs.constants.O_NOFOLLOW) {
+    t.skip('this platform has no O_NOFOLLOW, so the comparison cannot be made here');
+    return;
+  }
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'evolution-import-follow-'));
+  try {
+    const outside = path.join(root, 'outside.txt');
+    const source = path.join(root, 'EVOLUTION.md');
+    await fs.writeFile(outside, 'bytes from outside the snapshot\n');
+    await fs.writeFile(source, '# in the snapshot\n');
+    // What the scan approved, then the swap the copy must refuse.
+    await fs.unlink(source);
+    await fs.symlink(outside, source, 'file');
+    // The degraded flags the importer used to compute when the constant is
+    // missing: `undefined ?? 0` is exactly `O_RDONLY`.
+    const degraded = fs.constants.O_RDONLY | (undefined ?? 0);
+    const followed = await fs.open(source, degraded);
+    assert.equal(await followed.readFile('utf8'), 'bytes from outside the snapshot\n',
+      'without O_NOFOLLOW the open follows the link, which is why "?? 0" was a silent downgrade');
+    await followed.close();
+    // And the constant it degraded away from is what refuses it.
+    await assert.rejects(fs.open(source, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW), { code: 'ELOOP' });
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('a runtime without O_NOFOLLOW is refused before anything is staged', async () => {
+  const f = await fixture();
+  // Nothing exists yet beside the source, so every assertion below is about what
+  // the refusal did not create.
+  assert.deepEqual((await fs.readdir(f.root)).sort(), ['source']);
+
+  await assert.rejects(importEvolutionData({ presetSnapshot: f.source, destination: f.destination, constants: { O_RDONLY: 0 } }),
+    NO_NOFOLLOW_REFUSAL, 'a missing constant must be a named refusal, not an ordinary open');
+  // `0` is `O_RDONLY`: a host that spelled it that way would give the flag no
+  // meaning, so it is refused the same way instead of being trusted.
+  await assert.rejects(importEvolutionData({ presetSnapshot: f.source, destination: f.destination, constants: { O_RDONLY: 0, O_NOFOLLOW: 0 } }),
+    NO_NOFOLLOW_REFUSAL);
+  await assert.rejects(importEvolutionData({ presetSnapshot: f.source, destination: f.destination, constants: { O_RDONLY: 0, O_NOFOLLOW: 'not-a-flag' } }),
+    NO_NOFOLLOW_REFUSAL);
+
+  assert.deepEqual((await fs.readdir(f.root)).sort(), ['source'],
+    'the refusal happens before the destination parent, the lock or the stage directory exists');
+  await assert.rejects(fs.access(f.destination), { code: 'ENOENT' });
+  await assert.rejects(fs.access(`${f.destination}.migration.lock`), { code: 'ENOENT' });
+
+  // A repeat import that would have been `already-imported` is refused too: the
+  // platform cannot import safely, so it must not report a completed migration.
+  const originalOpen = fs.open;
+  const numericFlags = [];
+  fs.open = async function observedOpen(target, flags, ...rest) {
+    if (typeof flags === 'number') numericFlags.push(flags);
+    return originalOpen.call(fs, target, flags, ...rest);
+  };
+  let imported;
+  try {
+    imported = await importEvolutionData({ presetSnapshot: f.source, destination: f.destination });
+    await assert.rejects(importEvolutionData({ presetSnapshot: f.source, destination: f.destination, constants: { O_RDONLY: 0 } }), NO_NOFOLLOW_REFUSAL);
+  } finally { fs.open = originalOpen; }
+  assert.equal(imported.status, 'imported');
+  // With the platform's own constants every copy is still opened with the flag
+  // combined into the numeric flags, unchanged by this refusal.
+  assert.ok(numericFlags.length > 0, 'the copies must still open their source with numeric flags');
+  for (const flags of numericFlags) assert.equal(flags & fs.constants.O_NOFOLLOW, fs.constants.O_NOFOLLOW,
+    'every source copy is still opened with O_NOFOLLOW in force');
+});
+
+test('a source swapped for a link during the copy is still refused as a symlink', async (t) => {
+  if (!fs.constants || !fs.constants.O_NOFOLLOW) {
+    t.skip('this platform has no O_NOFOLLOW, so the copy cannot be exercised');
+    return;
+  }
+  const f = await fixture();
+  const outside = path.join(f.root, 'outside.txt');
+  await fs.writeFile(outside, 'bytes from outside the snapshot\n');
+  const swapped = path.join(f.source, 'EVOLUTION.md');
+  const originalOpen = fs.open;
+  let swapper = false;
+  // The scan has already digested the real file; the swap lands in the window
+  // between the scan and the copy's own open, which is the window the flag covers.
+  fs.open = async function swapBeforeCopyOpen(target, flags, ...rest) {
+    if (!swapper && typeof flags === 'number' && String(target) === swapped) {
+      swapper = true;
+      await fs.unlink(swapped);
+      await fs.symlink(outside, swapped, 'file');
+    }
+    return originalOpen.call(fs, target, flags, ...rest);
+  };
+  let error = null;
+  try { await importEvolutionData({ presetSnapshot: f.source, destination: f.destination }); }
+  catch (thrown) { error = thrown; }
+  finally {
+    fs.open = originalOpen;
+    await fs.unlink(swapped).catch(() => {});
+    await fs.writeFile(swapped, '# Existing protocol\n');
+  }
+  assert.equal(swapper, true, 'the swap must have happened before the copy opened the source');
+  assert.match(String(error?.message), /Source symlink refused/,
+    'the existing ELOOP refusal is unchanged: a followed link is never silently copied');
+  await assert.rejects(fs.access(f.destination), { code: 'ENOENT' });
+});

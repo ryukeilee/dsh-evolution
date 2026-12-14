@@ -38,17 +38,43 @@ async function writeFully(handle, bytes) {
 }
 
 /**
+ * The flags a legacy source is opened with at copy time.
+ *
+ * `O_NOFOLLOW` is what keeps the scan's symlink refusal in force while the bytes
+ * are read: with plain `O_RDONLY` a source swapped for a link after the scan is
+ * followed, and the resulting digest mismatch does not clean up — a failed
+ * verification deliberately preserves its staging directory, so bytes read from
+ * outside the snapshot would stay on disk. Writing `?? 0` therefore turned a
+ * missing constant into a silent downgrade to `open`, which is not acceptable
+ * for a path that refuses links everywhere else. The refusal is mandatory: a
+ * runtime without the constant is rejected before anything is staged.
+ *
+ * `constants` is a parameter only so that refusal can be exercised on a platform
+ * that does provide `O_NOFOLLOW`; every caller in this module passes the default.
+ */
+function sourceOpenFlags(constants = fs.constants) {
+  const { O_RDONLY, O_NOFOLLOW } = constants;
+  // A platform that defines it as 0 gives it no meaning at all (0 is `O_RDONLY`,
+  // i.e. "follow whatever is there"), so it counts as absent.
+  if (!Number.isInteger(O_NOFOLLOW) || O_NOFOLLOW === 0) {
+    throw new Error(`Refusing to import: this platform has no usable O_NOFOLLOW, so a legacy source swapped for a symbolic link after the scan would be followed instead of refused. Nothing was staged; run the import on a platform that can open a source without following links.`);
+  }
+  return O_RDONLY | O_NOFOLLOW;
+}
+
+/**
  * Copy `source` to a new `output` while hashing the bytes actually read.
  *
  * The digest therefore describes the copy, not a separate earlier read: the
  * source is opened once, its bytes are never held, and the caller still compares
  * this digest and a read-back of `output` against the digest recorded when the
- * source was scanned. `O_NOFOLLOW` keeps the scan's symlink refusal in force at
- * copy time, so a source swapped for a link is refused instead of followed.
+ * source was scanned. `flags` carries `O_NOFOLLOW`, which keeps the scan's
+ * symlink refusal in force at copy time, so a source swapped for a link is
+ * refused instead of followed.
  */
-async function copyWithDigest(source, output) {
+async function copyWithDigest(source, output, flags) {
   let input;
-  try { input = await fs.open(source, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)); }
+  try { input = await fs.open(source, flags); }
   catch (error) {
     if (error?.code === 'ELOOP') throw new Error(`Source symlink refused: ${source}`);
     throw error;
@@ -128,7 +154,11 @@ function canonicalPathSync(target) {
   }
 }
 
-export async function importEvolutionData({ presetSnapshot, dockyardSnapshot, destination }) {
+export async function importEvolutionData({ presetSnapshot, dockyardSnapshot, destination, constants = fs.constants }) {
+  // Decided before any path is resolved or created: a platform that cannot refuse
+  // a link at copy time cannot import safely, and finding that out after the stage
+  // directory exists would leave a partial copy of the snapshot behind.
+  const sourceFlags = sourceOpenFlags(constants);
   presetSnapshot = path.resolve(presetSnapshot);
   destination = path.resolve(destination);
   // This is a filesystem-identity guard, not a string guard. The source root can
@@ -242,7 +272,7 @@ export async function importEvolutionData({ presetSnapshot, dockyardSnapshot, de
       await fs.mkdir(path.dirname(output), { recursive: true, mode: 0o700 });
       // Both sides of the comparison are read in bounded chunks: the digest of
       // the copy (`copied`) and a read-back of what actually landed (`written`).
-      const copied = await copyWithDigest(value.source, output);
+      const copied = await copyWithDigest(value.source, output, sourceFlags);
       const written = (await digestFile(output)).sha256;
       if (copied !== value.sha256 || written !== value.sha256) throw new Error(`Import changed or failed verification: ${target}; staging preserved at ${stage}`);
     }
