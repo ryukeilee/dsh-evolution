@@ -95,6 +95,81 @@ test('a second importer that lost the race returns already-imported without stag
   await assert.rejects(fs.access(lockPath), { code: 'ENOENT' }, 'the losing importer releases the lock it took');
 });
 
+/**
+ * Run one import whose copy handles are wrapped so their closes can be counted
+ * and made to reject.
+ *
+ * `copyWithDigest` opens its source with the numeric `O_RDONLY | O_NOFOLLOW`
+ * flags and its staged target with `wx` inside the staging directory, so both are
+ * identifiable without knowing the staging name. Every handle of that shape is
+ * wrapped on every run, which makes a close observable whether or not it is
+ * faulted; `source` / `target` decide which close rejects and `read` decides
+ * whether the copy itself fails first. The migration lock is `wx` too but lives
+ * beside the destination rather than inside the staging directory, so it is left
+ * alone. Returns how many closes of each kind were attempted and the error the
+ * import reported.
+ */
+async function importWithFaultyHandles(f, { target = false, source = false, read = false } = {}) {
+  const originalOpen = fs.open;
+  const closes = { target: 0, source: 0 };
+  let readFaulted = false;
+  fs.open = async function faultyHandleOpen(file, flags, ...rest) {
+    const handle = await originalOpen.call(fs, file, flags, ...rest);
+    const kind = typeof flags === 'number' ? 'source'
+      : flags === 'wx' && String(file).includes('.migration-') ? 'target'
+        : null;
+    if (!kind) return handle;
+    return {
+      read: async (...args) => {
+        if (kind === 'source' && read && !readFaulted) { readFaulted = true; throw new Error('injected source read failure'); }
+        return handle.read(...args);
+      },
+      write: (...args) => handle.write(...args),
+      close: async () => {
+        closes[kind] += 1;
+        await handle.close();
+        if (kind === 'source' ? source : target) throw new Error(`injected ${kind} close failure`);
+      },
+    };
+  };
+  let error = null;
+  try { await importEvolutionData({ presetSnapshot: f.source, destination: f.destination }); }
+  catch (thrown) { error = thrown; }
+  finally { fs.open = originalOpen; }
+  return { error, closes };
+}
+
+test('a rejecting handle close never skips the other close or hides the first error', async () => {
+  // `copyWithDigest` releases two handles in one `finally`. Closing the target
+  // first, then the source, meant a target close that rejected skipped the source
+  // close entirely: every failed copy leaked its source descriptor. Each close is
+  // therefore contained on its own, while the first error chronologically is
+  // still the one reported.
+  const targetOnly = await importWithFaultyHandles(await fixture(), { target: true });
+  assert.equal(targetOnly.closes.target, 1);
+  assert.equal(targetOnly.closes.source, 1, 'a failing target close must not skip the source close');
+  assert.equal(targetOnly.error?.message, 'injected target close failure', 'the first close error is reported as-is');
+
+  const sourceOnly = await importWithFaultyHandles(await fixture(), { source: true });
+  assert.equal(sourceOnly.closes.source, 1);
+  assert.equal(sourceOnly.closes.target, 1, 'a failing source close must not skip the target close');
+  assert.equal(sourceOnly.error?.message, 'injected source close failure');
+
+  // Both reject: both are attempted and the target, closed first, stays the
+  // reported reason instead of being replaced by the second failure.
+  const both = await importWithFaultyHandles(await fixture(), { target: true, source: true });
+  assert.equal(both.closes.target, 1);
+  assert.equal(both.closes.source, 1);
+  assert.equal(both.error?.message, 'injected target close failure');
+
+  // A copy that already failed keeps its own reason: cleanup failures are
+  // reported only for a copy that otherwise succeeded.
+  const copyFailure = await importWithFaultyHandles(await fixture(), { target: true, source: true, read: true });
+  assert.equal(copyFailure.closes.target, 1);
+  assert.equal(copyFailure.closes.source, 1, 'a failed copy still releases both handles');
+  assert.equal(copyFailure.error?.message, 'injected source read failure', 'a close failure never replaces the reason the copy failed');
+});
+
 test('changed source conflicts without overwriting destination', async () => {
   const f = await fixture();
   await importEvolutionData({ presetSnapshot: f.source, destination: f.destination });

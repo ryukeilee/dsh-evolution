@@ -54,6 +54,7 @@ async function copyWithDigest(source, output) {
     throw error;
   }
   let target;
+  let failure = null;
   try {
     target = await fs.open(output, 'wx', 0o600);
     const sha = crypto.createHash('sha256');
@@ -65,9 +66,19 @@ async function copyWithDigest(source, output) {
       await writeFully(target, buffer.subarray(0, bytesRead));
     }
     return sha.digest('hex');
-  } finally {
-    if (target) await target.close();
-    await input.close();
+  } catch (error) { failure = error; throw error; }
+  finally {
+    // Both handles are released on every path. Closing the target used to be
+    // awaited first, so a target close that rejected skipped the source close
+    // entirely and leaked its descriptor for a copy that had already failed. Each
+    // close is now contained on its own, and the first error chronologically still
+    // wins: a cleanup failure never replaces the reason the copy failed.
+    let closeFailure = null;
+    for (const handle of [target, input]) {
+      if (!handle) continue;
+      try { await handle.close(); } catch (error) { closeFailure ??= error; }
+    }
+    if (closeFailure && !failure) throw closeFailure;
   }
 }
 const HELP = `Usage: node scripts/import-evolution-data.mjs <preset-snapshot> <destination> [dockyard-snapshot]
