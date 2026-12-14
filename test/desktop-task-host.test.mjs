@@ -1052,6 +1052,98 @@ test('a restarted host replays the functional check instead of stranding a canar
   assert.equal(state.error, null);
 });
 
+/**
+ * One canary replay fixture with two places to declare the obligation:
+ * `declared: true` writes the descriptor into the state document, `declared:
+ * false` leaves the document without it so the only same-named value in scope
+ * is the one every parsed object inherits from `Object.prototype`. Only the own
+ * field is something this host wrote.
+ */
+async function seedReplayFixture(t, { declared }) {
+  const home = temporary(t);
+  const taskId = mintTaskId();
+  const label = declared ? 'own' : 'inherited';
+  const check = { tool: 'read', arguments: { path: `/tmp/proto-${label}` }, resultPath: ['value'], expected: { ok: true } };
+  const plan = {
+    proposal: { why: 'context policy', target: `plugin:proto-${label}`, impactScope: ['runtime'], successMetrics: ['m'] },
+    composition: { name: `proto-${label}`, purpose: 'proto', code: { host: 'return {};' } },
+    verification: { functionalCheck: check, observations: 1 },
+    requestedTargetProfiles: ['acp'],
+  };
+  const kernelObligation = normalizeCanaryVerification({ ...check, observations: 1 });
+  assert.ok(kernelObligation, 'the fixture descriptor must be one the kernel normalizer accepts');
+  const descriptor = { kernel: kernelObligation, check, observations: 1 };
+  const channel = taskChannelPaths(home);
+  await fsp.mkdir(channel.inbox, { recursive: true });
+  await fsp.mkdir(channel.state, { recursive: true });
+  await fsp.writeFile(path.join(channel.inbox, `${taskId}.json`), JSON.stringify(requestFor(taskId, plan)));
+  const stateFile = path.join(channel.state, `${taskId}.json`);
+  await fsp.writeFile(stateFile, JSON.stringify({
+    schemaVersion: SCHEMA_VERSION, protocol: PROTOCOL_VERSION, taskId,
+    phase: 'canary-observing', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    experimentId: 'exp-proto-declaration', candidateSourceSha256: 'e'.repeat(64),
+    approval: { experimentId: 'exp-proto-declaration' },
+    ...(declared ? { canaryVerification: descriptor } : {}),
+  }));
+  const observed = [];
+  const phasesAtObservation = [];
+  const kernel = fakeKernel();
+  kernel.tools.set('evolution_canary_observe', {
+    execute: async (args) => {
+      observed.push(args);
+      // The replay runs while the document is still `canary-observing`; only a
+      // proven stable commit is allowed to move it.
+      phasesAtObservation.push(JSON.parse(await fsp.readFile(stateFile, 'utf8')).phase);
+      await factsWriter(home).write('exp-proto-declaration');
+      return { stable: true };
+    },
+  });
+  const ctx = fakeCtx(kernel, plan, { read: { execute: async () => ({ value: { ok: true } }) } });
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, host);
+  return { home, taskId, stateFile, descriptor, observed, phasesAtObservation, host };
+}
+
+test('a canaryVerification that only lives on the prototype is not a declaration', async (t) => {
+  const fixture = await seedReplayFixture(t, { declared: false });
+  // A state document is parsed JSON, so it inherits `Object.prototype`. This is
+  // a structurally valid descriptor in every other respect: the normalizer
+  // accepts it, and reading it off the prototype is indistinguishable from
+  // reading a declaration unless the read requires an own property.
+  const before = JSON.parse(await fsp.readFile(fixture.stateFile, 'utf8'));
+  assert.equal(Object.hasOwn(before, 'canaryVerification'), false, 'the state document declares no obligation');
+  assert.ok(normalizeCanaryVerification({ ...fixture.descriptor.check, observations: 1 }), 'the inherited descriptor is legal');
+  Object.prototype.canaryVerification = fixture.descriptor;
+  let recovered;
+  try {
+    recovered = await fixture.host.internals.recoverPreviousTasks();
+  } finally {
+    delete Object.prototype.canaryVerification;
+  }
+  assert.deepEqual(recovered, [fixture.taskId], 'the task is still recovered, just not through a functional replay');
+  assert.equal(fixture.observed.length, 0,
+    'an obligation that exists only on the prototype must not drive a canary observation');
+  assert.equal(fixture.observed.filter((args) => args.verificationKind === 'functional').length, 0);
+  const recoveredState = JSON.parse(await fsp.readFile(fixture.stateFile, 'utf8'));
+  assert.equal(recoveredState.phase, 'interrupted', 'no recoverable obligation leaves the ordinary interrupted terminal state');
+  assert.equal(recoveredState.error?.code, 'E_DESKTOP_HOST_LOST');
+  assert.equal(Object.hasOwn(recoveredState, 'canaryVerification'), false, 'the guard must not invent a declaration on disk');
+});
+
+test('the same replay still runs when the state document declares the obligation', async (t) => {
+  const fixture = await seedReplayFixture(t, { declared: true });
+  // Positive control for the own-property guard above: identical fixture, the
+  // descriptor is simply where it belongs.
+  assert.equal(Object.hasOwn(JSON.parse(await fsp.readFile(fixture.stateFile, 'utf8')), 'canaryVerification'), true);
+  assert.deepEqual(await fixture.host.internals.recoverPreviousTasks(), [fixture.taskId]);
+  assert.equal(fixture.observed.length, 1, 'the declared obligation is replayed exactly once');
+  assert.equal(fixture.observed[0].verificationKind, 'functional');
+  assert.equal(fixture.observed[0].evidence.functionalCheck.bindingDigest, fixture.descriptor.kernel.bindingDigest);
+  assert.deepEqual(fixture.phasesAtObservation, ['canary-observing'], 'the replay runs while the canary is still observing');
+  const state = await waitForState(fixture.home, fixture.taskId, (value) => value.phase === 'stable');
+  assert.equal(state.error, null);
+});
+
 test('a crash after the kernel write but before the canary state write is replayable', async (t) => {
   const home = temporary(t);
   const taskId = mintTaskId();
