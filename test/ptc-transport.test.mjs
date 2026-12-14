@@ -12,6 +12,7 @@ import {
   ptcKernelCallProgram,
   ptcWrappedEnvelope,
 } from '../lib/ptc-transport.js';
+import { TOOL_NAME_PATTERN } from '../lib/desktop-task-protocol.js';
 
 const refusal = (toolName, { info = { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' }, prefix = '' } = {}) => ({
   isError: true,
@@ -40,6 +41,32 @@ test('the refusal is bound to every tool name the task protocol accepts', () => 
   assert.equal(ptcDirectCallRefusal(refusal('_read'), '../escape'), null);
   assert.equal(ptcDirectCallRefusal(refusal('_read'), ''), null);
   assert.equal(ptcDirectCallRefusal(refusal('_read'), '_read extra'), null);
+});
+
+// The bridge and the task protocol must accept exactly the same tool names: a
+// plan may only name a tool the protocol accepts, and a refusal may only be
+// attributed to a name that can appear in a plan. The two patterns drifted once
+// (this side carried a `:`), so the table is the pin: every name either side
+// refuses, the other refuses too.
+test('the protocol and the bridge accept exactly the same tool names', () => {
+  const names = [
+    // Accepted on both sides.
+    'read', '_text_stats', '_read', 'a.b-c', 'evolution_propose', 'run_code',
+    // Refused on both sides.
+    'tool:name', 'team:policy', '', ' ', 'read now', 'a/b', '../escape', '9lives',
+    '-leading-dash', 'a'.repeat(129),
+  ];
+  for (const name of names) {
+    const accepted = TOOL_NAME_PATTERN.test(name);
+    const recognized = ptcDirectCallRefusal(refusal(name), name) !== null;
+    assert.equal(recognized, accepted,
+      `${JSON.stringify(name)}: the protocol says ${accepted ? 'accepted' : 'refused'}, the bridge says ${recognized ? 'recognized' : 'ignored'}`);
+  }
+  // The one name the two sides disagreed on, stated on its own so a regression
+  // names the case instead of only the table.
+  assert.equal(TOOL_NAME_PATTERN.test('tool:name'), false);
+  assert.equal(ptcDirectCallRefusal(refusal('tool:name'), 'tool:name'), null,
+    'a colon is not part of the tool-name syntax on either side');
 });
 
 test('an ordinary error quoting the refusal phrase is not recognized', () => {
