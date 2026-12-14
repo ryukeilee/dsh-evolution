@@ -508,10 +508,18 @@ test('revalidation runner: an aliased invocation of the frozen v1 baseline verif
     assert.equal(silentSuccess, false, `an aliased run must not report success with no output (stdout ${JSON.stringify(viaAlias.stdout)}, stderr ${JSON.stringify(viaAlias.stderr)})`);
     assert.equal(viaAlias.status, direct.status, 'the alias changes nothing about the outcome');
     // The report (or the refusal) is byte-identical once the script path is folded:
-    // the alias reaches the same verification, not a different one.
-    assert.equal(viaAlias.stdout.replace(alias, 'BASELINE'), direct.stdout.replace(baseline, 'BASELINE'),
+    // the alias reaches the same verification, not a different one. Two child
+    // processes cannot share a pid and Node prefixes its own warnings with
+    // `(node:<pid>)`, so that token is folded too - otherwise the comparison
+    // would fail on the runtime's pid rather than on the report, and a Node
+    // release that starts warning about `node:sqlite` (22.x does, 26.x does not)
+    // would make this case depend on the interpreter version.
+    const fold = (text, scriptPath) => text
+      .replace(scriptPath, 'BASELINE')
+      .replace(/\(node:\d+\)/g, '(node:PID)');
+    assert.equal(fold(viaAlias.stdout, alias), fold(direct.stdout, baseline),
       'the aliased and direct invocations print the same report');
-    assert.equal(viaAlias.stderr.replace(alias, 'BASELINE'), direct.stderr.replace(baseline, 'BASELINE'),
+    assert.equal(fold(viaAlias.stderr, alias), fold(direct.stderr, baseline),
       'the aliased and direct invocations report the same failure');
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
