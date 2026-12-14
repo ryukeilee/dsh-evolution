@@ -11,6 +11,10 @@ import crypto from 'node:crypto';
 
 import { EvolutionOrchestrator, persistEvidenceSnapshot } from '../lib/orchestrator.js';
 import { normalizeCanaryVerification } from '../lib/canary-verification.js';
+import { createDesktopTaskHost } from '../lib/desktop-task-host.js';
+import {
+  PROTOCOL_VERSION, SCHEMA_VERSION, mintTaskId, taskChannelPaths,
+} from '../lib/desktop-task-protocol.js';
 import {
   scratchRoot, promotionPaths, unitPromotionRuntime, orchestratorContext, execFor, exists, HOST_CODE,
 } from './orchestrator-durability-fixtures.mjs';
@@ -210,6 +214,60 @@ test('a descriptor field is read from its own properties, never from the prototy
 // "[undefined]", so a hole and that literal string would share one digest.
 // Array.prototype.every/some skip holes, so density is proven by walking the
 // indices with an own-property check.
+// A non-JSON object is not a JSON value, and `Object.keys()` of a Map / Date /
+// class instance is empty, so an own-keys walk accepts it and stableJson() folds
+// it into `{}` — the same bytes an empty object binds. Both production field
+// sites reach this code with an object the caller never declared (a polluted
+// `Object.prototype` can hold the WHOLE descriptor, so the normalizer cannot see
+// that it was inherited), which is why the shape rule lives inside the shared
+// validation instead of only at the call sites.
+test('a non-JSON object is rejected instead of binding as an empty object', () => {
+  const base = { tool: 'read', arguments: { path: '/tmp/x' }, observations: 1 };
+  assert.ok(normalizeCanaryVerification({ ...base, expected: {} }), 'an empty JSON object stays admissible');
+  assert.equal(normalizeCanaryVerification({ ...base, expected: new Map() }), null,
+    'a Map must not bind with the bytes of expected: {}');
+  assert.equal(normalizeCanaryVerification({ ...base, expected: new Date(0) }), null,
+    'a Date must not bind with the bytes of expected: {}');
+  class Point { constructor() { this.x = 1; } }
+  assert.equal(normalizeCanaryVerification({ ...base, expected: new Point() }), null,
+    'a class instance is not JSON even when it has own enumerable keys');
+  assert.equal(normalizeCanaryVerification({ ...base, arguments: { path: new Map() } }), null,
+    'a non-JSON object nested inside arguments is rejected');
+  assert.equal(normalizeCanaryVerification({ ...base, expected: { nested: { set: new Set([1]) } } }), null,
+    'a non-JSON object nested deeper is rejected too');
+  class Descriptor { constructor() { this.tool = 'read'; this.observations = 1; } }
+  assert.equal(normalizeCanaryVerification(new Descriptor()), null,
+    'the descriptor object itself must be a JSON object');
+  // A null-prototype object is legal JSON shape and binds the same bytes as an
+  // equivalent object literal: the prototype is not part of the identity.
+  const nullProtoArguments = Object.assign(Object.create(null), { path: '/tmp/x' });
+  const nullProto = Object.assign(Object.create(null), { tool: 'read', arguments: nullProtoArguments, observations: 1 });
+  const normalized = normalizeCanaryVerification(nullProto);
+  assert.ok(normalized, 'Object.create(null) stays admissible');
+  assert.equal(normalized.descriptor.arguments.path, '/tmp/x');
+  assert.equal(normalized.bindingDigest, normalizeCanaryVerification({ ...base }).bindingDigest,
+    'a null-prototype descriptor binds exactly like the object literal');
+});
+
+// Rejecting an inherited field must not run the declaration that is rejected:
+// `input[key]` invokes an inherited getter, so presence is proven by an
+// existence check instead of by reading a value.
+test('an inherited getter is never invoked while the descriptor is validated', () => {
+  let calls = 0;
+  const prototype = Object.create(Object.prototype);
+  Object.defineProperty(prototype, 'observations', {
+    configurable: true,
+    get() { calls += 1; return 2; },
+  });
+  const inherited = Object.assign(Object.create(prototype), { tool: 'read', arguments: { path: '/tmp/x' } });
+  assert.equal(normalizeCanaryVerification(inherited), null,
+    'a field reachable only through the prototype is not a declaration');
+  assert.equal(calls, 0, 'probing for the field must not execute the getter');
+});
+
+// The sparse-array rule above and the non-JSON rule below are two halves of one
+// contract: every accepted descriptor must be exactly representable in JSON, so
+// no two different declarations can fold onto one bindingDigest.
 test('a sparse descriptor array is rejected instead of folding a hole onto "[undefined]"', () => {
   const base = { tool: 'read', arguments: { path: '/tmp/x' }, observations: 2 };
   assert.equal(normalizeCanaryVerification({ ...base, expected: new Array(1) }), null,
@@ -336,6 +394,100 @@ test('a context-policy promotion refuses to commit without a functional-check ob
   await assert.rejects(inheritedField, /context-policy promotion requires canaryVerification/,
     'an inherited descriptor field is not a declaration and must not satisfy the obligation');
   assert.equal(record.state, 'measured', 'the inherited-field refusal also happens before any durable write');
+  // The WHOLE descriptor can be inherited, not just one field. A Map field then
+  // folds to `{}` inside the binding, which the shared normalizer now rejects;
+  // the call site additionally reads the field from the arguments object itself,
+  // so a structurally legal inherited descriptor is not a declaration either.
+  const inheritedWhole = { tool: 'read', arguments: { path: new Map() }, expected: {}, observations: 2 };
+  Object.prototype.canaryVerification = inheritedWhole;
+  let inheritedWholeCall;
+  try {
+    inheritedWholeCall = core.promote({ experimentId: record.id, confirmation: true }, exec);
+  } finally {
+    delete Object.prototype.canaryVerification;
+  }
+  await assert.rejects(inheritedWholeCall, /context-policy promotion requires canaryVerification/,
+    'a whole descriptor inherited from the prototype chain is not a declaration');
+  const inheritedLegal = { tool: 'read', arguments: { path: '/tmp/x' }, expected: {}, observations: 2 };
+  Object.prototype.canaryVerification = inheritedLegal;
+  let inheritedLegalCall;
+  try {
+    inheritedLegalCall = core.promote({ experimentId: record.id, confirmation: true }, exec);
+  } finally {
+    delete Object.prototype.canaryVerification;
+  }
+  await assert.rejects(inheritedLegalCall, /context-policy promotion requires canaryVerification/,
+    'a legal-looking inherited descriptor is still not a declared argument');
+  assert.equal(record.state, 'measured', 'neither inherited form may open the promotion state machine');
+});
+
+// The Desktop task host replays a persisted functional check through the shared
+// normalizer, and `readState()` validates schema / protocol / taskId only, so a
+// state document that never declared `canaryVerification` can inherit the whole
+// obligation from a polluted `Object.prototype`. The replay must refuse it: a
+// canary observation bound to a check the owner never declared would clear the
+// obligation (here through a Map argument that folds onto `{}`).
+test('the Desktop canary replay refuses an inherited functional-check obligation', async (t) => {
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'round4-canary-replay-'));
+  t.after(() => fsp.rm(home, { recursive: true, force: true }));
+  const taskId = mintTaskId();
+  const channel = taskChannelPaths(home);
+  const observed = [];
+  const ctx = {
+    logger: { warn() {} },
+    effect() {},
+    agents: { create: async (options) => ({ agent: { id: options.sessionId }, dispose: async () => {} }) },
+    tools: {
+      get(name) {
+        if (name === 'read') return { execute: async () => ({}) };
+        if (name === 'evolution_canary_observe') {
+          return { execute: async (args) => { observed.push(args); return { stable: true }; } };
+        }
+        return null;
+      },
+    },
+  };
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  t.after(() => host.dispose());
+  const plan = {
+    proposal: { why: 'context policy', target: 'plugin:round4-replay', impactScope: ['runtime'], successMetrics: ['m'] },
+    composition: { name: 'round4-replay', purpose: 'round4-replay', code: { host: 'return {};' } },
+    verification: { functionalCheck: { tool: 'read', arguments: { path: '/tmp/x' }, expected: {} }, observations: 1 },
+    requestedTargetProfiles: ['acp'],
+  };
+  await fsp.mkdir(channel.inbox, { recursive: true });
+  await fsp.mkdir(channel.state, { recursive: true });
+  await fsp.writeFile(path.join(channel.inbox, `${taskId}.json`), JSON.stringify({
+    schemaVersion: SCHEMA_VERSION, protocol: PROTOCOL_VERSION, taskId,
+    createdAt: new Date().toISOString(), requester: { profile: 'acp', sessionId: 'session' }, plan, cwd: os.tmpdir(),
+  }));
+  const stateFile = path.join(channel.state, `${taskId}.json`);
+  await fsp.writeFile(stateFile, JSON.stringify({
+    schemaVersion: SCHEMA_VERSION, protocol: PROTOCOL_VERSION, taskId,
+    phase: 'canary-observing', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    experimentId: 'exp-round4-replay', candidateSourceSha256: 'e'.repeat(64),
+    approval: { experimentId: 'exp-round4-replay' },
+  }));
+  // The obligation names the digest of the descriptor a Map argument folds onto,
+  // so the replay would accept the folded bytes as the owner's declaration.
+  const folded = normalizeCanaryVerification({ tool: 'read', arguments: { path: {} }, observations: 1 });
+  assert.ok(folded, 'the folded form is itself a valid descriptor, which is why it must not be reachable');
+  Object.prototype.canaryVerification = {
+    kernel: { bindingDigest: folded.bindingDigest,
+      descriptor: { tool: 'read', arguments: { path: new Map() }, observations: 1 } },
+    check: { tool: 'read', arguments: { path: new Map() } },
+    observations: 1,
+  };
+  let recovered;
+  try {
+    recovered = await host.internals.recoverPreviousTasks();
+  } finally {
+    delete Object.prototype.canaryVerification;
+  }
+  assert.deepEqual(observed, [], 'an inherited obligation must not drive a canary observation');
+  assert.deepEqual(recovered, [taskId], 'the task is recovered through the ordinary interrupted path');
+  assert.equal(JSON.parse(await fsp.readFile(stateFile, 'utf8')).phase, 'interrupted',
+    'without a declared functional check the task takes the same path as an obligation-free canary');
 });
 
 test('journals without an obligation keep the health-only canary behavior', async (t) => {
