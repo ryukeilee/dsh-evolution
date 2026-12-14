@@ -32,7 +32,7 @@
     `--install-conclusion-index`（可与 `--dry-run` / `--json` 配合）。
   - 在单个 `BEGIN IMMEDIATE` 事务内幂等创建索引；支持 schema 1 和 schema 2，不转换 schema 1，
     不改表结构/`user_version`，不写备份，不删除数据；`DROP INDEX knowledge_conclusions_recent`
-    即可回退。`--dry-run` 只读不改库。未知版本、表形状不符、同名但定义不符的索引拒绝并保留现场；
+    即可回退。`--dry-run` 只读不改库。未知版本、任一表（`events`/`knowledge`/`clock`）的列、声明类型或 STRICT/WITHOUT ROWID 形状不符、同名但定义不符的索引拒绝并保留现场；
     写锁竞争映射为 `E_EXPERIENCE_MIGRATION_BUSY`。
   - 原有 schema 1→2 迁移行为、备份、校验、`VACUUM` 与幂等契约未变。
 - 兼容性：schema 校验只检查表名（`clock,events,knowledge`）与事件表形状，不新增表；旧 baseline

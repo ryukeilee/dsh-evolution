@@ -612,6 +612,49 @@ test('offline conclusion index install refuses unknown versions, wrong shapes an
   assert.throws(() => installConclusionIndex(wrongIndexRoot, { dryRun: true }), /E_EXPERIENCE_UNKNOWN_DATABASE/);
   assert.deepEqual(indexState(databaseFile(wrongIndexRoot)), wrongIndexBefore);
 
+  const malformedShapes = [
+    {
+      name: 'schema 1 event identity is INTEGER',
+      sql: 'CREATE TABLE events (id INTEGER PRIMARY KEY, digest TEXT NOT NULL);'
+        + 'CREATE TABLE knowledge (key TEXT PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL);'
+        + 'CREATE INDEX knowledge_recent ON knowledge(revision);'
+        + 'CREATE TABLE clock (value INTEGER NOT NULL); INSERT INTO clock VALUES (0);'
+        + 'PRAGMA user_version=1;',
+    },
+    {
+      name: 'schema 2 knowledge carries an unknown column',
+      sql: 'CREATE TABLE events (id BLOB PRIMARY KEY, digest BLOB NOT NULL, CHECK (length(id) = 32 AND length(digest) = 32)) STRICT, WITHOUT ROWID;'
+        + 'CREATE TABLE knowledge (key TEXT PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL, extra TEXT);'
+        + 'CREATE INDEX knowledge_recent ON knowledge(revision);'
+        + 'CREATE TABLE clock (value INTEGER NOT NULL); INSERT INTO clock VALUES (0);'
+        + 'PRAGMA user_version=2;',
+    },
+    {
+      name: 'schema 1 clock has an unexpected column shape',
+      sql: 'CREATE TABLE events (id TEXT PRIMARY KEY, digest TEXT NOT NULL);'
+        + 'CREATE TABLE knowledge (key TEXT PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL);'
+        + 'CREATE INDEX knowledge_recent ON knowledge(revision);'
+        + 'CREATE TABLE clock (value TEXT NOT NULL); INSERT INTO clock VALUES (0);'
+        + 'PRAGMA user_version=1;',
+    },
+  ];
+  for (const shape of malformedShapes) {
+    const root = temporary(t);
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(databaseFile(root), '');
+    fs.chmodSync(databaseFile(root), 0o600);
+    const malformed = new DatabaseSync(databaseFile(root));
+    malformed.exec('PRAGMA journal_mode=WAL');
+    malformed.exec(shape.sql);
+    malformed.close();
+    const before = fs.readFileSync(databaseFile(root));
+    assert.throws(() => installConclusionIndex(root), /E_EXPERIENCE_UNKNOWN_DATABASE/, shape.name);
+    assert.throws(() => installConclusionIndex(root, { dryRun: true }), /E_EXPERIENCE_UNKNOWN_DATABASE/, shape.name);
+    assert.deepEqual(fs.readFileSync(databaseFile(root)), before, `${shape.name}: refused install changed no byte`);
+    const missingIndex = indexState(databaseFile(root));
+    assert.ok(!missingIndex.indexes.some(row => row.name === CONCLUSION_INDEX_NAME), `${shape.name}: no index installed`);
+  }
+
   const missingRoot = path.join(temporary(t), 'missing');
   const missing = installConclusionIndex(missingRoot);
   assert.equal(missing.missing, true);
