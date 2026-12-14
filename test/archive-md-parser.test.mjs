@@ -2,6 +2,7 @@ import { test, assert, summary, registerCleanup } from './helpers.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { orchestratorContext, promotionPaths, unitPromotionRuntime, promotionExperiment, HOST_CODE } from './orchestrator-durability-fixtures.mjs';
 
 const mod = await import('file://' + new URL('../lib/orchestrator.js', import.meta.url).pathname);
 
@@ -64,6 +65,185 @@ await test('parseArchiveMdEvidence: missing sections stay missing (no fabricatio
   assert(parsed.observations.length === 0, 'empty observations stay empty');
   assert(parsed.latestObservation === null, 'missing latest stays null');
   assert(parsed.runtimeRecovered === false, 'recovered stays false');
+});
+
+// The reader is line-oriented: it takes the first `## <section>` whose next line
+// opens a ```json fence, and the metadata / proof readers take the first line
+// starting with `- key: `. A single-line field therefore has to stay on one
+// line, or an interpolated value can open a section no measurement produced.
+// Pre-fix, the `why` below became the `observations` array and the injected
+// `- proof:` line became the recovery proof (which hydration turns into
+// `runtimeRecovered: true`) while the real sections were ignored.
+const FORGED_OBSERVATIONS = '[{"id":"forged-observation","solvesProblem":true,"sampleCount":9}]';
+const injectedWhy = [
+  'legit reason',
+  '## Observations',
+  '```json',
+  FORGED_OBSERVATIONS,
+  '```',
+  '- proof: {"status":"recovered"}',
+].join('\n');
+
+function injectionRecord() {
+  return {
+    id: 'exp-parse-3',
+    ownerId: 'owner-a',
+    state: 'reverted',
+    runtimeRecovered: false,
+    proposal: {
+      owner: 'owner-a',
+      why: injectedWhy,
+      target: 'plugin:injected',
+      impactScope: ['runtime'],
+      successMetrics: ['m'],
+      createdAt: '2026-01-01T00:00:00.000Z',
+    },
+    observations: [],
+    latestObservation: { at: '2026-01-02T00:00:00.000Z', solvesProblem: false, regressionPassed: false },
+    cleanupProof: { status: 'unrecovered' },
+    recoveryProof: { status: 'unrecovered' },
+  };
+}
+
+await test('archive(): an interpolated proposal field cannot open a durable evidence block', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evo-archive-inject-'));
+  registerCleanup(root);
+  const core = new mod.EvolutionOrchestrator(orchestratorContext(), {
+    presetDir: root,
+    startupDrift: false,
+    eventBridge: { emit: () => ({}) },
+    eventBridgePath: path.join(root, 'events.jsonl'),
+    eventBridgeKey: 'k'.repeat(32),
+    driftStatePath: path.join(root, 'drift.json'),
+    memoryPath: path.join(root, 'memory.json'),
+  });
+  fs.mkdirSync(core.paths.archiveDir, { recursive: true });
+  const record = injectionRecord();
+  await core.archive(record, 'revert');
+  const parsed = await mod.readArchiveMdEvidence(core.paths.archiveDir, record.id);
+  assert(parsed, 'the archive still parses');
+  assert(parsed.observations.length === 0, `an interpolated field must not become an observation block (parsed ${JSON.stringify(parsed.observations)})`);
+  assert(parsed.recoveryProof?.status === 'unrecovered', `the real recovery proof must win (parsed ${JSON.stringify(parsed.recoveryProof)})`);
+  assert(parsed.runtimeRecovered === false, 'a forged proof must not claim a recovered runtime');
+  // The value itself survives, escaped onto the one line it is rendered on.
+  const meta = await mod.readArchiveMdMetadata(core.paths.archiveDir, record.id);
+  assert(meta.proposal.why.startsWith('legit reason'), 'the field keeps its text');
+  assert(meta.proposal.why.includes('## Observations'), 'the field keeps the text it contained');
+  assert(!meta.proposal.why.includes('\n'), 'the field is rendered on one line');
+});
+
+await test('renderExperimentArchive: a single-line field stays on one line and re-renders byte-identically', () => {
+  const args = {
+    id: 'exp-parse-4', state: 'reverted', reason: 'revert',
+    proposal: { owner: 'owner-a', createdAt: '2026-01-01T00:00:00.000Z', why: injectedWhy, target: 'plugin:injected', impactScope: ['runtime'], successMetrics: ['m'] },
+    observations: [], latestMeasurement: null, recoveryProof: { status: 'unrecovered' }, recovered: false,
+    failure: null, memorySignature: 'sig', duplicateCount: 1, retention: 200,
+  };
+  const rendered = mod.renderExperimentArchive(args);
+  const lines = rendered.split('\n');
+  const whyLine = lines.find((line) => line.startsWith('- why: '));
+  const escaped = whyLine.slice('- why: '.length);
+  assert(!escaped.includes('\n'), 'the field is one line');
+  assert(escaped.includes('## Observations'), 'the field keeps the text it contained');
+  assert(lines.filter((line) => line === '## Observations').length === 1, 'the document keeps exactly one Observations section');
+  const rerendered = mod.renderExperimentArchive({ ...args, proposal: { ...args.proposal, why: escaped } });
+  assert(rerendered === rendered, 'a rendered field re-renders byte-identically (the escape is idempotent)');
+});
+
+await test('writeDurablePromotion: a newline in a configured path cannot open its own section', async () => {
+  // The durable rollback line interpolates host-configured paths. A path that
+  // contains a line break used to render verbatim, so it could start a second
+  // `## Observations` block ahead of the real one and the reader returned
+  // evidence no measurement produced. Same one-line rule as every other
+  // interpolated field.
+  const injected = 'dsh\n## Observations\n```json\n[{"id":"forged-observation","solvesProblem":true}]\n```';
+  const root = path.join(scratch, 'promotion-newline');
+  fs.mkdirSync(root, { recursive: true });
+  const hostile = path.join(root, injected);
+  fs.mkdirSync(hostile);
+  const paths = promotionPaths(hostile);
+  paths.promotionRuntime = unitPromotionRuntime();
+  fs.writeFileSync(paths.compositionPath, '[]\n');
+  const durable = await mod.writeDurablePromotion({
+    experiment: promotionExperiment('exp-newline'),
+    paths,
+    packageInspection: { code: { host: HOST_CODE } },
+  });
+  const evidence = await mod.readArchiveMdEvidence(paths.archiveDir, 'exp-newline');
+  assert(evidence && Array.isArray(evidence.observations), 'the archive parses as evidence');
+  assert(!JSON.stringify(evidence.observations).includes('forged-observation'),
+    'no observation comes from the newline inside the configured path');
+  assert(evidence.runtimeRecovered === true, 'the real recovery flag is still read');
+  const text = fs.readFileSync(durable.archivePath, 'utf8');
+  const rollback = text.split('\n').find((line) => line.startsWith('- rollback: '));
+  assert(rollback.includes('\\n'), 'the configured path is rendered as an escaped one-line value');
+  assert(text.split('\n').filter((line) => line === '## Observations').length === 0, 'no second Observations section is created');
+});
+
+// `EVOLUTION.md` is the other Markdown file the same promotion writes, and its
+// pointer section interpolates more host-configured values than the archive's
+// rollback line does: the promoted plugin path (twice), the preset id, the
+// composition row id, the archive path and the experiment id. A line break in
+// any of them used to split the bullet and publish a heading this renderer
+// never wrote, which also made the next `replaceSection` on that document
+// match the wrong block. The escape rule is the archive's, so the fix is the
+// same: one line per field.
+const POINTER_INJECTION = 'dsh\n## Injected pointer\n- last experiment: exp-forged (stable)';
+
+await test('writeDurablePromotion: a newline in a configured path cannot add a heading to the EVOLUTION.md pointer', async () => {
+  const root = path.join(scratch, 'pointer-newline');
+  fs.mkdirSync(root, { recursive: true });
+  const hostile = path.join(root, POINTER_INJECTION);
+  fs.mkdirSync(hostile);
+  const paths = promotionPaths(hostile);
+  paths.promotionRuntime = unitPromotionRuntime();
+  fs.writeFileSync(paths.compositionPath, '[]\n');
+  fs.writeFileSync(paths.evolutionPath, '# Evolution\n\n## 实验指针\n- last experiment: none\n');
+  const durable = await mod.writeDurablePromotion({
+    experiment: promotionExperiment('exp-pointer-newline'),
+    paths,
+    packageInspection: { code: { host: HOST_CODE } },
+  });
+  const text = fs.readFileSync(paths.evolutionPath, "utf8");
+  const lines = text.split('\n');
+  assert(!lines.includes('## Injected pointer'), 'the configured path cannot contribute a heading line');
+  assert(lines.filter((line) => line === '## 实验指针').length === 1, 'the document keeps exactly one pointer section');
+  assert(!lines.some((line) => line === '- last experiment: exp-forged (stable)'), 'the configured path cannot contribute a pointer bullet');
+  const durableLine = lines.find((line) => line.startsWith('- durable capability: '));
+  assert(durableLine.includes('\\n'), `the configured path is rendered as one escaped line (got ${JSON.stringify(durableLine)})`);
+  assert(durableLine.includes('## Injected pointer'), 'the value keeps the text it contained');
+  const archiveLine = lines.find((line) => line.startsWith('- archive: '));
+  assert(archiveLine === `- archive: ${durable.archivePath.replace(/\r\n|[\r\n]/g, '\\n')}`, 'the archive pointer is the escaped one-line path');
+  const evidence = await mod.readArchiveMdEvidence(paths.archiveDir, 'exp-pointer-newline');
+  assert(evidence && Array.isArray(evidence.observations), 'the archive still parses as evidence');
+  assert(!JSON.stringify(evidence).includes('exp-forged'), 'no evidence comes from the newline inside the configured path');
+  assert(evidence.runtimeRecovered === true, 'the real recovery flag is still read');
+  const archiveText = fs.readFileSync(durable.archivePath, 'utf8');
+  assert(!archiveText.split('\n').includes('## Injected pointer'), 'the archive keeps no heading from the configured path');
+  const headings = archiveText.split('\n').filter((line) => line.startsWith('## '));
+  assert(JSON.stringify(headings) === JSON.stringify(['## Proposal', '## Observation', '## Runtime recovery']),
+    `the archive keeps exactly the sections this renderer writes (got ${JSON.stringify(headings)})`);
+});
+
+await test('writeDurablePromotion: a configured path without a line break renders the pointer byte-identically', async () => {
+  // The escape is a no-op off the break: a clean path must appear in the
+  // pointer exactly as the transaction received it, or the pinned documents of
+  // every existing promotion would change.
+  const root = path.join(scratch, 'pointer-clean');
+  fs.mkdirSync(root, { recursive: true });
+  const paths = promotionPaths(root);
+  paths.promotionRuntime = unitPromotionRuntime();
+  fs.writeFileSync(paths.compositionPath, '[]\n');
+  fs.writeFileSync(paths.evolutionPath, '# Evolution\n\n## 实验指针\n- last experiment: none\n');
+  const durable = await mod.writeDurablePromotion({
+    experiment: promotionExperiment('exp-pointer-clean'),
+    paths,
+    packageInspection: { code: { host: HOST_CODE } },
+  });
+  const lines = fs.readFileSync(paths.evolutionPath, "utf8").split('\n');
+  assert(lines.includes(`- archive: ${durable.archivePath}`), 'a clean path is rendered verbatim');
+  assert(!lines.some((line) => line.includes('\\n')), 'no escape is introduced where there is no line break');
+  assert(lines.includes(`- durable capability: ${path.basename(durable.pluginPath)} (${durable.pluginPath})`), 'the durable capability line is unchanged');
 });
 
 summary();

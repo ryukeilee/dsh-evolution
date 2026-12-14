@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 import { apply } from '../lib/registration.js';
 
-function fixture() {
+function fixture(config = {}) {
   const listeners = new Map();
   const ctx = {
     dynamicCordisRunner: {},
@@ -15,7 +15,7 @@ function fixture() {
     on: (event, listener) => listeners.set(event, listener),
     logger: { warn: () => {} },
   };
-  const core = apply(ctx, { startupDrift: false, memory: {}, eventBridge: {} });
+  const core = apply(ctx, { startupDrift: false, memory: {}, eventBridge: {}, ...config });
   return { core, listeners, preStep: listeners.get('agent/pre-step') };
 }
 
@@ -64,4 +64,24 @@ test('a failed startup canary is retried by the next pre-step', async () => {
   await preStep({ agent }, () => { continued = true; });
   assert.equal(attempts, 2, 'a failure does not mark the startup check as done');
   assert.equal(continued, true);
+});
+
+// The pre-step flush is the same durable write the tool wrapper performs, and
+// its rejection reaches the same place a tool error does: the host renders it
+// into the session record the model re-reads. A domain-store message can quote
+// a credential, so this edge crosses the one projection too. Pre-fix the raw
+// text (`token: hunter2`) reached the caller in cleartext while the tool edge
+// redacted the identical failure.
+test('a pre-step flush failure crosses the redaction boundary instead of surfacing raw text', async () => {
+  const raw = 'flush failed for token: hunter2 in /private/state.json';
+  const { preStep } = fixture({ domainStorage: { flush: async () => { throw new Error(raw); } } });
+  let continued = false;
+  await assert.rejects(preStep({ agent }, () => { continued = true; }), (error) => {
+    assert.equal(error.message.includes('hunter2'), false, `the credential must not reach the caller: ${error.message}`);
+    assert.match(error.message, /\[redacted\]/, 'the projection keeps the marker');
+    assert.equal(error.errorCategory, 'cleanup-or-rollback', 'the same phase the tool wrapper records for this failure');
+    assert.match(error.errorDigest, /^sha256:[a-f0-9]{16}$/, 'the failure stays comparable through its digest');
+    return true;
+  });
+  assert.equal(continued, false, 'a failed flush still stops the step');
 });

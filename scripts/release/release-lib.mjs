@@ -1622,17 +1622,27 @@ export function assertCleanEntries(entries, expected) {
  * Scan the shipped text for host-dependent content. The archive is a
  * byte-for-byte copy of these files, so reading them from the tree is
  * equivalent and does not depend on a system `tar` with portable flags.
+ *
+ * A rejection names the file and the category, never the matched bytes. These
+ * patterns exist to keep credential material and personal identifiers out of the
+ * shipped package, so echoing the match would print exactly the material the
+ * check is refusing — into a terminal and a CI log, on a public repository. The
+ * neighbouring `FORBIDDEN_ENTRY` report and the `builtWith` schema refusals state
+ * the same rule: field and category are the report, the rejected value is not.
+ *
+ * `root` exists so the scan can be exercised against a fixture tree instead of
+ * the repository (the same seam `checkShippedModules()` and
+ * `evaluatePinnedAcceptance()` take).
  */
-export function assertCleanContent(entries = expectedEntries()) {
+export function assertCleanContent(entries = expectedEntries(), { root = REPO_ROOT } = {}) {
   const problems = [];
   for (const entry of entries) {
-    const file = path.join(REPO_ROOT, entry);
+    const file = path.join(root, entry);
     let text;
     try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
     if (text.includes('\u0000')) continue; // binary payload, nothing to scan
     for (const { pattern, reason } of FORBIDDEN_CONTENT) {
-      const match = text.match(pattern);
-      if (match) problems.push(`${entry}: ${match[0]}: ${reason}`);
+      if (pattern.test(text)) problems.push(`${entry}: ${reason}`);
     }
   }
   if (problems.length > 0) throw new Error(`package content is not portable:\n  - ${problems.join('\n  - ')}`);

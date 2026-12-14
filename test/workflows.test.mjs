@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 
@@ -577,4 +577,35 @@ test('the write-all guard rejects a workflow that actually requests it', () => {
     /must not request write-all for the job/,
   );
   assert.doesNotThrow(() => assertNoWriteAll('fixture.yml', { permissions: { contents: 'write' }, jobs: { release: { steps: [] } } }));
+});
+
+test('the shipped-file parse gate runs when it is reached through an alias', () => {
+  // The gate used to compare the entry path by spelling (`path.resolve(argv[1])`
+  // against `fileURLToPath(import.meta.url)`), so a symbolic link to it — or a
+  // checkout reached through one — read as "imported, not executed": it parsed
+  // nothing, printed nothing and exited 0. In the `package` job, where this is
+  // the first step, that is indistinguishable from a clean tree. The comparison
+  // is now by real path, exactly as `pack.mjs`, `publish-artifact.mjs`,
+  // `pin-relation.mjs` and `verify-provenance.mjs` do it.
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-syntax-gate-alias-'));
+  try {
+    const alias = path.join(scratch, 'shipped-file-parse-gate.mjs');
+    fs.symlinkSync(path.join(repoRoot, 'scripts', 'release', 'verify-syntax.mjs'), alias);
+
+    // A successful aliased run reports the summary it reports when executed
+    // directly, so "it ran" is not satisfied by an entry point that exits 0.
+    const output = execFileSync(process.execPath, [alias], { cwd: repoRoot, encoding: 'utf8' });
+    const match = /^shipped-file parse gate: ok - (\d+) declared entries, (\d+) modules parsed, (\d+) static relative requests resolved$/m.exec(output);
+    assert.ok(match, `an aliased invocation must still run the gate, but it printed ${JSON.stringify(output)}`);
+    assert.equal(Number(match[1]), expectedEntries().length, 'the aliased run reads the same allow-list');
+    assert.ok(Number(match[2]) > 0, 'the aliased run still parses the declared modules');
+
+    // And a refusal still propagates: an unknown argument exits 2 and says so,
+    // which is `main()` running, not a silent no-op.
+    const refused = spawnSync(process.execPath, [alias, '--not-a-flag'], { cwd: repoRoot, encoding: 'utf8' });
+    assert.equal(refused.status, 2, `an aliased invocation must reach the argument gate (stdout ${JSON.stringify(refused.stdout)})`);
+    assert.match(refused.stderr, /unknown argument/);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
 });

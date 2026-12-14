@@ -725,3 +725,30 @@ test('C18 ordinary merge input matches the frozen pre-fix mergeLatest', () => {
   assert.deepEqual(Object.getOwnPropertySymbols(viaPublic({ [marker]: 1 }, { b: 2 })), []);
   assert.equal(viaPublic({ a: 1 }, { b: 2, [marker]: shared })[marker], shared);
 });
+
+// The MAC text is a record identity, not only key material: the committed
+// markers and the replay checkpoint store `/^[0-9a-f]{64}$/` digests, so two
+// spellings of one MAC would be two identities for one record on the replay and
+// dedup paths. Node's hex decoder validates neither canonical form nor length
+// (`Buffer.from('AB…', 'hex')` and a 64-hex MAC followed by one extra nibble both
+// decode to the same 32 bytes), so verification has to refuse anything that is
+// not the canonical lowercase form. Measured on the pre-fix tree: the uppercase
+// MAC and the 65-character MAC both verified.
+test('A9 an event-bridge MAC is only a MAC in its canonical lowercase 64-hex form', () => {
+  const key = 'k'.repeat(64);
+  const event = new EvolutionEventBridge({ key }).project('proposal-created', { id: 'exp-mac' }, {});
+  const envelope = signEventBridgeEnvelope(event, { key, writer: EVENT_BRIDGE_DEFAULT_WRITER, sequence: 1 });
+  const canonical = JSON.parse(JSON.stringify(envelope));
+  assert.equal(canonical.mac.length, 64);
+  assert.ok(verifyEventBridgeEnvelope(canonical, key), 'the canonical MAC still verifies');
+
+  const uppercase = { ...canonical, mac: canonical.mac.toUpperCase() };
+  assert.notEqual(uppercase.mac, canonical.mac, 'the spelling really differs');
+  assert.equal(verifyEventBridgeEnvelope(uppercase, key), null, 'an uppercase MAC is not a canonical identity');
+
+  assert.equal(verifyEventBridgeEnvelope({ ...canonical, mac: `${canonical.mac}f` }, key), null, 'a 65-character MAC decodes to the same bytes and must still be refused');
+  assert.equal(verifyEventBridgeEnvelope({ ...canonical, mac: `${canonical.mac} ` }, key), null, 'trailing whitespace is not part of the identity');
+  assert.equal(verifyEventBridgeEnvelope({ ...canonical, mac: canonical.mac.slice(0, 63) }, key), null, 'a 63-character MAC is short, not the same MAC');
+  assert.equal(verifyEventBridgeEnvelope({ ...canonical, mac: `x${canonical.mac.slice(1)}` }, key), null, 'a non-hex character is refused instead of being skipped');
+  assert.equal(verifyEventBridgeEnvelope({ ...canonical, mac: 0 }, key), null, 'a non-string MAC never reaches the decoder');
+});

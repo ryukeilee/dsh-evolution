@@ -249,7 +249,9 @@ test('each loss kind keeps its own occurrence and recovery evidence', () => {
   const capped = candidate.loss.breakdown.find((row) => row.kind === 'output-capped');
   assert.deepEqual({ occurrences: capped.occurrences, recoveryCalls: capped.recoveryCalls },
     { occurrences: 3, recoveryCalls: 3 });
-  assert.deepEqual(capped.recoveryTools, ['run_code', 'read']);
+  // Reported in code-unit order, so the same rows describe the same tools in
+  // every store rather than in the order the rows arrived.
+  assert.deepEqual(capped.recoveryTools, ['read', 'run_code']);
   assert.equal(capped.firstSeen, '2026-11-21T00:00:00.000Z');
   assert.equal(capped.lastSeen, '2026-11-22T00:00:00.000Z');
   const truncated = candidate.loss.breakdown.find((row) => row.kind === 'line-truncated');

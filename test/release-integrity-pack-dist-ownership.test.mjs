@@ -35,6 +35,7 @@ import {
   REPO_ROOT,
   RELEASE_DIR,
   archiveContentDigest,
+  assertCleanContent,
   readManifest,
   readTarEntries,
   treeContentDigest,
@@ -871,4 +872,35 @@ test('target names that are not one plain component are refused', () => {
   }
   assert.equal(targetPath(dir, FILENAME), path.join(dir, FILENAME));
   assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+/**
+ * The shipped-content scan is the packaging gate that keeps credential material
+ * and personal identifiers out of the tarball, so its refusal must not print the
+ * material it found. It used to report `match[0]`: a token pasted into a shipped
+ * document failed `pack:check` and the CI log — public, for this repository —
+ * carried the token. The report is the file and the category, exactly as
+ * `FORBIDDEN_ENTRY` and the `builtWith` refusals already do it.
+ */
+test('the shipped-content scan refuses credential material without echoing it', () => {
+  const root = tempDir('clean-content');
+  const sentinel = 'sk-liveZ7r6SecretMaterial12345';
+  const email = 'author@example.com';
+  fs.writeFileSync(path.join(root, 'README.md'), `install notes\nsecret: ${sentinel}\ncontact: ${email}\n`);
+
+  const error = (() => {
+    try {
+      assertCleanContent(['README.md'], { root });
+      return null;
+    } catch (caught) { return caught; }
+  })();
+
+  assert.ok(error, 'a shipped file carrying an API key must be refused');
+  assert.match(error.message, /package content is not portable/);
+  assert.match(error.message, /README\.md: API key/, 'the report names the file and the category');
+  assert.equal(error.message.includes(sentinel), false, 'the rejected value must not be echoed into the log');
+  // The scan is a report about a file, not about the matched bytes: a clean tree
+  // still passes, so the rule did not simply become "always refuse".
+  fs.writeFileSync(path.join(root, 'README.md'), 'install notes\n');
+  assert.doesNotThrow(() => assertCleanContent(['README.md'], { root }));
 });

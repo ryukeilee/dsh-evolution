@@ -301,5 +301,22 @@ function main(argv) {
   return 0;
 }
 
-const invokedDirectly = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+// Compared by real path, not by path spelling, exactly as `pack.mjs`,
+// `publish-artifact.mjs`, `pin-relation.mjs` and `verify-provenance.mjs` do. Node
+// resolves this module to its real path, so a caller's alias — a symbolic link to
+// this gate, or a checkout reached through one — keeps the entry path distinct
+// from `import.meta.url`. The spelling comparison then said "not invoked
+// directly", so the gate parsed nothing and exited 0: silent success on the
+// `package` job's first step, which is the one failure mode a ship-time gate must
+// not have.
+const invokedDirectly = (() => {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const self = fileURLToPath(import.meta.url);
+  try {
+    return fs.realpathSync(entry) === fs.realpathSync(self);
+  } catch {
+    return path.resolve(entry) === path.resolve(self);
+  }
+})();
 if (invokedDirectly) process.exit(main(process.argv.slice(2)));

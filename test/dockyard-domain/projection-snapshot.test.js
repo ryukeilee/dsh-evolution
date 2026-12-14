@@ -97,3 +97,78 @@ test("failure memory retains on record and load without changing the public snap
   assert.deepEqual(reloaded.load().entries.map((entry) => entry.problem), ["three", "two"]);
   assert.equal(JSON.parse(await import("node:fs").then((fs) => fs.readFileSync(file, "utf8"))).entries.length, 2);
 });
+
+// `redact()` built its projection with `output[entryKey] = normalized`, which for
+// an own key named `__proto__` - which `JSON.parse()` really creates, so a
+// caller's request metadata can carry one - reaches `Object.prototype`'s
+// `__proto__` setter instead of defining a property. `safeRecord()` therefore
+// dropped the payload and made it the projection's prototype: every later field
+// read inherited it, and `authority.js` stringifies `safeRecord(metadata)` into
+// its irreversible-risk scan, so a marker hidden under that key was invisible to
+// the scan and the action it should have required confirmation for stayed
+// allowed. The pairs are now defined with `Object.fromEntries()`.
+test("governance redaction keeps an own __proto__ key visible to the risk scan", async () => {
+  const { safeRecord, readonlyProjection } = await import("../../lib/dockyard-domain/governance/helpers.js");
+  const { containsIrreversibleRisk } = await import("../../lib/dockyard-domain/governance/trust-root.js");
+  const { decideEvolutionAction } = await import("../../lib/dockyard-domain/governance/authority.js");
+  const metadata = JSON.parse('{"__proto__":{"git-reset-hard":true},"note":"harmless"}');
+  const safe = safeRecord(metadata);
+  assert.ok(Object.hasOwn(safe, "__proto__"), "the key must survive redaction as an own property");
+  assert.equal(Object.getPrototypeOf(safe), Object.prototype, "the payload must not become the projection prototype");
+  assert.deepEqual(Object.keys(safe).sort(), ["__proto__", "note"]);
+  assert.equal(safe["git-reset-hard"], undefined, "a field the payload did not own at this level is not readable");
+  assert.equal(JSON.stringify(safe), '{"__proto__":{"git-reset-hard":true},"note":"harmless"}');
+  // The serialized form the risk scan reads carries the payload again, so the
+  // marker reaches the decision instead of being dropped by the redactor.
+  assert.equal(containsIrreversibleRisk(JSON.stringify(safeRecord({ metadata: {} }))), false);
+  assert.equal(containsIrreversibleRisk(JSON.stringify(safe)), true);
+  const request = { kind: "capability.promote", target: "capability:demo", metadata };
+  assert.equal(decideEvolutionAction(request).allowed, false);
+  assert.ok(decideEvolutionAction(request).reasons.includes("explicit_user_confirmation_required_for_irreversible_risk"));
+  // An explicit confirmation still satisfies exactly that requirement.
+  assert.equal(decideEvolutionAction({ ...request, confirmation: true }).allowed, true);
+  // Redaction still drops a sensitive key and still returns a detached value.
+  assert.deepEqual(safeRecord({ apiKey: "x", ok: 1 }), { ok: 1 });
+  const projected = readonlyProjection(safe);
+  assert.equal(projected.note, "harmless");
+  assert.equal(projected["__proto__"]["git-reset-hard"], true);
+  assert.throws(() => { projected.note = "changed"; }, (error) => error.code === "E_MUTATION_AUTHORITY_REQUIRED");
+});
+
+// Fixed-byte pin for the projection above: a payload with no own `__proto__` key
+// must redact exactly as the assignment-based implementation did, and this file's
+// baselines depend on that shape.
+test("governance redaction without an own __proto__ key keeps the pre-fix bytes", async () => {
+  const { safeRecord } = await import("../../lib/dockyard-domain/governance/helpers.js");
+  const corpus = [
+    {},
+    { a: 1, b: "two", c: true, d: null },
+    { metrics: { latency: 12, successRate: 0.5 }, nested: { deep: [1, 2, { x: "y" }] } },
+    { constructor: "ordinary own key", toString: 1, valueOf: [2] },
+    { plain_key: "x", token: "y", keep: 1 },
+    { date: new Date("2026-10-12T00:00:00.000Z"), error: new Error("boom") },
+  ];
+  const pinned = [
+    "{}",
+    '{"a":1,"b":"two","c":true,"d":null}',
+    '{"metrics":{"latency":12,"successRate":0.5},"nested":{"deep":[1,2,{"x":"y"}]}}',
+    '{"constructor":"ordinary own key","toString":1,"valueOf":[2]}',
+    '{"plain_key":"x","keep":1}',
+    '{"date":"2026-10-12T00:00:00.000Z","error":{"name":"Error","message":"boom"}}',
+  ];
+  assert.deepEqual(corpus.map((payload) => JSON.stringify(safeRecord(payload))), pinned);
+});
+
+// The redactor compared a key against its needle list without normalizing the
+// spelling, so only the one form each needle was written in was caught: `apiKey`
+// was dropped and `api_key` / `api-key` were copied through. The key name is
+// normalized the way `memory.js` and `observation.js` already do it.
+test("governance redaction catches every separator spelling of a credential key", async () => {
+  const { safeRecord } = await import("../../lib/dockyard-domain/governance/helpers.js");
+  const dropped = ["apiKey", "api_key", "api-key", "API KEY", "accessToken", "access-token", "refreshToken", "refresh_token", "privateKey", "private_key", "password", "clientSecret"];
+  for (const key of dropped) assert.deepEqual(safeRecord({ [key]: "SECRET", keep: 1 }), { keep: 1 }, key);
+  // The governance needle list keeps `token`, as it always has.
+  assert.deepEqual(safeRecord({ token: "SECRET", keep: 1 }), { keep: 1 });
+  // An ordinary key that merely contains no needle is still copied.
+  assert.deepEqual(safeRecord({ keyword: "hi", keys: [1, 2] }), { keyword: "hi", keys: [1, 2] });
+});

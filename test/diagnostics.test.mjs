@@ -185,6 +185,83 @@ function validManifest(paths, files) {
   return { entries, importId };
 }
 
+/** One import attempt's own staging directory: the importer writes the files and
+ *  then a manifest *inside* the stage, and preserves the directory on failure.
+ *  The manifest here describes the staged copies, exactly as a real one does. */
+function stageCopy(stage, files) {
+  const entries = files.map((file) => ({
+    target: file.target,
+    sha256: sha256(file.content),
+    bytes: Buffer.byteLength(file.content),
+  })).sort((left, right) => left.target.localeCompare(right.target));
+  const importId = sha256(JSON.stringify(entries));
+  for (const file of files) {
+    const output = path.join(stage, file.target);
+    fs.mkdirSync(path.dirname(output), { recursive: true });
+    fs.writeFileSync(output, file.content);
+  }
+  fs.writeFileSync(path.join(stage, 'migration-manifest.json'), JSON.stringify({
+    schema: 1, importId, importedAt: new Date().toISOString(), files: entries,
+    boundaries: ['No legacy promoted code execution'],
+  }, null, 2));
+}
+
+async function captureReadsOf(target, action) {
+  const readFileSync = fs.readFileSync;
+  const targets = new Set((Array.isArray(target) ? target : [target]).map((file) => path.resolve(file)));
+  let reads = 0;
+  fs.readFileSync = function (file, ...args) {
+    if (typeof file === 'string' && targets.has(path.resolve(file))) reads++;
+    return readFileSync.call(this, file, ...args);
+  };
+  try { return { value: await action(), reads: () => reads }; }
+  finally { fs.readFileSync = readFileSync; }
+}
+
+function escapeTargetFromLegacySource(dataRoot, outside) {
+  const relative = path.relative(path.join(dataRoot, 'legacy-source'), outside).split(path.sep).join('/');
+  return `legacy-source/${relative}`;
+}
+
+/** Create a named pipe. Nothing in the doctor may `readFileSync` one: a FIFO with
+ *  no writer blocks in `open()` forever, so a run that finishes at all proves the
+ *  entry was never opened. */
+function makeFifo(file) {
+  const result = spawnSync('mkfifo', [file], { encoding: 'utf8' });
+  assert.equal(result.status, 0, `mkfifo ${file} failed: ${result.stderr || result.error?.message || 'unknown error'}`);
+  assert.equal(fs.lstatSync(file).isFIFO(), true);
+}
+
+/** The doctor in a child process under a timeout, so a blocking read of an
+ *  untrusted path fails one test instead of hanging the whole suite. */
+const DOCTOR_CHILD_TIMEOUT_MS = 60_000;
+function doctorViaChild(home, { repair = false } = {}) {
+  const cliPath = path.join(repoRoot, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
+  return spawnSync(process.execPath, [
+    path.join(repoRoot, 'scripts', 'doctor.mjs'),
+    '--home', home, '--dsh-cli', cliPath, '--no-composition', ...(repair ? ['--repair'] : []), '--json',
+  ], { cwd: repoRoot, encoding: 'utf8', timeout: DOCTOR_CHILD_TIMEOUT_MS, killSignal: 'SIGKILL' });
+}
+
+const repairViaChild = (home) => doctorViaChild(home, { repair: true });
+
+/** The parsed report of a run that finished, or a failure that names what
+ *  happened instead (`--repair` still reports exit 1 for a stage it retains, so
+ *  only a timeout or an unparsable report is an error here). */
+function doctorReport(child, what) {
+  assert.equal(child.error, undefined,
+    `the ${what} did not finish within ${DOCTOR_CHILD_TIMEOUT_MS} ms: ${child.error?.code || ''} ${child.signal || ''}${child.stderr ? `\n${child.stderr}` : ''}`);
+  return JSON.parse(child.stdout);
+}
+
+/** The staging-cleanup entry of a completed `--repair` run. */
+function stagingCleanupEntry(child) {
+  const parsed = doctorReport(child, 'repair');
+  const applied = (parsed.repairsApplied || []).find((entry) => entry.id === 'migration-staging-cleanup');
+  assert.equal(applied?.id, 'migration-staging-cleanup', `the cleanup was not attempted: ${child.stdout.slice(0, 400)}`);
+  return { parsed, applied };
+}
+
 function baseOptions(home, extra = {}) {
   // Host discovery is not what these fault-injection fixtures test. Pin the
   // repository's installed CLI so a developer's global `dsh` (or its absence)
@@ -852,6 +929,10 @@ test('a verified import is ok, a tampered import is blocked, and a missing targe
   const ok = await collectDiagnostics(baseOptions(good.home));
   assert.equal(levelOf(ok, 'migration.manifest'), 'ok');
   assert.match(checkOf(ok, 'migration.manifest').summary, /verified/);
+  assert.deepEqual(checkOf(ok, 'migration.manifest').evidence.problems, []);
+  assert.deepEqual(checkOf(ok, 'migration.manifest').evidence.missingTargets, []);
+  assert.deepEqual(checkOf(ok, 'migration.manifest').evidence.evidenceChanges, []);
+  assert.deepEqual(checkOf(ok, 'migration.manifest').evidence.nonRegularEvidence, []);
 
   const tampered = freshHome('migration-tampered');
   const manifest = validManifest(tampered.paths, [{ target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' }]);
@@ -879,6 +960,162 @@ test('a verified import is ok, a tampered import is blocked, and a missing targe
   assert.equal(built.entries.length, 2);
 });
 
+test('migration manifest rejects traversal targets before reading external evidence', async () => {
+  const mixed = freshHome('migration-outside-target-mixed');
+  const valid = validManifest(mixed.paths, [
+    { target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+  ]);
+  const outsideContent = 'external migration evidence must not be opened';
+  const outsideRoot = scratch('migration-outside-target');
+  const outside = path.join(outsideRoot, 'external-evidence.txt');
+  fs.writeFileSync(outside, outsideContent);
+  const outsideEntry = {
+    target: escapeTargetFromLegacySource(mixed.paths.dataRoot, outside),
+    sha256: sha256(outsideContent),
+    bytes: Buffer.byteLength(outsideContent),
+  };
+  const mixedFiles = [...valid.entries, outsideEntry].sort((left, right) => left.target.localeCompare(right.target));
+  const mixedManifest = JSON.parse(fs.readFileSync(mixed.paths.migrationManifestPath, 'utf8'));
+  mixedManifest.files = mixedFiles;
+  mixedManifest.importId = sha256(JSON.stringify(mixedFiles));
+  fs.writeFileSync(mixed.paths.migrationManifestPath, JSON.stringify(mixedManifest));
+
+  const mixedRun = await captureReadsOf(outside, () => collectDiagnostics(baseOptions(mixed.home)));
+  const mixedCheck = checkOf(mixedRun.value, 'migration.manifest');
+  assert.equal(mixedRun.reads(), 0, 'the manifest target is rejected before the external file is read');
+  assert.equal(mixedCheck.recoverable, false);
+  assert.deepEqual(mixedCheck.evidence.problems, ['manifest contains a target that is not a relative path inside the data root']);
+  assert.deepEqual(mixedCheck.evidence.missingTargets, []);
+  assert.deepEqual(mixedCheck.evidence.evidenceChanges, []);
+  assert.equal(JSON.stringify(mixedCheck.evidence).includes(outsideContent), false);
+});
+
+test('migration manifest rejects an existing parent symlink that resolves outside the data root', async () => {
+  const linked = freshHome('migration-outside-parent-symlink');
+  const outsideRoot = scratch('migration-parent-symlink-outside');
+  const outside = path.join(outsideRoot, 'linked-evidence.txt');
+  const outsideContent = 'external symlink evidence must not be opened';
+  fs.writeFileSync(outside, outsideContent);
+  fs.symlinkSync(outsideRoot, path.join(linked.paths.dataRoot, 'legacy-source'), 'dir');
+  const files = [{
+    target: 'legacy-source/linked-evidence.txt',
+    sha256: sha256(outsideContent),
+    bytes: Buffer.byteLength(outsideContent),
+  }];
+  fs.writeFileSync(linked.paths.migrationManifestPath, JSON.stringify({
+    schema: 1, importId: sha256(JSON.stringify(files)), files,
+  }));
+
+  const run = await captureReadsOf(outside, () => collectDiagnostics(baseOptions(linked.home)));
+  const check = checkOf(run.value, 'migration.manifest');
+  assert.equal(run.reads(), 0, 'an existing parent that resolves outside the root is rejected before reading');
+  assert.equal(check.recoverable, false);
+  assert.deepEqual(check.evidence.problems, ['manifest contains a target that is not a relative path inside the data root']);
+  assert.deepEqual(check.evidence.missingTargets, []);
+  assert.deepEqual(check.evidence.evidenceChanges, []);
+});
+
+test('migration staging cleanup retains a stage whose manifest names an outside target', async () => {
+  const repairHome = freshHome('migration-outside-stage-target');
+  const stagedCopy = [{ target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' }];
+  validManifest(repairHome.paths, stagedCopy);
+  const stage = `${repairHome.paths.dataRoot}.migration-eeeeeeee-2222-3333-4444-555555555555`;
+  stageCopy(stage, stagedCopy);
+  const stageManifestPath = path.join(stage, 'migration-manifest.json');
+  const stageManifest = JSON.parse(fs.readFileSync(stageManifestPath, 'utf8'));
+  const outsideRoot = scratch('migration-outside-stage');
+  const outside = path.join(outsideRoot, 'external-evidence.txt');
+  const outsideContent = 'stage manifest external evidence must not be opened';
+  fs.writeFileSync(outside, outsideContent);
+  const outsideEntry = {
+    target: escapeTargetFromLegacySource(repairHome.paths.dataRoot, outside),
+    sha256: sha256(outsideContent),
+    bytes: Buffer.byteLength(outsideContent),
+  };
+  stageManifest.files = [...stageManifest.files, outsideEntry].sort((left, right) => left.target.localeCompare(right.target));
+  stageManifest.importId = sha256(JSON.stringify(stageManifest.files));
+  fs.writeFileSync(stageManifestPath, JSON.stringify(stageManifest));
+
+  const offered = await collectDiagnostics(baseOptions(repairHome.home));
+  const repair = offered.repairs.find((entry) => entry.id === 'migration-staging-cleanup');
+  assert.equal(repair?.id, 'migration-staging-cleanup', 'the valid published manifest offers the existing cleanup');
+  const repairRun = await captureReadsOf(outside, () => applyRepairs([repair], { paths: repairHome.paths }));
+  assert.deepEqual({
+    externalReads: repairRun.reads(),
+    status: repairRun.value[0].status,
+    stageExists: fs.existsSync(stage),
+  }, { externalReads: 0, status: 'skipped', stageExists: true });
+  assert.match(repairRun.value[0].detail, /retained 1 unproven stage/);
+});
+
+test('migration staging cleanup hashes large staged and published files without readFileSync', async () => {
+  const { home, paths } = freshHome('migration-large-stage-file');
+  const files = [{ target: 'large-import.bin', content: crypto.randomBytes(3 * 1024 * 1024) }];
+  validManifest(paths, files);
+  const stage = `${paths.dataRoot}.migration-12121212-2222-3333-4444-555555555555`;
+  stageCopy(stage, files);
+  const publishedFile = path.join(paths.dataRoot, 'large-import.bin');
+  const stagedFile = path.join(stage, 'large-import.bin');
+
+  const offered = await collectDiagnostics(baseOptions(home));
+  const repair = offered.repairs.find((entry) => entry.id === 'migration-staging-cleanup');
+  assert.equal(repair?.id, 'migration-staging-cleanup');
+  const repairRun = await captureReadsOf([publishedFile, stagedFile], () => applyRepairs([repair], { paths }));
+  assert.deepEqual({
+    reads: repairRun.reads(),
+    status: repairRun.value[0].status,
+    stageExists: fs.existsSync(stage),
+  }, { reads: 0, status: 'applied', stageExists: false });
+});
+
+test('migration staging cleanup retains a stage with an oversized manifest', async () => {
+  const { home, paths } = freshHome('migration-large-stage-manifest');
+  const files = [{ target: 'small-import.json', content: '{"ok":true}\n' }];
+  validManifest(paths, files);
+  const stage = `${paths.dataRoot}.migration-23232323-2222-3333-4444-555555555555`;
+  stageCopy(stage, files);
+  const stageManifestPath = path.join(stage, 'migration-manifest.json');
+  const stageManifest = JSON.parse(fs.readFileSync(stageManifestPath, 'utf8'));
+  stageManifest.padding = 'x'.repeat(9 * 1024 * 1024);
+  fs.writeFileSync(stageManifestPath, JSON.stringify(stageManifest));
+
+  const offered = await collectDiagnostics(baseOptions(home));
+  const repair = offered.repairs.find((entry) => entry.id === 'migration-staging-cleanup');
+  assert.equal(repair?.id, 'migration-staging-cleanup');
+  const result = await applyRepairs([repair], { paths });
+  assert.equal(result[0].status, 'skipped');
+  assert.equal(fs.existsSync(stage), true);
+  assert.match(result[0].detail, /exceeds the 4194304-byte validation limit/);
+});
+
+test('migration staging cleanup removes a small covered neighbor and keeps problems unchanged', async () => {
+  const { home, paths } = freshHome('migration-small-stage-neighbor');
+  const files = [{ target: 'small-import.json', content: '{"ok":true}\n' }];
+  validManifest(paths, files);
+  const goodStage = `${paths.dataRoot}.migration-34343434-2222-3333-4444-555555555555`;
+  stageCopy(goodStage, files);
+  const largeManifestStage = `${paths.dataRoot}.migration-45454545-2222-3333-4444-555555555555`;
+  stageCopy(largeManifestStage, files);
+  const largeManifestPath = path.join(largeManifestStage, 'migration-manifest.json');
+  const largeManifest = JSON.parse(fs.readFileSync(largeManifestPath, 'utf8'));
+  largeManifest.padding = 'x'.repeat(9 * 1024 * 1024);
+  fs.writeFileSync(largeManifestPath, JSON.stringify(largeManifest));
+
+  const offered = await collectDiagnostics(baseOptions(home));
+  assert.deepEqual(checkOf(offered, 'migration.manifest').evidence.problems, [
+    '2 staged import directorie(s) remain after the publish',
+  ]);
+  const repair = offered.repairs.find((entry) => entry.id === 'migration-staging-cleanup');
+  assert.equal(repair?.id, 'migration-staging-cleanup');
+  const result = await applyRepairs([repair], { paths });
+  assert.equal(result[0].status, 'applied');
+  assert.equal(fs.existsSync(goodStage), false, 'a normal covered stage is still removed');
+  assert.equal(fs.existsSync(largeManifestStage), true, 'an oversized neighbor remains in place');
+  assert.match(result[0].detail, /removed .*34343434/);
+  assert.match(result[0].detail, /retained 1 unproven stage/);
+  assert.match(result[0].detail, /exceeds the 4194304-byte validation limit/);
+});
+
 test('an interrupted import keeps its only copy; a published one is cleaned idempotently', async () => {
   const interrupted = freshHome('migration-interrupted');
   const stageDir = `${interrupted.paths.dataRoot}.migration-11111111-2222-3333-4444-555555555555`;
@@ -893,15 +1130,241 @@ test('an interrupted import keeps its only copy; a published one is cleaned idem
   assert.equal(fs.existsSync(stageDir), true);
 
   const published = freshHome('migration-published');
-  validManifest(published.paths, [{ target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' }]);
+  const publishedFiles = [{ target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' }];
+  validManifest(published.paths, publishedFiles);
   const publishedStage = `${published.paths.dataRoot}.migration-99999999-2222-3333-4444-555555555555`;
-  fs.mkdirSync(publishedStage, { recursive: true });
+  // A stage left by a successful publish carries its own manifest and its files
+  // match the published copies, which is what proves it is redundant.
+  stageCopy(publishedStage, publishedFiles);
   const repaired = await runDiagnostics({ ...baseOptions(published.home), repair: true });
   assert.deepEqual(repaired.repairsApplied.map((entry) => entry.status), ['applied']);
   assert.equal(fs.existsSync(publishedStage), false);
   const again = await runDiagnostics({ ...baseOptions(published.home), repair: true });
   assert.deepEqual(again.repairsApplied, []);
   assert.equal(levelOf(again, 'migration.manifest'), 'ok');
+});
+
+test('the staging cleanup re-verifies the manifest it was offered for', async () => {
+  // The repair deletes the *source* of the publish, and the report that offered
+  // it may be older than the filesystem it described. A manifest edited in that
+  // window must not authorize the deletion: dropping an entry (the staged copy
+  // of that entry is then the only one left) or changing the schema both mean
+  // the manifest no longer names what is on disk.
+  const dropped = freshHome('migration-cleanup-dropped');
+  validManifest(dropped.paths, [
+    { target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+    { target: 'evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+  ]);
+  const stage = `${dropped.paths.dataRoot}.migration-aaaaaaaa-2222-3333-4444-555555555555`;
+  fs.mkdirSync(path.join(stage, 'legacy-source'), { recursive: true });
+  fs.writeFileSync(path.join(stage, 'legacy-source', 'only-copy.md'), 'the only copy\n');
+  const offered = await collectDiagnostics(baseOptions(dropped.home));
+  const repair = offered.repairs.find((entry) => entry.id === 'migration-staging-cleanup');
+  assert.equal(repair?.id, 'migration-staging-cleanup', 'a verified publish with a leftover stage offers the cleanup');
+  assert.equal(repair.safe, true);
+
+  const dropManifest = JSON.parse(fs.readFileSync(dropped.paths.migrationManifestPath, 'utf8'));
+  dropManifest.files = dropManifest.files.filter((file) => file.target !== 'legacy-source/preset/knowledge/evolution-memory.json');
+  fs.writeFileSync(dropped.paths.migrationManifestPath, JSON.stringify(dropManifest));
+  const droppedResult = await applyRepairs([repair], { paths: dropped.paths });
+  assert.equal(droppedResult[0].status, 'skipped', 'a file list that no longer matches its own importId cannot prove a release');
+  assert.match(droppedResult[0].detail, /no longer verifies/);
+  assert.match(droppedResult[0].detail, /importId does not match/);
+  assert.equal(fs.existsSync(path.join(stage, 'legacy-source', 'only-copy.md')), true, 'the staged copy is still the only remaining copy');
+
+  const reschemaed = freshHome('migration-cleanup-schema');
+  validManifest(reschemaed.paths, [{ target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' }]);
+  const schemaStage = `${reschemaed.paths.dataRoot}.migration-bbbbbbbb-2222-3333-4444-555555555555`;
+  fs.mkdirSync(schemaStage, { recursive: true });
+  const schemaReport = await collectDiagnostics(baseOptions(reschemaed.home));
+  const schemaRepair = schemaReport.repairs.find((entry) => entry.id === 'migration-staging-cleanup');
+  assert.equal(schemaRepair?.id, 'migration-staging-cleanup');
+  const schemaManifest = JSON.parse(fs.readFileSync(reschemaed.paths.migrationManifestPath, 'utf8'));
+  schemaManifest.schema = 2;
+  fs.writeFileSync(reschemaed.paths.migrationManifestPath, JSON.stringify(schemaManifest));
+  const schemaResult = await applyRepairs([schemaRepair], { paths: reschemaed.paths });
+  assert.equal(schemaResult[0].status, 'skipped', 'an unsupported manifest schema cannot prove a release');
+  assert.match(schemaResult[0].detail, /unsupported manifest schema 2/);
+  assert.equal(fs.existsSync(schemaStage), true);
+
+  // An unedited manifest still applies, so the re-verification is not a blanket
+  // refusal of the repair. Each staged directory must now prove its own copy is
+  // already covered by the published root: the importer writes a manifest inside
+  // every attempt's directory and keeps that directory when an attempt fails, so
+  // a stage from another source is not described by the current manifest and may
+  // still hold the only copy of what it names.
+  const intact = freshHome('migration-cleanup-intact');
+  const published = [
+    { target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+    { target: 'evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+  ];
+  validManifest(intact.paths, published);
+  const coveredStage = `${intact.paths.dataRoot}.migration-cccccccc-2222-3333-4444-555555555555`;
+  stageCopy(coveredStage, published);
+  const foreignStage = `${intact.paths.dataRoot}.migration-dddddddd-2222-3333-4444-555555555555`;
+  fs.mkdirSync(path.join(foreignStage, 'legacy-source'), { recursive: true });
+  fs.writeFileSync(path.join(foreignStage, 'legacy-source', 'only-copy.md'), 'the only copy\n');
+  const intactReport = await collectDiagnostics(baseOptions(intact.home));
+  const intactRepair = intactReport.repairs.find((entry) => entry.id === 'migration-staging-cleanup');
+  const intactResult = await applyRepairs([intactRepair], { paths: intact.paths });
+  assert.equal(intactResult[0].status, 'applied');
+  assert.match(intactResult[0].detail, /removed .*cccccccc/);
+  assert.match(intactResult[0].detail, /retained 1 unproven stage/);
+  assert.equal(fs.existsSync(coveredStage), false, 'a stage whose own manifest is fully covered by the published root is redundant');
+  assert.equal(fs.existsSync(path.join(foreignStage, 'legacy-source', 'only-copy.md')), true,
+    'a stage the current manifest cannot speak for is left in place; it may be the only copy');
+});
+
+test('a stage holding a fifo is reported and kept, never opened', () => {
+  // `readFileSync` on a FIFO with no writer never returns, so `--repair` would
+  // hang instead of reporting. Only a regular file can be a copy the manifest
+  // proves, so every other entry kind makes the stage unprovable and it stays.
+  const { home, paths } = freshHome('migration-fifo-stage');
+  const files = [
+    { target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+    { target: 'evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+  ];
+  validManifest(paths, files);
+  // Without its pipe this stage is covered by the published root and would be
+  // deleted, so its survival is caused by the pipe alone.
+  const covered = `${paths.dataRoot}.migration-eeeeeeee-2222-3333-4444-555555555555`;
+  stageCopy(covered, files);
+  makeFifo(path.join(covered, 'legacy-source', 'hidden.pipe'));
+  // A stage whose own manifest is a pipe is the same hazard on the other read:
+  // the manifest is parsed before any entry is compared.
+  const fifoManifest = `${paths.dataRoot}.migration-ffffffff-2222-3333-4444-555555555555`;
+  fs.mkdirSync(fifoManifest, { recursive: true });
+  makeFifo(path.join(fifoManifest, 'migration-manifest.json'));
+
+  const { applied } = stagingCleanupEntry(repairViaChild(home));
+  assert.equal(applied.status, 'skipped', 'a stage that cannot be proven covered is never removed');
+  assert.match(applied.detail, /retained 2 unproven stage\(s\)/);
+  assert.match(applied.detail, /not regular files/);
+  assert.equal(fs.lstatSync(path.join(covered, 'legacy-source', 'hidden.pipe')).isFIFO(), true);
+  assert.equal(fs.lstatSync(path.join(fifoManifest, 'migration-manifest.json')).isFIFO(), true);
+  assert.equal(fs.statSync(covered).isDirectory(), true, 'the stage directory is kept with its pipe');
+  assert.equal(fs.statSync(fifoManifest).isDirectory(), true);
+  assert.equal(fs.existsSync(path.join(covered, 'evolution-memory.json')), true);
+  assert.equal(fs.existsSync(path.join(covered, 'migration-manifest.json')), true);
+});
+
+test('a stage holding a symlink is kept: a link is not a copy its manifest proves', () => {
+  // A digest comparison that follows a link trusts bytes the stage does not own,
+  // and a link to a pipe blocks the repair outright. Every link is therefore an
+  // entry the stage cannot prove, and a link to a directory is not walked.
+  const { home, paths } = freshHome('migration-symlink-stage');
+  const inside = '{"schema":1,"entries":[1]}';
+  const named = '{"schema":1,"entries":[]}';
+  const files = [
+    { target: 'legacy-source/preset/knowledge/evolution-memory.json', content: inside },
+    { target: 'evolution-memory.json', content: named },
+  ];
+  validManifest(paths, files);
+  const outside = scratch('migration-outside');
+
+  // Target bytes match the manifest digest: following the link reports the stage
+  // as covered and deletes it.
+  const matchingTarget = path.join(outside, 'matching.json');
+  fs.writeFileSync(matchingTarget, inside);
+  const linkStage = `${paths.dataRoot}.migration-99999999-2222-3333-4444-555555555555`;
+  stageCopy(linkStage, files);
+  fs.rmSync(path.join(linkStage, 'legacy-source/preset/knowledge/evolution-memory.json'));
+  fs.symlinkSync(matchingTarget, path.join(linkStage, 'legacy-source/preset/knowledge/evolution-memory.json'));
+
+  // A link to a pipe is the "was it read at all" proof: the repair finishing
+  // means this entry was never opened.
+  makeFifo(path.join(outside, 'blocking.pipe'));
+  const pipeLinkStage = `${paths.dataRoot}.migration-88888888-2222-3333-4444-555555555555`;
+  stageCopy(pipeLinkStage, files);
+  fs.rmSync(path.join(pipeLinkStage, 'evolution-memory.json'));
+  fs.symlinkSync(path.join(outside, 'blocking.pipe'), path.join(pipeLinkStage, 'evolution-memory.json'));
+
+  // A symlinked directory is reported, never descended into: the entries behind
+  // it belong to whatever it points at, not to this stage.
+  const outsideDir = path.join(outside, 'tree');
+  fs.mkdirSync(outsideDir);
+  fs.writeFileSync(path.join(outsideDir, 'behind-the-link.md'), 'not this stage\'s copy\n');
+  const dirLinkStage = `${paths.dataRoot}.migration-77777777-2222-3333-4444-555555555555`;
+  stageCopy(dirLinkStage, files);
+  fs.symlinkSync(outsideDir, path.join(dirLinkStage, 'linked'));
+
+  const { applied } = stagingCleanupEntry(repairViaChild(home));
+  assert.equal(applied.status, 'skipped');
+  assert.match(applied.detail, /retained 3 unproven stage\(s\)/);
+  assert.match(applied.detail, /not regular files/);
+
+  const linkEntry = path.join(linkStage, 'legacy-source/preset/knowledge/evolution-memory.json');
+  assert.equal(fs.lstatSync(linkEntry).isSymbolicLink(), true);
+  assert.equal(fs.statSync(linkStage).isDirectory(), true, 'the stage behind a matching link is kept');
+  assert.equal(fs.lstatSync(path.join(pipeLinkStage, 'evolution-memory.json')).isSymbolicLink(), true);
+  assert.equal(fs.statSync(pipeLinkStage).isDirectory(), true, 'the stage behind a pipe link is kept');
+  assert.equal(fs.lstatSync(path.join(dirLinkStage, 'linked')).isSymbolicLink(), true);
+  assert.equal(fs.statSync(dirLinkStage).isDirectory(), true);
+
+  // Nothing outside the stage was read, followed or removed.
+  assert.equal(fs.readFileSync(matchingTarget, 'utf8'), inside);
+  assert.equal(fs.lstatSync(path.join(outside, 'blocking.pipe')).isFIFO(), true);
+  assert.equal(fs.readFileSync(path.join(outsideDir, 'behind-the-link.md'), 'utf8'), 'not this stage\'s copy\n');
+  // The published root keeps the regular copies the manifest names.
+  assert.equal(fs.lstatSync(path.join(paths.dataRoot, 'evolution-memory.json')).isFile(), true);
+  assert.equal(fs.lstatSync(path.join(paths.dataRoot, 'legacy-source/preset/knowledge/evolution-memory.json')).isFile(), true);
+});
+
+test('read-only diagnostics never open a fifo at an immutable import target', () => {
+  // The recorded immutable evidence is digested on every doctor run, not only on
+  // `--repair`, so a FIFO at one of those paths would hang the read-only report
+  // too. It cannot be read, so it cannot be claimed as verified either: the
+  // import is blocked rather than degraded.
+  const { home, paths } = freshHome('migration-fifo-evidence');
+  validManifest(paths, [
+    { target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+    { target: 'evolution-memory.json', content: '{"schema":1,"entries":[]}' },
+  ]);
+  const evidence = path.join(paths.dataRoot, 'legacy-source/preset/knowledge/evolution-memory.json');
+  fs.rmSync(evidence);
+  makeFifo(evidence);
+
+  const report = doctorReport(doctorViaChild(home), 'read-only doctor run');
+  const check = checkOf(report, 'migration.manifest');
+  assert.equal(check.level, 'blocked', `a pipe must not be digested: ${check.summary}`);
+  assert.match(check.summary, /immutable import evidence file\(s\) are not regular files/);
+  assert.equal(check.recoverable, false, 'nothing is offered for evidence the doctor refused to read');
+  assert.deepEqual(report.repairs.filter((repair) => repair.id === 'migration-staging-cleanup'), []);
+  assert.equal(report.status, 'blocked');
+  assert.equal(fs.lstatSync(evidence).isFIFO(), true, 'the pipe is reported, not consumed or replaced');
+});
+
+test('a symlinked immutable import target is not followed, so the import cannot verify', () => {
+  // The link target here holds the expected bytes, so an implementation that
+  // followed the link would call the import verified and offer the staging
+  // cleanup - deleting a stage on the strength of a file the data root does not
+  // hold. `lstat` keeps it unproven: blocked, and the stage stays.
+  const { home, paths } = freshHome('migration-symlink-evidence');
+  const content = '{"schema":1,"entries":[]}';
+  const files = [
+    { target: 'legacy-source/preset/knowledge/evolution-memory.json', content },
+    { target: 'evolution-memory.json', content },
+  ];
+  validManifest(paths, files);
+  const stage = `${paths.dataRoot}.migration-66666666-2222-3333-4444-555555555555`;
+  stageCopy(stage, files);
+  const outside = path.join(scratch('migration-evidence-outside'), 'external.json');
+  fs.writeFileSync(outside, content);
+  const evidence = path.join(paths.dataRoot, 'legacy-source/preset/knowledge/evolution-memory.json');
+  fs.rmSync(evidence);
+  fs.symlinkSync(outside, evidence);
+
+  const report = doctorReport(doctorViaChild(home), 'read-only doctor run');
+  const check = checkOf(report, 'migration.manifest');
+  assert.equal(check.level, 'blocked', `a link must not be followed: ${check.summary}`);
+  assert.match(check.summary, /immutable import evidence file\(s\) are not regular files/);
+  assert.deepEqual(check.evidence.nonRegularEvidence, ['legacy-source/preset/knowledge/evolution-memory.json']);
+  assert.equal(check.recoverable, false);
+  assert.deepEqual(report.repairs.filter((repair) => repair.id === 'migration-staging-cleanup'), [],
+    'a stage is never declared removable from evidence the doctor did not verify');
+  assert.equal(fs.lstatSync(evidence).isSymbolicLink(), true);
+  assert.equal(fs.statSync(stage).isDirectory(), true, 'the stage stays while the published copy is unproven');
+  assert.equal(fs.readFileSync(outside, 'utf8'), content, 'the link target is neither read nor changed');
 });
 
 // ---------------------------------------------------------------------------

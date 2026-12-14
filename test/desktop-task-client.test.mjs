@@ -28,6 +28,8 @@ import { resolveEvolutionPaths } from '../lib/evolution-paths.js';
 import {
   PROTOCOL_VERSION,
   SCHEMA_VERSION,
+  TASK_MODES,
+  TASK_SCHEMA,
   candidateSourceDigest,
   createTaskState,
   listJsonFiles,
@@ -38,6 +40,9 @@ import {
   validateTaskRequest,
   writeJson,
 } from '../lib/desktop-task-protocol.js';
+// The tool registers a raw JSON Schema, so this official raw-schema validator
+// is the only honest oracle for "the model can express this plan".
+import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools';
 
 const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -1282,6 +1287,80 @@ test('the tool schema admits a context-policy plan without tool self-tests', asy
     assert.deepEqual(plan.verification.required, ['observations']);
     assert.match(systemText, /context-policy/);
     assert.match(systemText, /verification[.]task/);
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
+/**
+ * A plan only a declared repair mode can express: context-policy form (so the
+ * capability self-tests a tool plan carries are illegal), task-coupled repair
+ * evidence, and the deterministic workload a repair requires.
+ */
+function repairPlan() {
+  return {
+    proposal: {
+      why: 'A truncated read line sent the model down the wrong path.',
+      target: 'Complete the truncated read line through the official post-execute waterfall.',
+      impactScope: ['acp'],
+      successMetrics: ['All three sentinels are answered correctly.'],
+      improvement: 'context-policy',
+      benefitModel: { kind: 'workflow' },
+    },
+    composition: {
+      name: 'desktop-client-repair-policy',
+      purpose: 'Complete a truncated read line before the next step sees it.',
+      code: { host: 'return { name: "desktop-client-repair-policy", apply() {} };' },
+    },
+    verification: {
+      observations: 2,
+      task: { id: 'repair-line', prompt: 'Read all three configs.', expect: 'Every sentinel is reported.', runs: 3, mode: 'repair' },
+      functionalCheck: {
+        tool: 'read',
+        arguments: { file_path: 'a.json', offset: 1, limit: 1 },
+        resultPath: ['lines', '0', 'text'],
+        expected: 'first line',
+      },
+      workload: {
+        kind: 'workflow',
+        id: 'repair-line-control',
+        repetitions: 5,
+        steps: [
+          { name: 'read', role: 'target', arguments: { file_path: 'a.json', offset: 1, limit: 1 }, resultPath: ['lines', '0', 'text'], expected: 'first line' },
+          { name: 'read', role: 'control', arguments: { file_path: 'control.json', offset: 1, limit: 1 }, resultPath: ['lines', '0', 'text'], expected: 'control line' },
+        ],
+      },
+    },
+    requestedTargetProfiles: ['acp'],
+  };
+}
+
+test('the public tool schema admits the declared repair plan the protocol accepts', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'desktop-client-repair-schema-'));
+  try {
+    const { tool } = mount(home);
+    const task = tool.parameters.properties.plan.properties.verification.properties.task;
+    // The shared protocol owns this block: this tool advertises a raw JSON
+    // Schema with `additionalProperties: false`, so a property the protocol
+    // accepts but the schema omits makes a legal plan unexpressible.
+    for (const key of Object.keys(TASK_SCHEMA.properties)) {
+      assert.ok(Object.hasOwn(task.properties, key), `verification.task.${key} is missing from the public schema`);
+    }
+    assert.deepEqual(task.properties.mode.enum, [...TASK_MODES]);
+
+    const plan = repairPlan();
+    const request = {
+      schemaVersion: SCHEMA_VERSION,
+      protocol: PROTOCOL_VERSION,
+      taskId: 'desktop-task-repair-1',
+      createdAt: new Date().toISOString(),
+      requester: { profile: 'acp' },
+      plan,
+    };
+    assert.deepEqual(validateTaskRequest(request), { ok: true, value: request });
+    // The same arguments the model would send, through the official validator
+    // for the raw wire schema: this is the only schema the model ever sees.
+    assert.deepEqual(validateJsonSchemaValue(tool.parameters, { action: 'delegate', plan }, 'args'), []);
   } finally {
     await fs.rm(home, { recursive: true, force: true });
   }
