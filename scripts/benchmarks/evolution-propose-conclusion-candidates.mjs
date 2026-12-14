@@ -6,9 +6,11 @@
 //      against the current `instr` query on the same 100k fixture;
 //   2. semantic counterexamples that make GLOB/LIKE not equivalent to `instr`
 //      on malformed canonical bodies (embedded NUL, LIKE case folding);
-//   3. a partial-index candidate: creation cost, query benefit, write cost,
-//      storage cost, historical-database compatibility and the fact that an
-//      existing database without the index gets no benefit from the rewrite.
+//   3. the accepted partial-index candidate (`knowledge_conclusions_recent`):
+//      installation cost, query benefit through the real candidate
+//      `findConclusions()` path, storage cost (empty / 600 conclusions / 100k),
+//      interleaved multi-round write cost for recordFailure and
+//      recordConclusion, startup cost and historical-database compatibility.
 //
 // All temporary fixtures are created under os.tmpdir() with the baseline
 // commit's store implementation; the script removes only roots it created.
@@ -23,6 +25,7 @@ import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
+const { DatabaseSync } = require('node:sqlite');
 const REPO = path.resolve(import.meta.dirname, '../..');
 const BASE_COMMIT = 'e021cc4180f8c64997e9d6e3229b425550ec3bdc';
 const SCALES = [10000, 100000];
@@ -31,8 +34,11 @@ const QUERY_FINGERPRINT = 'aaaaaaaaaaaaaaaa';
 const APPLICABILITY = Object.freeze({ dsh: '0.3.0-rc.1', cordis: '1.0.0', evolution: '1.0.0' });
 const SEED = 1;
 const WINDOW = 500;
-const SAMPLE_ROUNDS = 5;
+const SAMPLE_ROUNDS = 7;
 const SAMPLE_COUNT = 3;
+const CONCLUSION_MARKER = '"issueType":"experiment-conclusion"';
+const CONCLUSION_INDEX_SQL = `CREATE INDEX knowledge_conclusions_recent ON knowledge(revision) WHERE instr(body, '${CONCLUSION_MARKER}') > 0`;
+const HUNDRED_K_CONCLUSIONS = 500;
 
 function parseArgs(argv) {
   const out = { baseCommit: BASE_COMMIT, baseTree: null, out: null, rounds: SAMPLE_ROUNDS, samples: SAMPLE_COUNT };
@@ -57,6 +63,14 @@ const median = (values) => {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted.length % 2 ? sorted[(sorted.length - 1) / 2] : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2;
 };
+const quantile = (values, q) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const position = (sorted.length - 1) * q;
+  const lower = Math.floor(position);
+  const upper = Math.ceil(position);
+  return lower === upper ? sorted[lower] : sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower);
+};
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 const alphaToken = (index) => {
   let n = index + 1;
@@ -71,6 +85,8 @@ const alphaToken = (index) => {
 const cpuMsSince = (start) => { const c = process.cpuUsage(start); return (c.user + c.system) / 1000; };
 const dbBytes = (file) => { try { return fs.statSync(file).size; } catch { return 0; } };
 const stableJson = (value) => JSON.stringify(value);
+const round4 = (value) => +Number(value).toFixed(4);
+const percent = (before, after) => +((after - before) / before * 100).toFixed(2);
 
 function prepareBaseline(opts, owned) {
   if (opts.baseTree) return path.join(opts.baseTree, 'lib');
@@ -120,15 +136,16 @@ function buildConclusionStore(lib, rows, conclusions) {
   return { root, stats, file: path.join(root, 'experience.sqlite') };
 }
 
-function copyDatabase(sourceFile, prefix) {
+function copyDatabase(sourceFile, prefix, owned) {
   const root = privateRoot(freshTemp(prefix));
-  fs.copyFileSync(sourceFile, path.join(root, 'experience.sqlite'));
-  fs.chmodSync(path.join(root, 'experience.sqlite'), 0o600);
-  return { root, file: path.join(root, 'experience.sqlite') };
+  owned.push(root);
+  const file = path.join(root, 'experience.sqlite');
+  fs.copyFileSync(sourceFile, file);
+  fs.chmodSync(file, 0o600);
+  return { root, file };
 }
 
 const SCOPE_MARKER = '"scope":"tool read"';
-const CONCLUSION_MARKER = '"issueType":"experiment-conclusion"';
 const FINGERPRINT_MARKER = '\\"fingerprint\\":\\"aaaaaaaaaaaaaaaa\\"';
 const MARKERS = [SCOPE_MARKER, CONCLUSION_MARKER, FINGERPRINT_MARKER];
 const escapeLike = (text) => text.replace(/[\\%_]/g, '\\$&');
@@ -212,7 +229,28 @@ function timeCall(fn) {
   const beforeCpu = process.cpuUsage();
   const wallBefore = performance.now();
   const value = fn();
-  return { value, wallMs: +(performance.now() - wallBefore).toFixed(4), cpuMs: +cpuMsSince(beforeCpu).toFixed(4) };
+  return { value, wallMs: round4(performance.now() - wallBefore), cpuMs: round4(cpuMsSince(beforeCpu)) };
+}
+
+function productionFind(store) {
+  return store.findConclusions({
+    target: QUERY_TARGET, strategyFingerprint: QUERY_FINGERPRINT, applicability: APPLICABILITY,
+  });
+}
+
+function conclusionStore(lib, store) {
+  return {
+    experimentId: `exp-${store}`,
+    target: QUERY_TARGET,
+    strategy: 'prewarm cache',
+    strategyFingerprint: QUERY_FINGERPRINT,
+    rootCause: `cause ${store}`,
+    failureMode: 'timeout',
+    decision: 'no-benefit',
+    applicability: APPLICABILITY,
+    occurredAt: '2026-03-01T00:00:00.000Z',
+    metrics: { latencyMs: -1 },
+  };
 }
 
 async function main() {
@@ -220,14 +258,20 @@ async function main() {
   const owned = [];
   try {
     const baseLibPath = prepareBaseline(opts, owned);
-    const lib = {
+    const baseLib = {
       shared: await import(pathToFileURL(path.join(baseLibPath, 'shared-experience.js')).href),
     };
-    const { DatabaseSync } = require('node:sqlite');
+    const candidateLibPath = path.join(REPO, 'lib');
+    const candidate = {
+      shared: await import(pathToFileURL(path.join(candidateLibPath, 'shared-experience.js')).href),
+      migration: await import(pathToFileURL(path.join(candidateLibPath, 'shared-experience-migration.js')).href),
+    };
     const scales = {};
+    let noiseFixture = null;
     for (const scale of SCALES) {
-      const fixture = buildNoiseStore(lib, scale);
+      const fixture = buildNoiseStore(baseLib, scale);
       owned.push(fixture.root);
+      if (scale === 100000) noiseFixture = fixture;
       const db = new DatabaseSync(fixture.file);
       db.exec('PRAGMA busy_timeout=2000');
       const variants = ['instr3', 'instr3-literal', 'glob3', 'like3-cs', 'instr1', 'glob1'];
@@ -236,17 +280,23 @@ async function main() {
       // connection setting the candidate would need, and keep baseline reads
       // on the same connection (baseline uses instr, unaffected by the pragma).
       db.exec('PRAGMA case_sensitive_like=ON');
+      const referenceOutcome = readVariant(db, 'instr3');
+      const reference = {
+        scanned: referenceOutcome.scanned, considered: referenceOutcome.considered,
+        scoped: referenceOutcome.scoped, truncated: referenceOutcome.truncated, rows: referenceOutcome.rows,
+      };
       const samples = Object.fromEntries(variants.map((variant) => [variant, []]));
-      let reference = null;
       for (let round = 0; round < opts.rounds; round += 1) {
         const order = round % 2 === 0 ? variants : [...variants].reverse();
         for (const variant of order) {
           for (let sample = 0; sample < opts.samples; sample += 1) {
             const result = timeCall(() => readVariant(db, variant));
             if (variant !== 'instr1' && variant !== 'glob1') {
-              const shaped = { scanned: result.value.scanned, considered: result.value.considered, scoped: result.value.scoped, truncated: result.value.truncated, rows: result.value.rows };
-              if (reference === null) reference = shaped;
-              else if (stableJson(shaped) !== stableJson(reference)) throw new Error('variant output differs: ' + variant);
+              const shaped = {
+                scanned: result.value.scanned, considered: result.value.considered,
+                scoped: result.value.scoped, truncated: result.value.truncated, rows: result.value.rows,
+              };
+              if (stableJson(shaped) !== stableJson(reference)) throw new Error('variant output differs: ' + variant);
             }
             samples[variant].push({ wallMs: result.wallMs, cpuMs: result.cpuMs });
           }
@@ -256,9 +306,10 @@ async function main() {
       for (const variant of variants) {
         const rows = samples[variant];
         summary[variant] = {
-          medianWallMs: +median(rows.map((r) => r.wallMs)).toFixed(4),
-          medianCpuMs: +median(rows.map((r) => r.cpuMs)).toFixed(4),
-          p50WallMs: +rows.map((r) => r.wallMs).sort((a, b) => a - b)[Math.floor(rows.length / 2)].toFixed(4),
+          medianWallMs: round4(median(rows.map((r) => r.wallMs))),
+          medianCpuMs: round4(median(rows.map((r) => r.cpuMs))),
+          p50WallMs: round4(quantile(rows.map((r) => r.wallMs), 0.5)),
+          p95WallMs: round4(quantile(rows.map((r) => r.wallMs), 0.95)),
           changeVsInstr3Percent: 0,
           plan: plans[variant],
         };
@@ -270,209 +321,396 @@ async function main() {
       scales[String(scale)] = {
         rows: scale,
         fixtureBytes: dbBytes(fixture.file),
-        queryOutputRows: reference?.rows.length ?? 0,
-        queryReference: { scanned: reference?.scanned, considered: reference?.considered, scoped: reference?.scoped, truncated: reference?.truncated },
+        queryOutputRows: reference.rows.length,
+        queryReference: {
+          scanned: reference.scanned, considered: reference.considered,
+          scoped: reference.scoped, truncated: reference.truncated,
+        },
         summary,
-        samples,
         plans,
       };
+      db.close();
+    }
 
-      if (scale === 100000) {
-        // Partial index candidate on the *historical* baseline-built store.
-        const indexSql = `CREATE INDEX knowledge_conclusions_recent ON knowledge(revision) WHERE instr(body, '${CONCLUSION_MARKER}') > 0`;
-        const beforeBytes = dbBytes(fixture.file);
-        const beforeStat = dbStatObjects(db);
-        const create = timeCall(() => db.exec(indexSql));
-        const afterBytes = dbBytes(fixture.file);
-        const afterStat = dbStatObjects(db);
-        const planAfter = {
-          instr3Bound: explain(db, 'instr3'),
-          instr3Literal: explain(db, 'instr3-literal'),
-        };
-        const afterMissSamples = [];
-        let afterReference = null;
-        for (let i = 0; i < opts.rounds * opts.samples; i += 1) {
-          const result = timeCall(() => readVariant(db, 'instr3-literal'));
-          const shaped = { scanned: result.value.scanned, considered: result.value.considered, scoped: result.value.scoped, truncated: result.value.truncated, rows: result.value.rows };
-          if (afterReference === null) afterReference = shaped;
-          else if (stableJson(shaped) !== stableJson(reference)) throw new Error('indexed read output differs');
-          afterMissSamples.push({ wallMs: result.wallMs, cpuMs: result.cpuMs });
-        }
-        // Baseline store with the extra index still opens/reads/writes under the
-        // baseline implementation; record that fact honestly.
-        const compatRoot = copyDatabase(fixture.file, 'evo-candidate-index-compat-');
-        owned.push(compatRoot.root);
-        let compat;
+    // --- partial index on the historical baseline-built 100k fixture --------
+    const noiseFile = noiseFixture.file;
+    const noiseRoot = noiseFixture.root;
+    const indexedNoise = copyDatabase(noiseFile, 'evo-candidate-indexed-noise-', owned);
+    const installCall = timeCall(() => candidate.migration.installConclusionIndex(indexedNoise.root));
+    const installReport = installCall.value;
+    if (!installReport.installed) throw new Error('candidate index install failed');
+    const indexedDb = new DatabaseSync(indexedNoise.file);
+    indexedDb.exec('PRAGMA busy_timeout=2000');
+    const planAfter = {
+      instr3Bound: explain(indexedDb, 'instr3'),
+      instr3Literal: explain(indexedDb, 'instr3-literal'),
+    };
+    const afterMissSamples = [];
+    const baseDb = new DatabaseSync(noiseFile, { readOnly: true });
+    let baselineMiss = null;
+    try { baselineMiss = readVariant(baseDb, 'instr3-literal'); } finally { baseDb.close(); }
+    for (let i = 0; i < opts.rounds * opts.samples; i += 1) {
+      const result = timeCall(() => readVariant(indexedDb, 'instr3-literal'));
+      const shaped = {
+        scanned: result.value.scanned, considered: result.value.considered,
+        scoped: result.value.scoped, truncated: result.value.truncated, rows: result.value.rows,
+      };
+      if (stableJson(shaped) !== stableJson(baselineMiss)) {
+        throw new Error(`indexed read output differs from baseline at sample ${i}`);
+      }
+      afterMissSamples.push({ wallMs: result.wallMs, cpuMs: result.cpuMs });
+    }
+    const indexedStat = dbStatObjects(indexedDb);
+    const beforeStat = (() => {
+      const db = new DatabaseSync(noiseFile, { readOnly: true });
+      try { return dbStatObjects(db); } finally { db.close(); }
+    })();
+    const indexedNoiseInfo = {
+      candidateSql: CONCLUSION_INDEX_SQL,
+      createIndexMs: round4(installCall.wallMs),
+      createIndexCpuMs: round4(installCall.cpuMs),
+      fileBytesBefore: dbBytes(noiseFile),
+      fileBytesAfter: dbBytes(indexedNoise.file),
+      dbstatBefore: beforeStat,
+      dbstatAfter: indexedStat,
+      indexBytes: indexedStat?.knowledge_conclusions_recent ?? null,
+      planAfter,
+      missQueryAfter: {
+        medianWallMs: round4(median(afterMissSamples.map((s) => s.wallMs))),
+        medianCpuMs: round4(median(afterMissSamples.map((s) => s.cpuMs))),
+        p50WallMs: round4(quantile(afterMissSamples.map((s) => s.wallMs), 0.5)),
+        p95WallMs: round4(quantile(afterMissSamples.map((s) => s.wallMs), 0.95)),
+        samples: afterMissSamples,
+      },
+      firstSampleEqualsBaseline: true,
+      allSamplesEqualBaseline: true,
+      schemaChanged: {
+        userVersionBefore: installReport.userVersionBefore,
+        userVersionAfter: installReport.userVersionAfter,
+        indexName: installReport.index,
+      },
+      historicalCompatibility: (() => {
+        const compatRoot = copyDatabase(indexedNoise.file, 'evo-candidate-index-compat-', owned);
         try {
-          const store = lib.shared.openSharedExperience(compatRoot.root);
+          const store = baseLib.shared.openSharedExperience(compatRoot.root);
           try {
-            const read = store.findConclusions({ target: QUERY_TARGET, strategyFingerprint: QUERY_FINGERPRINT, applicability: APPLICABILITY });
+            const read = productionFind(store);
             const write = store.recordFailure({ id: sha256('compat-write'), type: 'tool/error', code: 'ENOENT', target: 'tool:compat' });
-            compat = {
+            return {
               baselineOpenOk: true, schemaVersion: store.schemaVersion, readConsidered: read.considered,
               readScanned: read.scanned, baselineWriteOk: write.committed === true, stats: store.stats(),
             };
           } finally { store.close(); }
         } catch (error) {
-          compat = { baselineOpenOk: false, error: String(error?.message ?? error) };
+          return { baselineOpenOk: false, error: String(error?.message ?? error) };
         }
-        const schemaBefore = db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='index' AND tbl_name='knowledge'").get().n;
-        const userVersion = db.prepare('PRAGMA user_version').get().user_version;
-        scales[String(scale)].index = {
-          candidateSql: indexSql,
-          createIndexMs: create.wallMs,
-          createIndexCpuMs: create.cpuMs,
-          fileBytesBefore: beforeBytes,
-          fileBytesAfter: afterBytes,
-          dbstatBefore: beforeStat,
-          dbstatAfter: afterStat,
-          indexBytes: afterStat?.knowledge_conclusions_recent ?? null,
-          planAfter,
-          missQueryAfter: {
-            medianWallMs: +median(afterMissSamples.map((s) => s.wallMs)).toFixed(4),
-            medianCpuMs: +median(afterMissSamples.map((s) => s.cpuMs)).toFixed(4),
-            p50WallMs: +afterMissSamples.map((s) => s.wallMs).sort((a, b) => a - b)[Math.floor(afterMissSamples.length / 2)].toFixed(4),
-            samples: afterMissSamples,
-          },
-          historicalCompatibility: compat,
-          schemaChanged: { indexCount: schemaBefore, userVersion },
-          existingStoreWithoutIndexBenefit: {
-            reason: 'The indexed plan requires the index object to exist; baseline-built historical stores do not have it and the literal query falls back to a full table scan.',
-            instr3BoundPlan: plans.instr3,
-            instr3LiteralPlanBeforeIndex: plans['instr3-literal'],
-            instr3LiteralMedianMsBeforeIndex: summary['instr3-literal'].medianWallMs,
-          },
+      })(),
+      existingStoreWithoutIndexBenefit: {
+        reason: 'The indexed plan requires the index object to exist; baseline-built historical stores do not have it and the literal query falls back to the full table scan.',
+        instr3BoundPlan: scales['100000'].plans.instr3,
+        instr3LiteralPlanBeforeIndex: scales['100000'].plans['instr3-literal'],
+        instr3LiteralMedianMsBeforeIndex: scales['100000'].summary['instr3-literal'].medianWallMs,
+      },
+    };
+    indexedDb.close();
+
+    // --- storage: empty new candidate store ---------------------------------
+    const emptyRoot = privateRoot(freshTemp('evo-candidate-empty-'));
+    owned.push(emptyRoot);
+    {
+      const store = candidate.shared.openSharedExperience(emptyRoot);
+      const stats = store.stats();
+      store.close();
+      const file = path.join(emptyRoot, 'experience.sqlite');
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        const stat = dbStatObjects(db);
+        const indexRow = db.prepare("SELECT name, sql FROM sqlite_master WHERE type='index' AND name='knowledge_conclusions_recent'").get();
+        scales.emptyNewStore = {
+          stats,
+          userVersion: db.prepare('PRAGMA user_version').get().user_version,
+          mainBytes: dbBytes(file),
+          dbstat: stat,
+          indexBytes: stat?.knowledge_conclusions_recent ?? null,
+          indexSql: indexRow?.sql ?? null,
         };
-      }
-      db.close();
+      } finally { db.close(); }
     }
 
-    // 10k store with 600 matching conclusions: index effect on hit/window path
-    // and index storage with real entries.
-    const hitFixture = buildConclusionStore(lib, 10000, 600);
-    owned.push(hitFixture.root);
-    const hitDb = new DatabaseSync(hitFixture.file);
-    hitDb.exec('PRAGMA busy_timeout=2000');
-    const hitRead = (variant) => timeCall(() => readVariant(hitDb, variant)).value;
-    const hitBefore = hitRead('instr3');
-    const hitCreate = timeCall(() => hitDb.exec(
-      `CREATE INDEX knowledge_conclusions_recent ON knowledge(revision) WHERE instr(body, '${CONCLUSION_MARKER}') > 0`));
-    const hitAfter = hitRead('instr3-literal');
-    if (stableJson(hitBefore) !== stableJson(hitAfter)) {
-      throw new Error('indexed conclusion hit read differs');
+    // --- 100k-scale store with 500 matching conclusions ---------------------
+    const hundredRoot = copyDatabase(noiseFile, 'evo-candidate-100k-conclusions-', owned);
+    {
+      const store = candidate.shared.openSharedExperience(hundredRoot.root);
+      try {
+        for (let index = 0; index < HUNDRED_K_CONCLUSIONS; index += 1) {
+          store.recordConclusion({
+            experimentId: `exp-100k-${index}`, target: QUERY_TARGET, strategy: 'prewarm cache',
+            strategyFingerprint: QUERY_FINGERPRINT, rootCause: `100k cause ${alphaToken(index)}`,
+            failureMode: 'timeout', decision: 'no-benefit', applicability: APPLICABILITY,
+            occurredAt: `2026-01-01T00:00:${String(index % 60).padStart(2, '0')}.000Z`,
+            metrics: { latencyMs: -1 },
+          }, 'candidate-origin');
+        }
+        scales.hundredKWithConclusions = { stats: store.stats() };
+      } finally { store.close(); }
+      const install = timeCall(() => candidate.migration.installConclusionIndex(hundredRoot.root));
+      const db = new DatabaseSync(hundredRoot.file);
+      try {
+        const stat = dbStatObjects(db);
+        const fileBytes = dbBytes(hundredRoot.file);
+        const beforeBytes = dbBytes(noiseFile);
+        scales.hundredKWithConclusions = {
+          ...scales.hundredKWithConclusions,
+          matchingConclusions: HUNDRED_K_CONCLUSIONS,
+          indexInstallMs: round4(install.wallMs),
+          indexInstallCpuMs: round4(install.cpuMs),
+          mainBytes: fileBytes,
+          unindexedReferenceBytes: beforeBytes,
+          dbstat: stat,
+          indexBytes: stat?.knowledge_conclusions_recent ?? null,
+          userVersion: db.prepare('PRAGMA user_version').get().user_version,
+        };
+      } finally { db.close(); }
     }
-    const hitStat = dbStatObjects(hitDb);
-    const hitQuerySamplesBefore = [];
-    const hitQuerySamplesAfter = [];
-    for (let i = 0; i < opts.rounds * opts.samples; i += 1) {
-      hitQuerySamplesBefore.push(timeCall(() => readVariant(hitDb, 'instr3')).wallMs);
-      hitQuerySamplesAfter.push(timeCall(() => readVariant(hitDb, 'instr3-literal')).wallMs);
+
+    // --- 10k store with 600 matching conclusions: production hit path ------
+    const hitFixture = buildConclusionStore(baseLib, 10000, 600);
+    owned.push(hitFixture.root);
+    const hitUnindexed = copyDatabase(hitFixture.file, 'evo-candidate-hit-plain-', owned);
+    const hitIndexed = copyDatabase(hitFixture.file, 'evo-candidate-hit-indexed-', owned);
+    const hitInstall = timeCall(() => candidate.migration.installConclusionIndex(hitIndexed.root));
+    const hitPlanBefore = (() => {
+      const db = new DatabaseSync(hitUnindexed.file, { readOnly: true });
+      try { return explain(db, 'instr3-literal'); } finally { db.close(); }
+    })();
+    const hitPlanAfter = (() => {
+      const db = new DatabaseSync(hitIndexed.file, { readOnly: true });
+      try { return explain(db, 'instr3-literal'); } finally { db.close(); }
+    })();
+    const hitBaselineStore = candidate.shared.openSharedExperience(hitUnindexed.root);
+    const hitIndexedStore = candidate.shared.openSharedExperience(hitIndexed.root);
+    let hitReference = null;
+    const hitSamplesBefore = [];
+    const hitSamplesAfter = [];
+    const hitPerRound = [];
+    try {
+      hitReference = productionFind(hitBaselineStore);
+      for (let round = 0; round < opts.rounds; round += 1) {
+        const order = round % 2 === 0 ? ['before', 'after'] : ['after', 'before'];
+        const roundRecord = { round, order: order.join(',') };
+        for (const side of order) {
+          for (let sample = 0; sample < opts.samples; sample += 1) {
+            const result = side === 'before'
+              ? timeCall(() => productionFind(hitBaselineStore))
+              : timeCall(() => productionFind(hitIndexedStore));
+            // The very first indexed sample is compared as strictly as every
+            // later one; no warm-up exception skips it.
+            if (stableJson(result.value) !== stableJson(hitReference)) {
+              throw new Error(`indexed production hit read differs from baseline (${side}, first-or-later sample)`);
+            }
+            (side === 'before' ? hitSamplesBefore : hitSamplesAfter).push({ wallMs: result.wallMs, cpuMs: result.cpuMs });
+          }
+          roundRecord[side === 'before' ? 'beforeMedianWallMs' : 'afterMedianWallMs'] = round4(median(
+            (side === 'before' ? hitSamplesBefore : hitSamplesAfter).slice(-opts.samples).map((s) => s.wallMs),
+          ));
+        }
+        hitPerRound.push(roundRecord);
+      }
+    } finally {
+      hitBaselineStore.close();
+      hitIndexedStore.close();
     }
     const hitIndex = {
-      rows: 10000, matchingConclusions: 600,
-      resultEqual: true,
-      considered: hitBefore.considered,
-      scoped: hitBefore.scoped,
-      truncated: hitBefore.truncated,
+      rows: 10000,
+      matchingConclusions: 600,
+      resultEqualFirstAndAllSamples: true,
+      considered: hitReference.considered,
+      scoped: hitReference.scoped,
+      truncated: hitReference.truncated,
       scopedExpected: '600 matching conclusions exceed the 500-row window',
-      indexCreateMs: hitCreate.wallMs,
-      indexBytes: hitStat?.knowledge_conclusions_recent ?? null,
-      dbstat: hitStat,
-      queryBefore: { medianWallMs: +median(hitQuerySamplesBefore).toFixed(4), samples: hitQuerySamplesBefore },
-      queryAfter: { medianWallMs: +median(hitQuerySamplesAfter).toFixed(4), samples: hitQuerySamplesAfter },
+      indexCreateMs: round4(hitInstall.wallMs),
+      indexCreateCpuMs: round4(hitInstall.cpuMs),
+      indexBytes: (() => {
+        const db = new DatabaseSync(hitIndexed.file, { readOnly: true });
+        try { return dbStatObjects(db)?.knowledge_conclusions_recent ?? null; } finally { db.close(); }
+      })(),
+      planBefore: hitPlanBefore,
+      planAfter: hitPlanAfter,
+      unindexedFileBytes: dbBytes(hitUnindexed.file),
+      indexedFileBytes: dbBytes(hitIndexed.file),
+      queryBefore: {
+        medianWallMs: round4(median(hitSamplesBefore.map((s) => s.wallMs))),
+        medianCpuMs: round4(median(hitSamplesBefore.map((s) => s.cpuMs))),
+        p50WallMs: round4(quantile(hitSamplesBefore.map((s) => s.wallMs), 0.5)),
+        p95WallMs: round4(quantile(hitSamplesBefore.map((s) => s.wallMs), 0.95)),
+        samples: hitSamplesBefore,
+      },
+      queryAfter: {
+        medianWallMs: round4(median(hitSamplesAfter.map((s) => s.wallMs))),
+        medianCpuMs: round4(median(hitSamplesAfter.map((s) => s.cpuMs))),
+        p50WallMs: round4(quantile(hitSamplesAfter.map((s) => s.wallMs), 0.5)),
+        p95WallMs: round4(quantile(hitSamplesAfter.map((s) => s.wallMs), 0.95)),
+        samples: hitSamplesAfter,
+      },
+      perRound: hitPerRound,
+      medianChangePercent: percent(
+        median(hitSamplesBefore.map((s) => s.wallMs)),
+        median(hitSamplesAfter.map((s) => s.wallMs)),
+      ),
     };
-    hitDb.close();
 
-    // Write cost with and without the partial index on a fresh schema-2 store.
-    const writeCost = {};
-    for (const [label, withIndex] of [['withoutIndex', false], ['withIndex', true]]) {
-      const root = privateRoot(freshTemp(`evo-candidate-write-${label}-`));
-      owned.push(root);
-      let store = lib.shared.openSharedExperience(root);
-      store.close();
-      const file = path.join(root, 'experience.sqlite');
-      if (withIndex) {
-        const setup = new DatabaseSync(file);
-        setup.exec('PRAGMA busy_timeout=2000');
-        setup.exec(`CREATE INDEX knowledge_conclusions_recent ON knowledge(revision) WHERE instr(body, '${CONCLUSION_MARKER}') > 0`);
-        setup.close();
-      }
-      store = lib.shared.openSharedExperience(root);
-      const failureSamples = [];
-      const conclusionSamples = [];
-      try {
-        for (let i = 0; i < 1000; i += 1) {
-          failureSamples.push(timeCall(() => store.recordFailure({
-            id: sha256('write-cost-failure:' + i), type: 'tool/error', code: 'ENOENT', target: 'tool:write_' + i,
-          })));
+    // --- write cost: interleaved A/B rounds, one worker process per side ---
+    // Each (round, side, write workload) runs in an independent child process
+    // (`--max-old-space-size=4096`, 3 warm batches + 9 timed batches of 100
+    // facts), so JIT/module state cannot bias one side. A is a baseline-built
+    // new store (no conclusion index); B is a candidate new store (schema 2
+    // ships the partial index). Order alternates every round and both sides
+    // write identical logical facts.
+    const latencyScript = path.join(REPO, 'scripts/benchmarks/evolution-propose-conclusion-latency.mjs');
+    const runWriteWorker = (libPath, workload) => {
+      const result = spawnSync(process.execPath, [
+        '--max-old-space-size=4096', latencyScript, 'worker',
+        '--lib', libPath, '--workload', workload,
+        '--warmup', '3', '--samples', '9',
+      ], { encoding: 'utf8', timeout: 900000, env: { ...process.env } });
+      if (result.status !== 0) throw new Error(`write worker failed (${workload}): ${result.stderr}\n${result.stdout}`);
+      return JSON.parse(result.stdout.trim().split('\n').pop());
+    };
+    const writeWorkloads = { failure: 'write', conclusion: 'write-conclusion' };
+    const writeSamples = {
+      failure: { withoutIndex: [], withIndex: [] },
+      conclusion: { withoutIndex: [], withIndex: [] },
+    };
+    const writeRounds = [];
+    for (let round = 0; round < opts.rounds; round += 1) {
+      const order = round % 2 === 0 ? ['withoutIndex', 'withIndex'] : ['withIndex', 'withoutIndex'];
+      const roundRecord = { round, order: order.join(',') };
+      const raw = { withoutIndex: {}, withIndex: {} };
+      for (const label of order) {
+        const libPath = label === 'withoutIndex' ? baseLibPath : candidateLibPath;
+        for (const kind of ['failure', 'conclusion']) {
+          const result = runWriteWorker(libPath, writeWorkloads[kind]);
+          raw[label][kind] = result;
+          for (const sample of result.samples) writeSamples[kind][label].push(sample);
         }
-        for (let i = 0; i < 300; i += 1) {
-          conclusionSamples.push(timeCall(() => store.recordConclusion({
-            experimentId: 'write-cost-exp-' + i, target: QUERY_TARGET, strategy: 'prewarm cache',
-            strategyFingerprint: QUERY_FINGERPRINT, rootCause: 'cause ' + alphaToken(i), failureMode: 'timeout',
-            decision: 'no-benefit', applicability: APPLICABILITY, occurredAt: '2026-03-01T00:00:00.000Z',
-            metrics: { latencyMs: -1 },
-          }, 'candidate-origin')));
-        }
-        const stats = store.stats();
-        const totalWall = [...failureSamples, ...conclusionSamples].reduce((sum, s) => sum + s.wallMs, 0);
-        const totalCpu = [...failureSamples, ...conclusionSamples].reduce((sum, s) => sum + s.cpuMs, 0);
-        writeCost[label] = {
-          stats,
-          fileBytes: dbBytes(file),
+        roundRecord[label] = {
           failure: {
-            medianWallMs: +median(failureSamples.map((s) => s.wallMs)).toFixed(4),
-            medianCpuMs: +median(failureSamples.map((s) => s.cpuMs)).toFixed(4),
-            totalWallMs: +failureSamples.reduce((sum, s) => sum + s.wallMs, 0).toFixed(2),
+            medianWallMs: round4(median(raw[label].failure.samples.map((s) => s.wallMs))),
+            medianCpuMs: round4(median(raw[label].failure.samples.map((s) => s.cpuMs))),
           },
           conclusion: {
-            medianWallMs: +median(conclusionSamples.map((s) => s.wallMs)).toFixed(4),
-            medianCpuMs: +median(conclusionSamples.map((s) => s.cpuMs)).toFixed(4),
-            totalWallMs: +conclusionSamples.reduce((sum, s) => sum + s.wallMs, 0).toFixed(2),
+            medianWallMs: round4(median(raw[label].conclusion.samples.map((s) => s.wallMs))),
+            medianCpuMs: round4(median(raw[label].conclusion.samples.map((s) => s.cpuMs))),
           },
-          totalWallMs: +totalWall.toFixed(2),
-          totalCpuMs: +totalCpu.toFixed(2),
+          fingerprints: {
+            failure: raw[label].failure.fingerprint,
+            conclusion: raw[label].conclusion.fingerprint,
+          },
+          stats: {
+            failure: raw[label].failure.statsAfter,
+            conclusion: raw[label].conclusion.statsAfter,
+          },
         };
-      } finally { store.close(); }
+      }
+      for (const kind of ['failure', 'conclusion']) {
+        if (raw.withoutIndex[kind].fingerprint !== raw.withIndex[kind].fingerprint
+          || stableJson(raw.withoutIndex[kind].statsAfter) !== stableJson(raw.withIndex[kind].statsAfter)) {
+          throw new Error(`write round ${round} ${kind}: logical state differs between index states`);
+        }
+        roundRecord[`${kind}WallChangePercent`] = percent(
+          roundRecord.withoutIndex[kind].medianWallMs,
+          roundRecord.withIndex[kind].medianWallMs,
+        );
+        roundRecord[`${kind}CpuChangePercent`] = percent(
+          roundRecord.withoutIndex[kind].medianCpuMs,
+          roundRecord.withIndex[kind].medianCpuMs,
+        );
+      }
+      writeRounds.push({
+        round: roundRecord.round,
+        order: roundRecord.order,
+        failureWallChangePercent: roundRecord.failureWallChangePercent,
+        conclusionWallChangePercent: roundRecord.conclusionWallChangePercent,
+        failureCpuChangePercent: roundRecord.failureCpuChangePercent,
+        conclusionCpuChangePercent: roundRecord.conclusionCpuChangePercent,
+        withoutIndex: roundRecord.withoutIndex,
+        withIndex: roundRecord.withIndex,
+      });
     }
-    const writeOverhead = {
-      totalWallPercent: +((writeCost.withIndex.totalWallMs - writeCost.withoutIndex.totalWallMs) / writeCost.withoutIndex.totalWallMs * 100).toFixed(2),
-      totalCpuPercent: +((writeCost.withIndex.totalCpuMs - writeCost.withoutIndex.totalCpuMs) / writeCost.withoutIndex.totalCpuMs * 100).toFixed(2),
-      failureMedianWallPercent: +((writeCost.withIndex.failure.medianWallMs - writeCost.withoutIndex.failure.medianWallMs) / writeCost.withoutIndex.failure.medianWallMs * 100).toFixed(2),
-      conclusionMedianWallPercent: +((writeCost.withIndex.conclusion.medianWallMs - writeCost.withoutIndex.conclusion.medianWallMs) / writeCost.withoutIndex.conclusion.medianWallMs * 100).toFixed(2),
+    const opSummary = (kind) => {
+      const ops = writeSamples[kind];
+      const summarize = (samples) => ({
+        medianWallMs: round4(median(samples.map((s) => s.wallMs))),
+        p50WallMs: round4(quantile(samples.map((s) => s.wallMs), 0.5)),
+        p95WallMs: round4(quantile(samples.map((s) => s.wallMs), 0.95)),
+        medianCpuMs: round4(median(samples.map((s) => s.cpuMs))),
+        samples: samples.length,
+      });
+      const without = summarize(ops.withoutIndex);
+      const withIndex = summarize(ops.withIndex);
+      return {
+        withoutIndex: without,
+        withIndex,
+        medianWallChangePercent: percent(without.medianWallMs, withIndex.medianWallMs),
+        p50WallChangePercent: percent(without.p50WallMs, withIndex.p50WallMs),
+        p95WallChangePercent: percent(without.p95WallMs, withIndex.p95WallMs),
+        medianCpuChangePercent: percent(without.medianCpuMs, withIndex.medianCpuMs),
+        perRound: writeRounds.map((round) => ({
+          round: round.round, order: round.order,
+          withoutIndexWallMs: round.withoutIndex[kind].medianWallMs, withIndexWallMs: round.withIndex[kind].medianWallMs,
+          withoutIndexCpuMs: round.withoutIndex[kind].medianCpuMs, withIndexCpuMs: round.withIndex[kind].medianCpuMs,
+          wallChangePercent: round[`${kind}WallChangePercent`],
+          cpuChangePercent: round[`${kind}CpuChangePercent`],
+        })),
+      };
+    };
+    const writeCost = {
+      rounds: opts.rounds,
+      warmupBatches: 3,
+      samplesPerRound: 9,
+      operationsPerSample: 100,
+      perRound: writeRounds,
+      failure: opSummary('failure'),
+      conclusion: opSummary('conclusion'),
+      pairedMedianFailureWallPercent: round4(median(writeRounds.map((r) => r.failureWallChangePercent))),
+      pairedMedianConclusionWallPercent: round4(median(writeRounds.map((r) => r.conclusionWallChangePercent))),
+      pairedMedianFailureCpuPercent: round4(median(writeRounds.map((r) => r.failureCpuChangePercent))),
+      pairedMedianConclusionCpuPercent: round4(median(writeRounds.map((r) => r.conclusionCpuChangePercent))),
+      logicalStateEqualEveryRound: true,
     };
 
-    // Startup cost of building the index on an existing 100k store.
-    const startupFixture = buildNoiseStore(lib, 100000);
-    owned.push(startupFixture.root);
-    const openSamples = [];
-    for (let i = 0; i < 5; i += 1) {
-      const store = lib.shared.openSharedExperience(startupFixture.root);
-      store.stats();
-      store.close();
+    // --- startup: unindexed vs indexed open+stats+close --------------------
+    const startupUnindexed = [];
+    const startupIndexed = [];
+    for (let round = 0; round < opts.rounds; round += 1) {
+      const order = round % 2 === 0 ? ['plain', 'indexed'] : ['indexed', 'plain'];
+      for (const side of order) {
+        const root = side === 'plain' ? noiseRoot : indexedNoise.root;
+        for (let sample = 0; sample < opts.samples; sample += 1) {
+          const result = timeCall(() => {
+            const store = candidate.shared.openSharedExperience(root);
+            store.stats();
+            store.close();
+          });
+          (side === 'plain' ? startupUnindexed : startupIndexed).push({ wallMs: result.wallMs, cpuMs: result.cpuMs });
+        }
+      }
     }
-    for (let i = 0; i < 5; i += 1) {
-      openSamples.push(timeCall(() => {
-        const store = lib.shared.openSharedExperience(startupFixture.root);
-        store.stats();
-        store.close();
-      }).wallMs);
-    }
-    const openDb = new DatabaseSync(startupFixture.file);
-    openDb.exec('PRAGMA busy_timeout=2000');
-    const indexBuild = timeCall(() => openDb.exec(
-      `CREATE INDEX knowledge_conclusions_recent ON knowledge(revision) WHERE instr(body, '${CONCLUSION_MARKER}') > 0`));
-    openDb.close();
     const startup = {
       rows: 100000,
-      openMedianMs: +median(openSamples).toFixed(4),
-      openSamples,
-      firstIndexBuildMs: indexBuild.wallMs,
-      lazyFirstOpenIncreasePercent: +((indexBuild.wallMs / median(openSamples)) * 100).toFixed(2),
+      openUnindexedMedianMs: round4(median(startupUnindexed.map((s) => s.wallMs))),
+      openIndexedMedianMs: round4(median(startupIndexed.map((s) => s.wallMs))),
+      openChangePercent: percent(
+        median(startupUnindexed.map((s) => s.wallMs)),
+        median(startupIndexed.map((s) => s.wallMs)),
+      ),
+      openUnindexedP95Ms: round4(quantile(startupUnindexed.map((s) => s.wallMs), 0.95)),
+      openIndexedP95Ms: round4(quantile(startupIndexed.map((s) => s.wallMs), 0.95)),
+      firstIndexBuildMs: indexedNoiseInfo.createIndexMs,
+      openSamples: { unindexed: startupUnindexed, indexed: startupIndexed },
     };
 
-    // Semantic counterexamples for non-instr predicates. Run the real SQL
-    // predicates over one in-memory table holding malformed canonical bodies.
+    // --- semantic counterexamples for non-instr predicates ------------------
     const mem = new DatabaseSync(':memory:');
     mem.exec('CREATE TABLE knowledge (key TEXT PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL)');
     const validBody = JSON.stringify({
@@ -518,32 +756,41 @@ async function main() {
         note: 'SQLite LIKE folds ASCII case unless case_sensitive_like or an explicit collation is used; baseline instr is case-sensitive.',
       },
     };
-    // Validate the actual production findConclusions on the NUL malformed row.
-    const nulRoot = copyDatabase(startupFixture.file, 'evo-candidate-nul-');
-    owned.push(nulRoot.root);
-    {
-      const db = new DatabaseSync(nulRoot.file);
+    // Validate the actual production findConclusions on the NUL malformed row
+    // through both the unindexed and indexed store paths.
+    for (const [label, sourceRoot] of [['unindexed', noiseRoot], ['indexed', indexedNoise.root]]) {
+      const malRoot = copyDatabase(path.join(sourceRoot, 'experience.sqlite'), `evo-candidate-nul-${label}-`, owned);
+      const db = new DatabaseSync(malRoot.file);
       db.prepare('INSERT INTO knowledge VALUES (?,?,?)').run('knowledge:nul-malformed', nulBody, 999999);
       db.close();
-      const store = lib.shared.openSharedExperience(nulRoot.root);
+      const store = candidate.shared.openSharedExperience(malRoot.root);
       try {
-        const outcome = (() => { try { return { ok: true, value: store.findConclusions({ target: QUERY_TARGET, strategyFingerprint: QUERY_FINGERPRINT, applicability: APPLICABILITY }) }; } catch (error) { return { ok: false, code: error?.code ?? null, message: String(error?.message ?? error) }; } })();
-        counterexamples.embeddedNul.productionFindOutcome = outcome;
+        const outcome = (() => {
+          try { return { ok: true, value: productionFind(store) }; }
+          catch (error) { return { ok: false, code: error?.code ?? null, message: String(error?.message ?? error) }; }
+        })();
+        counterexamples.embeddedNul[`productionFindOutcome_${label}`] = outcome;
+        if (outcome.ok || !/E_EXPERIENCE_CORRUPT_RECORD/.test(outcome.message)) {
+          throw new Error(`production findConclusions did not refuse the NUL row (${label}): ${JSON.stringify(outcome)}`);
+        }
       } finally { store.close(); }
     }
     mem.close();
 
     const result = {
       title: 'findConclusions() candidate analysis: SQL rewrites and partial index',
-      method: 'Baseline commit ' + opts.baseCommit + ' builds the fixtures; all query variants run against one DatabaseSync connection on each fixture, alternating order, ' + opts.rounds + ' rounds x ' + opts.samples + ' samples. '
-        + 'Partial index creation is measured on the same baseline-built store; write cost uses fresh schema-2 stores with/without the index. '
+      method: 'Baseline commit ' + opts.baseCommit + ' builds the fixtures; query variants alternate order for '
+        + opts.rounds + ' rounds x ' + opts.samples + ' samples. Partial index install uses the candidate offline '
+        + 'installer; production hit reads compare baseline and indexed stores on every sample from the first; '
+        + 'write cost alternates A (baseline, unindexed) and B (candidate, indexed) for ' + opts.rounds
+        + ' rounds on fresh copies; startup alternates unindexed/indexed opens. '
         + 'All roots live under os.tmpdir(); no DSH_HOME or real data is touched.',
       node: process.version, platform: process.platform + '-' + process.arch,
       baseCommit: opts.baseCommit,
       scales,
+      indexedNoise: indexedNoiseInfo,
       hitIndex,
       writeCost,
-      writeOverhead,
       startup,
       counterexamples,
     };
@@ -552,19 +799,31 @@ async function main() {
       fs.writeFileSync(opts.out, JSON.stringify(result, null, 2) + '\n');
     }
     console.log(JSON.stringify({
-      scales: Object.fromEntries(Object.entries(scales).map(([scale, info]) => [scale, {
+      scales: Object.fromEntries(Object.entries(scales).filter(([, info]) => info.summary).map(([scale, info]) => [scale, {
         fixtureBytes: info.fixtureBytes,
         summary: Object.fromEntries(Object.entries(info.summary).map(([v, s]) => [v, { ms: s.medianWallMs, change: s.changeVsInstr3Percent }])),
-        index: info.index ? {
-          createIndexMs: info.index.createIndexMs,
-          indexBytes: info.index.indexBytes,
-          missAfterMs: info.index.missQueryAfter.medianWallMs,
-          compatibility: info.index.historicalCompatibility,
-        } : undefined,
       }])),
-      hitIndex: { beforeMs: hitIndex.queryBefore.medianWallMs, afterMs: hitIndex.queryAfter.medianWallMs, indexBytes: hitIndex.indexBytes },
-      writeCost,
-      writeOverhead,
+      emptyNewStore: scales.emptyNewStore,
+      hundredKWithConclusions: scales.hundredKWithConclusions,
+      indexedNoise: {
+        createIndexMs: indexedNoiseInfo.createIndexMs,
+        indexBytes: indexedNoiseInfo.indexBytes,
+        missAfterMs: indexedNoiseInfo.missQueryAfter.medianWallMs,
+        planAfter: indexedNoiseInfo.planAfter,
+        compatibility: indexedNoiseInfo.historicalCompatibility,
+      },
+      hitIndex: {
+        beforeMs: hitIndex.queryBefore.medianWallMs, afterMs: hitIndex.queryAfter.medianWallMs,
+        changePercent: hitIndex.medianChangePercent, indexBytes: hitIndex.indexBytes,
+      },
+      writeCost: {
+        pairedMedianFailureWallPercent: writeCost.pairedMedianFailureWallPercent,
+        pairedMedianConclusionWallPercent: writeCost.pairedMedianConclusionWallPercent,
+        pairedMedianFailureCpuPercent: writeCost.pairedMedianFailureCpuPercent,
+        pairedMedianConclusionCpuPercent: writeCost.pairedMedianConclusionCpuPercent,
+        failure: writeCost.failure,
+        conclusion: writeCost.conclusion,
+      },
       startup,
       counterexamples,
     }, null, 2));

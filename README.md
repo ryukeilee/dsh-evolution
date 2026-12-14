@@ -544,12 +544,13 @@ dsh-evolution-experience-migrate
 node scripts/migrate-experience-store.mjs --root "$DSH_HOME/storages/evolution-experience"
 ```
 
-- 选项：`--root <dir>` 或 `--home <DSH_HOME>` 指定库位置；`--backup <path>` 改备份路径；`--no-backup` 跳过备份；`--no-vacuum` 只回收 WAL 而不执行 `VACUUM`；`--json` 输出机器可读报告。退出码 `0` 成功 / 无操作，`1` 拒绝（库忙、版本或表形状未知、既有备份不匹配），`2` 失败。
+- 选项：`--root <dir>` 或 `--home <DSH_HOME>` 指定库位置；`--backup <path>` 改备份路径；`--no-backup` 跳过备份；`--no-vacuum` 只回收 WAL 而不执行 `VACUUM`；`--install-conclusion-index` 安装结论检索索引（不改版本，支持 schema 1/2）；`--dry-run` 只读检查；`--json` 输出机器可读报告。退出码 `0` 成功 / 无操作，`1` 拒绝（库忙、版本或表形状未知、既有备份不匹配），`2` 失败。
 - 库忙或 WAL 无法完整 checkpoint 时命令拒绝执行（`E_EXPERIENCE_MIGRATION_BUSY`），不会降级成部分迁移；确认入口进程已退出后重试。迁移期间需要额外磁盘空间（库旁备份 + 事务期间的 WAL 增长），请先确认可用空间。
 - 只读检查不修改主库字节、不创建备份；SQLite 只读连接可能在该目录创建或复用 WAL/SHM 辅助文件，它们不是迁移产物。既有备份必须是自包含的：如果备份依赖自己未 checkpoint 的 WAL 帧（主库单独无法恢复全部行），迁移会拒绝并保留该备份的全部文件，而不是读取后删除其 WAL。
 - **迁移后不要降级到 0.2.4 或更早版本**：旧版本以未知 `user_version` 拒绝打开共享库，不会猜测或重建。迁移时仍在运行的旧版本进程，其后续 TEXT 写入会被 `STRICT` 表 loud 拒绝；重启入口加载新版本即可，不会产生混合格式的账本。
 - **恢复备份**：停止所有入口，删除 `experience.sqlite`、`experience.sqlite-wal`、`experience.sqlite-shm`，把 `experience.sqlite.v1-backup` 复制为 `experience.sqlite` 并保持 `0600`，然后重启。备份与库同目录且包含完整账本，确认迁移成功后可按需删除。
 - 迁移不引入后台服务、定时器，也不在日常事件写入路径上执行 `VACUUM` 或全库重建。实测体积、写入延迟、打开成本与迁移成本见 [共享经验存储对照](docs/performance/shared-experience-storage.md)。
+- **结论检索索引（新库自动，旧库需显式安装）**：新库创建 schema 2 时会一并建立结论部分索引 `knowledge_conclusions_recent`，让 `evolution_propose` 检查“策略是否已被证明无效”时跳过无关经验行。已有库（schema 1 或 2）普通打开、读写或迁移都不会自动补建，也不会启动后台扫描；未安装时行为与旧版完全一致（仍可用，但没有额外加速）。需要给长期积累的旧库启用时，在退出 Desktop / ACP / Web 后显式运行 `dsh-evolution-experience-migrate --install-conclusion-index`（可先加 `--dry-run` 查看，`--json` 输出机器可读报告）。它与 schema 转换相互独立：支持 schema 1 和 schema 2，不转换版本、不改表结构或 `user_version`、不写备份、不删除数据，重复执行幂等；库忙（`E_EXPERIENCE_MIGRATION_BUSY`）、版本/表形状未知或同名索引定义不符时拒绝并保留现场。回退只需删除该索引；安装耗时随库大小线性增长，100k 行约 0.4 秒。
 
 ## 数据根与状态处置
 

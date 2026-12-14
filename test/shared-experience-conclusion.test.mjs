@@ -414,3 +414,238 @@ test('a matched conclusion row with a damaged body is refused, not reported abse
   assert.throws(() => reopened.discover(), /E_EXPERIENCE_CORRUPT_RECORD/,
     'discovery cannot report an empty store while it holds an unreadable fact');
 });
+
+// --- Partial conclusion index (new stores and explicit offline installation) --
+import { CONCLUSION_INDEX_NAME, CONCLUSION_INDEX_SQL, CONCLUSION_MARKER } from '../lib/shared-experience.js';
+import { installConclusionIndex } from '../lib/shared-experience-migration.js';
+import { openSharedExperienceV1Baseline } from './fixtures/shared-experience-v1.js';
+
+function outcomeOf(fn) {
+  try { return { ok: true, value: fn() }; }
+  catch (error) { return { ok: false, name: error?.name ?? null, code: error?.code ?? null, message: String(error?.message ?? error) }; }
+}
+
+function queryMatrix() {
+  return [
+    ['all', (store) => store.findConclusions({ target: TARGET })],
+    ['fingerprint', (store) => store.findConclusions({ target: TARGET, strategyFingerprint: FINGERPRINT })],
+    ['versions', (store) => store.findConclusions({ target: TARGET, strategyFingerprint: FINGERPRINT, applicability: VERSIONS })],
+    ['unknown-version', (store) => store.findConclusions({ target: TARGET, strategyFingerprint: FINGERPRINT, applicability: { ...VERSIONS, cordis: 'unknown' } })],
+    ['different-version', (store) => store.findConclusions({ target: TARGET, strategyFingerprint: FINGERPRINT, applicability: { ...VERSIONS, dsh: '1.0.0' } })],
+    ['other-strategy', (store) => store.findConclusions({ target: TARGET, strategyFingerprint: 'ffffffffffffffff', applicability: VERSIONS })],
+    ['normalized-target', (store) => store.findConclusions({ target: 'tool probe healthcheck' })],
+    ['window-1', (store) => store.findConclusions({ target: TARGET, window: 1 })],
+    ['window-2', (store) => store.findConclusions({ target: TARGET, window: 2 })],
+    ['window-3', (store) => store.findConclusions({ target: TARGET, window: 3 })],
+    ['window-0-default', (store) => store.findConclusions({ target: TARGET, window: 0 })],
+    ['window-negative', (store) => store.findConclusions({ target: TARGET, window: -1 })],
+    ['window-non-number', (store) => store.findConclusions({ target: TARGET, window: 'x' })],
+    ['window-clamped', (store) => store.findConclusions({ target: TARGET, window: 5000 })],
+    ['discover', (store) => store.discover({ window: 500 })],
+    ['discover-window-2', (store) => store.discover({ window: 2 })],
+    ['recall', (store) => store.recall({ problem: 'read' })],
+    ['invalid-target', (store) => store.findConclusions({ target: '' })],
+    ['invalid-fingerprint', (store) => store.findConclusions({ target: TARGET, strategyFingerprint: 'zz' })],
+  ];
+}
+
+test('new stores create the conclusion partial index and reads leave the database untouched', (t) => {
+  const root = temporary(t);
+  const store = openSharedExperience(root);
+  store.recordConclusion(conclude({ experimentId: 'exp-index', decision: 'no-benefit' }), ORIGIN);
+  store.close();
+  const file = path.join(root, 'experience.sqlite');
+  const db = new DatabaseSync(file);
+  t.after(() => { try { db.close(); } catch { /* closed */ } });
+  const index = db.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type='index' AND name=?")
+    .get(CONCLUSION_INDEX_NAME);
+  assert.deepEqual({ name: index?.name, tbl_name: index?.tbl_name, sql: index?.sql },
+    { name: CONCLUSION_INDEX_NAME, tbl_name: 'knowledge', sql: CONCLUSION_INDEX_SQL });
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
+  const planSql = `SELECT key,body FROM knowledge WHERE instr(body, ?) > 0 AND instr(body, '${CONCLUSION_MARKER}') > 0`
+    + ' AND instr(body, ?) > 0 ORDER BY revision DESC LIMIT ?';
+  const plan = db.prepare(`EXPLAIN QUERY PLAN ${planSql}`)
+    .all(`"scope":${JSON.stringify('plugin edge-cache')}`, `\\"fingerprint\\":\\"${FINGERPRINT}\\"`, 500)
+    .map((row) => row.detail).join(' | ');
+  assert.match(plan, new RegExp(CONCLUSION_INDEX_NAME), 'the partial index is used when present');
+  // Remove it to model an older/historical store: the same predicate must still
+  // work and fall back to the pre-existing revision index scan.
+  db.exec(`DROP INDEX ${CONCLUSION_INDEX_NAME}`);
+  const plainPlan = db.prepare(`EXPLAIN QUERY PLAN ${planSql}`)
+    .all(`"scope":${JSON.stringify('plugin edge-cache')}`, `\\"fingerprint\\":\\"${FINGERPRINT}\\"`, 500)
+    .map((row) => row.detail).join(' | ');
+  assert.match(plainPlan, /USING INDEX knowledge_recent/);
+  assert.doesNotMatch(plainPlan, new RegExp(CONCLUSION_INDEX_NAME));
+  db.close();
+
+  const bytesBefore = fs.readFileSync(file);
+  const reopened = openSharedExperience(root);
+  const first = reopened.findConclusions({ target: TARGET, applicability: VERSIONS });
+  const second = reopened.findConclusions({ target: TARGET, applicability: VERSIONS });
+  reopened.close();
+  assert.deepEqual(second, first);
+  assert.deepEqual(fs.readFileSync(file), bytesBefore, 'read-only queries must not rewrite the database schema or bytes');
+});
+
+test('a store without the conclusion index and an indexed copy return identical results', (t) => {
+  const plainRoot = temporary(t);
+  // New stores create the index; drop it on this clone so the fixture matches
+  // an existing/historical database built before the index existed.
+  {
+    const store = openSharedExperience(plainRoot);
+    store.close();
+    const db = new DatabaseSync(path.join(plainRoot, 'experience.sqlite'));
+    db.exec(`DROP INDEX ${CONCLUSION_INDEX_NAME}`);
+    db.close();
+  }
+  const store = openSharedExperience(plainRoot);
+  // Same identity adopted then corrected: the effective decision is no-benefit.
+  store.recordConclusion(conclude({ experimentId: 'exp-adopt', decision: 'adopted', occurredAt: at(1) }), ORIGIN);
+  store.recordConclusion(conclude({ experimentId: 'exp-correct', decision: 'no-benefit', occurredAt: at(2) }), ORIGIN);
+  // Bare historical negative conclusion deep in the store.
+  store.recordConclusion(conclude({ experimentId: 'exp-history', strategy: 'warm dependency cache', strategyFingerprint: 'bbbbbbbbbbbbbbbb', rootCause: 'deep', decision: 'no-benefit', occurredAt: at(3) }), ORIGIN);
+  // Unknown version and different version records.
+  store.recordConclusion(conclude({ experimentId: 'exp-unknown', applicability: { ...VERSIONS, cordis: 'unknown' }, rootCause: 'unknown', decision: 'no-benefit', occurredAt: at(4) }), ORIGIN);
+  store.recordConclusion(conclude({ experimentId: 'exp-old-version', applicability: { ...VERSIONS, dsh: '1.0.0' }, rootCause: 'old', decision: 'regression', occurredAt: at(5) }), ORIGIN);
+  // A normalized target conclusion.
+  store.recordConclusion(conclude({ experimentId: 'exp-normalized', target: 'tool:probe_healthcheck', strategy: 'probe', strategyFingerprint: 'cccccccccccccccc', rootCause: 'probe', decision: 'regression', occurredAt: at(6) }), ORIGIN);
+  // Additional matching conclusions so small windows fill and truncate.
+  for (let index = 0; index < 12; index += 1) {
+    store.recordConclusion(conclude({
+      experimentId: `exp-fill-${index}`, rootCause: `fill-${index}`, strategy: 'prewarm cache',
+      strategyFingerprint: FINGERPRINT, decision: 'no-benefit', occurredAt: at(7),
+    }), ORIGIN);
+  }
+  // Same-scope failures and unrelated noise.
+  for (let index = 0; index < 20; index += 1) {
+    store.recordFailure({ id: crypto.createHash('sha256').update(`same-scope:${index}`).digest('hex'),
+      type: 'tool/error', code: 'ENOENT', target: TARGET });
+  }
+  for (let index = 0; index < 30; index += 1) {
+    store.recordFailure({ id: crypto.createHash('sha256').update(`noise:${index}`).digest('hex'),
+      type: 'tool/error', code: 'ENOENT', target: `tool:noise_${index}` });
+  }
+  store.close();
+
+  const indexedRoot = temporary(t);
+  fs.copyFileSync(path.join(plainRoot, 'experience.sqlite'), path.join(indexedRoot, 'experience.sqlite'));
+  fs.chmodSync(path.join(indexedRoot, 'experience.sqlite'), 0o600);
+  const installed = installConclusionIndex(indexedRoot);
+  assert.equal(installed.installed, true);
+  assert.equal(installed.userVersionBefore, 2);
+  assert.equal(installed.userVersionAfter, 2);
+
+  const plain = openSharedExperience(plainRoot);
+  const indexed = openSharedExperience(indexedRoot);
+  t.after(() => { try { plain.close(); } catch { /* closed */ } });
+  t.after(() => { try { indexed.close(); } catch { /* closed */ } });
+  for (const [label, query] of queryMatrix()) {
+    assert.deepEqual(outcomeOf(() => query(indexed)), outcomeOf(() => query(plain)), `indexed vs unindexed mismatch at ${label}`);
+  }
+  const full = indexed.findConclusions({ target: TARGET, window: 2 });
+  assert.equal(full.considered, 2);
+  assert.ok(full.scoped > 2);
+  assert.equal(full.truncated, true);
+});
+
+test('indexed and unindexed stores agree on malformed canonical rows', (t) => {
+  const malformed = [
+    ['invalid-json-marker', (db) => {
+      const row = db.prepare('SELECT key, body FROM knowledge WHERE body LIKE ? LIMIT 1').get('%experiment-conclusion%');
+      db.prepare('UPDATE knowledge SET body=? WHERE key=?').run(row.body.slice(0, -1), row.key);
+    }],
+    ['embedded-nul', (db) => {
+      db.prepare('INSERT INTO knowledge VALUES (?,?,?)').run('knowledge:mal-nul',
+        `\u0000${JSON.stringify({ scope: 'plugin edge-cache', issueType: 'experiment-conclusion', strategy: '{}', lastStatus: 'no-benefit' })}`, 9001);
+    }],
+    ['bad-strategy', (db) => {
+      db.prepare('INSERT INTO knowledge VALUES (?,?,?)').run('knowledge:mal-strategy',
+        JSON.stringify({ scope: 'plugin edge-cache', issueType: 'experiment-conclusion', strategy: 'not-json "fingerprint":"0123456789abcdef"', lastStatus: 'no-benefit' }), 9002);
+    }],
+    ['non-conclusion-marker', (db) => {
+      db.prepare('INSERT INTO knowledge VALUES (?,?,?)').run('knowledge:mal-other',
+        JSON.stringify({ scope: 'plugin edge-cache', issueType: 'ordinary', semanticFact: 'x"issueType":"experiment-conclusion"', strategy: '{}' }), 9003);
+    }],
+    ['escaped-marker', (db) => {
+      db.prepare('INSERT INTO knowledge VALUES (?,?,?)').run('knowledge:mal-escaped',
+        JSON.stringify({ scope: 'plugin edge-cache', issueType: 'ordinary', note: 'x"scope":"plugin edge-cache"', strategy: null }), 9004);
+    }],
+    ['blob-body', (db) => {
+      db.prepare('INSERT INTO knowledge VALUES (?,?,?)').run('knowledge:mal-blob',
+        Buffer.from(JSON.stringify({ scope: 'plugin edge-cache', issueType: 'experiment-conclusion', strategy: '{}' })), 9005);
+    }],
+  ];
+  for (const [label, mutate] of malformed) {
+    const plainRoot = temporary(t);
+    const store = openSharedExperience(plainRoot);
+    store.recordConclusion(conclude({ experimentId: `exp-mal-${label}`, decision: 'no-benefit' }), ORIGIN);
+    store.close();
+    const db = new DatabaseSync(path.join(plainRoot, 'experience.sqlite'));
+    db.exec(`DROP INDEX ${CONCLUSION_INDEX_NAME}`);
+    mutate(db);
+    db.close();
+    const indexedRoot = temporary(t);
+    fs.copyFileSync(path.join(plainRoot, 'experience.sqlite'), path.join(indexedRoot, 'experience.sqlite'));
+    fs.chmodSync(path.join(indexedRoot, 'experience.sqlite'), 0o600);
+    installConclusionIndex(indexedRoot);
+    const plain = openSharedExperience(plainRoot);
+    const indexed = openSharedExperience(indexedRoot);
+    try {
+      const probes = [
+        (s) => s.findConclusions({ target: TARGET, strategyFingerprint: FINGERPRINT, applicability: VERSIONS }),
+        (s) => s.findConclusions({ target: TARGET }),
+        (s) => s.discover({ window: 500 }),
+      ];
+      probes.forEach((probe, index) => {
+        assert.deepEqual(outcomeOf(() => probe(indexed)), outcomeOf(() => probe(plain)), `${label} probe ${index}`);
+      });
+    } finally { plain.close(); indexed.close(); }
+  }
+});
+
+test('a schema 1 store can install the conclusion index without changing its version and the frozen opener still writes', (t) => {
+  const root = temporary(t);
+  const seed = openSharedExperienceV1Baseline(root);
+  seed.close();
+  const store = openSharedExperience(root);
+  assert.equal(store.schemaVersion, 1);
+  store.recordConclusion(conclude({ experimentId: 'exp-schema1', decision: 'no-benefit' }), ORIGIN);
+  store.recordFailure({ id: crypto.createHash('sha256').update('schema1-failure').digest('hex'),
+    type: 'tool/error', code: 'ENOENT', target: TARGET });
+  const before = store.findConclusions({ target: TARGET, strategyFingerprint: FINGERPRINT, applicability: VERSIONS });
+  store.close();
+
+  const report = installConclusionIndex(root);
+  assert.equal(report.installed, true);
+  assert.equal(report.schemaVersion, 1);
+  assert.equal(report.userVersionBefore, 1);
+  assert.equal(report.userVersionAfter, 1);
+  const again = installConclusionIndex(root);
+  assert.equal(again.alreadyPresent, true);
+  assert.equal(again.installed, false);
+
+  const after = openSharedExperience(root);
+  try {
+    assert.equal(after.schemaVersion, 1);
+    assert.deepEqual(after.findConclusions({ target: TARGET, strategyFingerprint: FINGERPRINT, applicability: VERSIONS }), before);
+  } finally { after.close(); }
+  const db = new DatabaseSync(path.join(root, 'experience.sqlite'));
+  try {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);
+    assert.equal(db.prepare("SELECT typeof(id) AS type FROM events LIMIT 1").get().type, 'text');
+    assert.ok(db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name=?").get(CONCLUSION_INDEX_NAME));
+  } finally { db.close(); }
+  // The frozen v0.2.4 opener checks tables/version only, so the extra index on
+  // `knowledge` does not stop it from opening and writing the same store.
+  const legacy = openSharedExperienceV1Baseline(root);
+  try {
+    const write = legacy.recordFailure({ id: crypto.createHash('sha256').update('schema1-legacy-write').digest('hex'),
+      type: 'tool/error', code: 'ENOENT', target: 'tool:legacy' });
+    assert.equal(write.committed, true);
+  } finally { legacy.close(); }
+  const reopened = openSharedExperience(root);
+  try {
+    assert.equal(reopened.schemaVersion, 1);
+    assert.equal(reopened.findConclusions({ target: TARGET, strategyFingerprint: FINGERPRINT, applicability: VERSIONS }).matches.length, 1);
+  } finally { reopened.close(); }
+});
