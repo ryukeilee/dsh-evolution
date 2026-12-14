@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { apply } from '../lib/registration.js';
+import { ERROR_SUMMARY_MAX, safeErrorDto } from '../lib/error-boundary.js';
 
 function fixture(config = {}) {
   const listeners = new Map();
@@ -84,4 +85,68 @@ test('a pre-step flush failure crosses the redaction boundary instead of surfaci
     return true;
   });
   assert.equal(continued, false, 'a failed flush still stops the step');
+});
+
+// The canary pre-step is the other rejection this listener can raise, and it is
+// raised *before* the flush further down: `ensureStartupCanary()` awaits
+// `verifyStartupCanary()`, which reads the durable promotion journal. A journal
+// whose phase cannot be classified is refused by `assertJournalRecoverable()`
+// (lib/orchestrator.js:4845) with a message string that carries the unrecognised
+// phase and the state directory. Pre-fix that rejection reached the host - and
+// therefore the session record the model re-reads on every later request - as the
+// original error object, while the flush further down already crossed
+// `redactedToolError`. The text is foreign (it comes from the journal, not from
+// this bundle), so it crosses the one projection like every other tool-facing
+// failure: bounded, classified, with its code, name and digest kept.
+//
+// The message below is the one that production branch builds. It is constructed
+// here instead of by writing a damaged journal, because the property under test is
+// this pre-step edge's projection, not the recovery flow that produces the text.
+test('an unclassified canary journal phase crosses the same projection as the flush', async () => {
+  const stateDir = '/home/example/.dsh/storages/evolution/state/promotions/0123456789ab/experiment-7';
+  const raw = `Evolution promotion journal recovery refused: unrecognised promotion journal phase "canary-observe"; journal preserved at ${stateDir}`;
+  const failure = new Error(raw);
+  failure.code = 'E_PROMOTION_JOURNAL_STATE_UNKNOWN';
+  const { core, preStep } = fixture();
+  core.verifyStartupCanary = async () => { throw failure; };
+
+  let continued = false;
+  await assert.rejects(preStep({ agent }, () => { continued = true; }), (error) => {
+    // Same boundary, not a second rule set: the text is exactly the DTO summary
+    // the flush edge would have produced for this failure.
+    assert.equal(error.message, safeErrorDto(failure, 'startup-canary').errorSummary);
+    assert.equal(error.message.includes('unrecognised promotion journal phase'), true, 'the structural part stays diagnosable');
+    assert.ok(error.message.length <= ERROR_SUMMARY_MAX, `the message is bounded, got ${error.message.length}`);
+    assert.equal(error.code, 'E_PROMOTION_JOURNAL_STATE_UNKNOWN', 'callers that branch on the code still see it');
+    assert.equal(error.name, 'Error');
+    assert.equal(error.errorCategory, 'durable-promotion', 'a journal failure is classified as one');
+    assert.match(error.errorDigest, /^sha256:[a-f0-9]{16}$/, 'distinct failures stay distinguishable');
+    assert.equal(error.errorLength, raw.length, 'the measured length of the original text survives the bound');
+    return true;
+  });
+  assert.equal(continued, false, 'a refused journal still stops the step');
+});
+
+// Whatever the producer appends to that message, only a bounded prefix can reach
+// the session record. The producer is `lib/orchestrator.js` (G2's write path) and
+// it currently appends the absolute state directory after the phase; the state
+// directory therefore survives while it fits inside the bound, because
+// `redactedToolError` is a credential boundary and a length bound, not a path
+// scrubber (the flush test above shows the same fact for `/private/state.json`).
+// What this edge can guarantee, and what this case pins, is that the text is cut
+// at `ERROR_SUMMARY_MAX` instead of being rethrown whole.
+test('a canary rejection whose text exceeds the bound is cut instead of rethrown whole', async () => {
+  const stateDir = `/${'deeply-nested-segment/'.repeat(12)}promotions`;
+  const raw = `Evolution promotion journal recovery refused: unrecognised promotion journal phase "canary-observe"; journal preserved at ${stateDir}`;
+  assert.ok(raw.length > ERROR_SUMMARY_MAX, 'the fixture must exceed the bound for this case to mean anything');
+  const failure = new Error(raw);
+  const { core, preStep } = fixture();
+  core.verifyStartupCanary = async () => { throw failure; };
+
+  await assert.rejects(preStep({ agent }, () => {}), (error) => {
+    assert.equal(error.message.length, ERROR_SUMMARY_MAX);
+    assert.equal(error.message.includes(stateDir), false, 'the tail of the producer text does not reach the caller');
+    assert.equal(error.errorDigest, safeErrorDto(failure, 'startup-canary').errorDigest, 'the digest still describes the whole original text');
+    return true;
+  });
 });
