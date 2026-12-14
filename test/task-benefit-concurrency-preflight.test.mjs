@@ -4,8 +4,11 @@
 // that refuses an unenforced pilot before the six paired sessions are spent.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { extractSessionEvidence, planSessionWaves, produceTaskBenefit, selectSessionTurns } from '../scripts/acceptance/task-benefit.mjs';
@@ -211,5 +214,27 @@ test('a preflight bypass refuses the producer before any session and writes no a
     await assert.rejects(fs.access(artifact), /ENOENT/);
   } finally {
     await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
+test('an aliased invocation reaches the producer CLI instead of exiting 0 without an artifact', () => {
+  // The producer decides whether it is the entry point. By path spelling an
+  // alias — a symbolic link to this module, or a checkout reached through one —
+  // read as "imported, not executed": argument validation and the whole run were
+  // skipped and the process exited 0 having written nothing. A `taskBenefit`
+  // gate producer must not report that as success.
+  const self = fileURLToPath(new URL('../scripts/acceptance/task-benefit.mjs', import.meta.url));
+  const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'task-benefit-alias-')));
+  try {
+    const alias = path.join(scratch, 'producer-alias.mjs');
+    symlinkSync(self, alias);
+    const direct = spawnSync(process.execPath, [self], { encoding: 'utf8' });
+    const viaAlias = spawnSync(process.execPath, [alias], { encoding: 'utf8' });
+    assert.notEqual(viaAlias.status, 0, `an aliased run must not report success (stdout ${JSON.stringify(viaAlias.stdout)})`);
+    assert.match(viaAlias.stderr, /usage: task-benefit\.mjs --home/, 'the aliased run reaches the same usage refusal');
+    assert.equal(viaAlias.status, direct.status, 'the alias changes nothing about the outcome');
+    assert.equal(viaAlias.stdout, direct.stdout, 'the alias changes nothing about the report');
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 });

@@ -352,7 +352,22 @@ export async function verifyFrozenBaseline({ keepTemporary = false } = {}) {
   }
 }
 
-const invokedDirectly = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(BASELINE_MODULE_PATH);
+// Compared by real path, not by path spelling, exactly as the release entry
+// points and `run-revalidation.mjs` do: a caller's alias — a symbolic link to
+// this module, or a checkout reached through one — otherwise resolved to a
+// different spelling than `import.meta.url`, `--verify-baseline` never ran, and
+// the process exited 0 having verified nothing. That is the one outcome this
+// self-check must not report as success: it is what makes the frozen copy safe
+// to compare new code against.
+const invokedDirectly = (() => {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return fs.realpathSync(entry) === fs.realpathSync(BASELINE_MODULE_PATH);
+  } catch {
+    return path.resolve(entry) === path.resolve(BASELINE_MODULE_PATH);
+  }
+})();
 if (invokedDirectly) {
   if (!process.argv.includes('--verify-baseline')) {
     console.error('usage: node scripts/benchmarks/shared-experience-v1-baseline.mjs --verify-baseline');

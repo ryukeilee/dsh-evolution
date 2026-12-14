@@ -482,3 +482,46 @@ test('revalidation runner: an aliased invocation runs instead of exiting 0 with 
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test('revalidation runner: an aliased invocation of the frozen v1 baseline verifies instead of exiting 0 with no output', () => {
+  // Same defect class as the case above, and this file is where it lives: the
+  // entry points that decide "invoked directly?" must compare by real path, and
+  // a symbolic link may not turn a check into a silent exit 0.
+  // `scripts/benchmarks/shared-experience-v1-baseline.mjs` compared
+  // `process.argv[1]` with `import.meta.url` by path spelling, so an aliased
+  // `--verify-baseline` read as "imported, not executed": nothing was verified
+  // and the process exited 0 with empty stdout. That self-check is the
+  // reproduction command for the frozen v1 equivalence contract
+  // (docs/performance/shared-experience-storage.md), so a silent success there
+  // reports an unverified store layout as verified.
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-benchmark-alias-'));
+  try {
+    const baseline = path.join(ROOT, 'scripts', 'benchmarks', 'shared-experience-v1-baseline.mjs');
+    const alias = path.join(scratch, 'shared-experience-v1-baseline.mjs');
+    fs.symlinkSync(baseline, alias);
+
+    const viaAlias = spawnSync(process.execPath, [alias, '--verify-baseline'], { cwd: ROOT, encoding: 'utf8' });
+    const direct = spawnSync(process.execPath, [baseline, '--verify-baseline'], { cwd: ROOT, encoding: 'utf8' });
+
+    // The defect was exactly this shape: success status, no output at all.
+    const silentSuccess = viaAlias.status === 0 && viaAlias.stdout === '' && viaAlias.stderr === '';
+    assert.equal(silentSuccess, false, `an aliased run must not report success with no output (stdout ${JSON.stringify(viaAlias.stdout)}, stderr ${JSON.stringify(viaAlias.stderr)})`);
+    assert.equal(viaAlias.status, direct.status, 'the alias changes nothing about the outcome');
+    // The report (or the refusal) is byte-identical once the script path is folded:
+    // the alias reaches the same verification, not a different one. Two child
+    // processes cannot share a pid and Node prefixes its own warnings with
+    // `(node:<pid>)`, so that token is folded too - otherwise the comparison
+    // would fail on the runtime's pid rather than on the report, and a Node
+    // release that starts warning about `node:sqlite` (22.x does, 26.x does not)
+    // would make this case depend on the interpreter version.
+    const fold = (text, scriptPath) => text
+      .replace(scriptPath, 'BASELINE')
+      .replace(/\(node:\d+\)/g, '(node:PID)');
+    assert.equal(fold(viaAlias.stdout, alias), fold(direct.stdout, baseline),
+      'the aliased and direct invocations print the same report');
+    assert.equal(fold(viaAlias.stderr, alias), fold(direct.stderr, baseline),
+      'the aliased and direct invocations report the same failure');
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});

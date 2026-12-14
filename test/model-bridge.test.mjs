@@ -6,8 +6,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import fs from 'node:fs/promises';
+import { mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 import { buildDecisionPrompt, parseDecision, runOpencodeTurn, startModelBridge, usageTotals } from '../scripts/acceptance/model-bridge.mjs';
 import { pilotTransportRetryable } from '../scripts/acceptance/task-benefit.mjs';
@@ -410,4 +413,25 @@ test('a real decision is streamed back with its measured usage', async (t) => {
   assert.deepEqual(bridge.turns[0].decision, { tool: 'read', arguments: { file_path: 'workflow-generated.json' } });
   assert.equal(bridge.turns[0].tools.includes('read'), true, 'the turn records the live tool list it was offered');
   assert.deepEqual(usageTotals(bridge.turns), { inputTokens: 11, outputTokens: 4, cacheReadTokens: 2, turns: 1, unknownTurns: 0 });
+});
+
+test('an aliased invocation reaches the bridge CLI instead of exiting 0 with no output', () => {
+  // The bridge decides whether it is the entry point. By path spelling an alias
+  // — a symbolic link to this module, or a checkout reached through one — read
+  // as "imported, not executed": the self-test never ran and the process exited
+  // 0, which is the one outcome a self-test must not report as success.
+  const self = fileURLToPath(new URL('../scripts/acceptance/model-bridge.mjs', import.meta.url));
+  const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'model-bridge-alias-')));
+  try {
+    const alias = path.join(scratch, 'bridge-alias.mjs');
+    symlinkSync(self, alias);
+    const direct = spawnSync(process.execPath, [self], { encoding: 'utf8' });
+    const viaAlias = spawnSync(process.execPath, [alias], { encoding: 'utf8' });
+    assert.notEqual(viaAlias.status, 0, `an aliased run must not report success (stdout ${JSON.stringify(viaAlias.stdout)})`);
+    assert.match(viaAlias.stderr, /usage: model-bridge\.mjs --self-test/, 'the aliased run reaches the same usage refusal');
+    assert.equal(viaAlias.status, direct.status, 'the alias changes nothing about the outcome');
+    assert.equal(viaAlias.stdout, direct.stdout, 'the alias changes nothing about the report');
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });

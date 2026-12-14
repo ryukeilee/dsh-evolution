@@ -46,7 +46,7 @@ import readline from 'node:readline';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DEFAULT_BRIDGE_MODEL, runPilotIsolationPreflight, startModelBridge, usageTotals } from './model-bridge.mjs';
 
 export const TASK_BENEFIT_RUNS = Object.freeze({ min: 3, max: 5 });
@@ -1850,7 +1850,23 @@ function argument(name, argv) {
   return index === -1 ? null : argv[index + 1] ?? null;
 }
 
-if (process.argv[1] && process.argv[1].endsWith('task-benefit.mjs')) {
+// Compared by real path, not by path spelling, exactly as the release entry
+// points and `run-revalidation.mjs` do: an alias — a symbolic link to this
+// module, or a checkout reached through one — otherwise read as "imported, not
+// executed", so argument validation and the whole run were skipped and the
+// process exited 0 without writing the artifact it is the producer of. That is
+// the one outcome a `taskBenefit` gate producer must not report as success.
+const invokedDirectly = (() => {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const self = fileURLToPath(import.meta.url);
+  try {
+    return realpathSync(entry) === realpathSync(self);
+  } catch {
+    return path.resolve(entry) === path.resolve(self);
+  }
+})();
+if (invokedDirectly) {
   const argv = process.argv.slice(2);
   const home = argument('--home', argv);
   const taskFile = argument('--task', argv);
