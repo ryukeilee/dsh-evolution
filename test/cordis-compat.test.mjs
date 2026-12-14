@@ -307,6 +307,7 @@ test('every recorded surface is classified and its class matches the shipped pac
     'ctx.agentPresets.resolve()/mount() + agents.create({ setup })',
     'ctx.tools.execute() / tools/result ToolExecution.rootCallId',
     "ctx.get('pluginPackages').packageOf() (resolved host packages)",
+    "ctx.get('profileContext') (booted profile identity)",
     "ctx.get('loader').entries() (live loader entries)",
     "ctx.get('cordisInspect').list() (providers)",
   ]);
@@ -339,6 +340,47 @@ test('a host that dropped a replaced private surface still reports it as satisfi
       replacement: 'EntryTree.resolve(rowId) instead of EntryTree.store[rowId]',
     },
   ]);
+});
+
+// Regression: `lib/cordis-compat.js` is the single source of truth for the host
+// surfaces this bundle touches, and `runtime.internal-api` reports each recorded
+// entry individually. A host service the code reads through `ctx.get()` but the
+// table does not record is therefore invisible to that report: a host that drops
+// or renames it degrades the session and nothing says so. `lib/index.js` read
+// `ctx.get('profileContext')` to attribute the in-session report to the profile it
+// was booted from while every sibling host service (tools, loader,
+// pluginPackages, cordisInspect) was recorded, so the profile attribution could
+// fall back to `null` — losing the composition and per-profile version audit —
+// without a single probe turning degraded. The scan runs over the real sources,
+// so a new `ctx.get(...)` read cannot arrive without its record.
+test('every host service the bundle reads through ctx.get() is a recorded surface', async () => {
+  const files = [];
+  const walk = async (directory) => {
+    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+      const target = path.join(directory, entry.name);
+      if (entry.isDirectory()) await walk(target);
+      else if (entry.name.endsWith('.js')) files.push(target);
+    }
+  };
+  await walk(path.join(repoRoot, 'lib'));
+
+  const read = new Map();
+  for (const file of files) {
+    const source = await fs.readFile(file, 'utf8');
+    for (const match of source.matchAll(/ctx\.get\(\s*['"]([A-Za-z][\w-]*)['"]\s*\)/g)) {
+      if (!read.has(match[1])) read.set(match[1], []);
+      read.get(match[1]).push(path.relative(repoRoot, file));
+    }
+  }
+
+  assert.deepEqual([...read.keys()].sort(), [
+    'cordisInspect', 'loader', 'pluginPackages', 'profileContext', 'tools',
+  ], 'the scanned host-service reads changed; review them against the recorded surfaces');
+  const recorded = recordedSurfaces().map((surface) => surface.api).join('\n');
+  for (const [service, sites] of read) {
+    assert.ok(recorded.includes(service),
+      `ctx.get('${service}') is read by ${sites.join(', ')} but is not a recorded surface, so runtime.internal-api cannot report it`);
+  }
 });
 
 // ---------------------------------------------------------------------------
