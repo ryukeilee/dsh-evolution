@@ -169,6 +169,113 @@ test('the canary binding rejects malformed descriptors and distinguishes deep va
   })() }), null, 'over-deep input is rejected instead of colliding');
 });
 
+// The descriptor is read from its own properties only. Plugin code runs in this
+// process without a sandbox (AGENTS.md invariant 9), so a polluted
+// `Object.prototype` must never supply a field the owner did not declare: a
+// Map/Date passes Object.keys() with zero keys and serializes as `{}`, so an
+// omitted field and an explicit `{}` would otherwise get one binding digest.
+test('a descriptor field is read from its own properties, never from the prototype chain', () => {
+  const complete = {
+    tool: 'read', arguments: { path: '/tmp/x' }, resultPath: ['value'], expected: { ok: true }, observations: 2,
+  };
+  assert.ok(normalizeCanaryVerification({ ...complete }), 'the fully own-property descriptor stays admissible');
+  const inherited = [
+    ['expected', new Map([['ok', true]])],
+    ['expected', {}],
+    ['arguments', new Map([['path', '/tmp/x']])],
+    ['arguments', {}],
+    ['resultPath', ['value']],
+    ['observations', 2],
+    ['tool', 'read'],
+  ];
+  for (const [key, value] of inherited) {
+    const input = { ...complete };
+    delete input[key];
+    // Absent (own) keeps the documented default: arguments {}, resultPath [],
+    // expected null; the two required fields (tool, observations) stay invalid.
+    const absent = normalizeCanaryVerification({ ...input });
+    try {
+      Object.prototype[key] = value;
+      assert.equal(normalizeCanaryVerification({ ...input }), null,
+        `an inherited ${key} must be rejected instead of being read from the prototype chain`);
+    } finally {
+      delete Object.prototype[key];
+    }
+    assert.deepEqual(normalizeCanaryVerification({ ...input }), absent,
+      `the ${key} default is unchanged once the prototype is clean`);
+  }
+});
+
+// A hole is not a JSON array element: stableJson() renders it as the marker
+// "[undefined]", so a hole and that literal string would share one digest.
+// Array.prototype.every/some skip holes, so density is proven by walking the
+// indices with an own-property check.
+test('a sparse descriptor array is rejected instead of folding a hole onto "[undefined]"', () => {
+  const base = { tool: 'read', arguments: { path: '/tmp/x' }, observations: 2 };
+  assert.equal(normalizeCanaryVerification({ ...base, expected: new Array(1) }), null,
+    'an omitted element must not bind to the "[undefined]" marker');
+  assert.ok(normalizeCanaryVerification({ ...base, expected: ['[undefined]'] }),
+    'the literal string element remains admissible');
+  assert.equal(normalizeCanaryVerification({ ...base, expected: [, 'x'] }), null,
+    'a hole inside expected is rejected');
+  assert.equal(normalizeCanaryVerification({ ...base, arguments: { values: [, 'x'] } }), null,
+    'a hole inside arguments is rejected');
+  assert.equal(normalizeCanaryVerification({ ...base, arguments: { nested: [{ values: [, 1] }] } }), null,
+    'a hole nested deeper is rejected');
+  assert.equal(normalizeCanaryVerification({ ...base, resultPath: ['value', ,] }), null,
+    'a hole in resultPath is rejected');
+  assert.ok(normalizeCanaryVerification({ ...base, arguments: { values: [null, 'x'] } }),
+    'a dense array with a null element stays admissible');
+});
+
+// The binding digest is the identity the promotion journal persists and the
+// `canary-observing` restart replay recomputes, so two descriptors that mean
+// different things must never share it.
+test('two semantically different descriptors never share one binding digest', () => {
+  const base = { tool: 'read', arguments: { path: '/tmp/x' }, observations: 2 };
+  const omittedExpected = normalizeCanaryVerification({ ...base });
+  const explicitEmpty = normalizeCanaryVerification({ ...base, expected: {} });
+  const explicitNull = normalizeCanaryVerification({ ...base, expected: null });
+  assert.ok(omittedExpected && explicitEmpty && explicitNull);
+  assert.notEqual(omittedExpected.bindingDigest, explicitEmpty.bindingDigest,
+    'an omitted expected must not share a digest with an explicit empty object');
+  // null IS the declared default for an omitted expected, so these two bind the
+  // same obligation by design; the digest must still stay stable.
+  assert.equal(omittedExpected.bindingDigest, explicitNull.bindingDigest);
+  const omittedArguments = normalizeCanaryVerification({ tool: 'read', observations: 2 });
+  const emptyArguments = normalizeCanaryVerification({ tool: 'read', arguments: {}, observations: 2 });
+  assert.equal(omittedArguments.bindingDigest, emptyArguments.bindingDigest,
+    'an omitted arguments object is the documented {} default');
+  const pathValue = normalizeCanaryVerification({ ...base, resultPath: ['value'] });
+  assert.notEqual(normalizeCanaryVerification({ ...base }).bindingDigest, pathValue.bindingDigest);
+});
+
+// The tightening only ADDS rejections. Every descriptor that was accepted
+// before keeps the byte-identical binding digest it had, because the promotion
+// journal stores only that digest and a restart replay compares a recomputed
+// one against it. These 10 values were produced by the pre-fix normalizer on
+// exactly these inputs (three tools, omitted / empty / null / nested / unicode /
+// own-__proto__ forms).
+test('legal descriptors keep their pre-tightening binding digest', () => {
+  const pinned = [
+    { name: 'read-minimal', input: { tool: 'read', observations: 1 }, digest: '6174a9f8ec738867dcf6cea77f0db33324d462fc539af03ae6f84b5e769b61b4' },
+    { name: 'read-empty-arguments', input: { tool: 'read', arguments: {}, observations: 1 }, digest: '6174a9f8ec738867dcf6cea77f0db33324d462fc539af03ae6f84b5e769b61b4' },
+    { name: 'read-path-resultpath', input: { tool: 'read', arguments: { path: '/tmp/x', offset: 0, limit: 20 }, resultPath: ['value'], expected: { ok: true }, observations: 2 }, digest: 'f9c21f407d30a4c8551d5712b6f652018c98ee4cb70438f25923b26a49cab019' },
+    { name: 'read-null-expected', input: { tool: 'read', arguments: { path: 'a' }, expected: null, observations: 1 }, digest: '1949e30cd1170ef16cd5f805a19c1cc0212b716be739ab9adc069d0b798494d5' },
+    { name: 'glob-pattern', input: { tool: 'glob', arguments: { pattern: '**/*.md', cwd: '/repo' }, resultPath: ['count'], expected: { count: 2 }, observations: 3 }, digest: '9ca9dc6a41a7571296f083dc6bb3327279d402bdb8caffbbc36a6cb160718b3c' },
+    { name: 'grep-nested-expected', input: { tool: 'grep', arguments: { pattern: 'TODO', path: 'lib', glob: '*.js' }, resultPath: ['matches', '0', 'line'], expected: { total: 7, first: { line: 12, text: 'TODO: x' } }, observations: 5 }, digest: '4f979b3ddb513ac00ddbc357fc689f659a763145fddebc170d00a5add96428a3' },
+    { name: 'grep-string-expected', input: { tool: 'grep', expected: 'no matches', observations: 1 }, digest: '8507552612ce1c94f0f130d27e7b9743b05120b6fef64e8de2e5a1d3ebb0a000' },
+    { name: 'read-nested-arrays', input: { tool: 'read', arguments: { path: '/tmp/y' }, resultPath: ['items', '1', 'name'], expected: { items: [1, 2, [3, 'x', null, true]] }, observations: 4 }, digest: '52223c1af40a37855aada02cb7aa373fb806c5e28e9b8827c17c6c1723b150d5' },
+    { name: 'read-unicode-and-specials', input: { tool: 'read', arguments: { path: '/tmp/中文 "quoted" \\ back' }, expected: { 'weird key \\ "': 'value \n tab\t' }, observations: 2 }, digest: '35aad43d7a0ba54f294a874151cdfdc96f855dcf45bde99a86a334ec9ed93129' },
+    { name: 'read-own-proto-key', input: { tool: 'read', arguments: JSON.parse('{"__proto__":{"a":1},"b":2}'), resultPath: ['value'], expected: JSON.parse('{"__proto__":{"c":3}}'), observations: 2 }, digest: '3a3986c390347d7b9ee4dd76739087e10a0763df64d882fa484af20a2dbe2625' },
+  ];
+  for (const { name, input, digest } of pinned) {
+    const normalized = normalizeCanaryVerification(input);
+    assert.ok(normalized, `${name} must stay accepted`);
+    assert.equal(normalized.bindingDigest, digest, `${name} binding digest must not change`);
+  }
+});
+
 test('a context-policy promotion refuses to commit without a functional-check obligation', async (t) => {
   const root = await scratchRoot('round4-context-policy-gate');
   t.after(() => fsp.rm(root, { recursive: true, force: true }));
@@ -211,6 +318,24 @@ test('a context-policy promotion refuses to commit without a functional-check ob
     'no durable write may happen without the declared functional check',
   );
   assert.equal(record.state, 'measured', 'the refusal happens before the promotion state machine starts');
+  // The kernel call site must count a field the owner never declared as absent.
+  // A polluted Object.prototype supplies `expected` here; pre-fix the plain
+  // property read accepted it (Object.keys() of a Map is empty, so it folded to
+  // `{}` in the binding) and the promotion state machine opened without the
+  // obligation the owner actually declared. The descriptor is normalized
+  // synchronously before promote()'s first await, so the pollution is restored
+  // as soon as the call has been made.
+  const undeclaredExpected = { tool: 'read', arguments: { path: '/tmp/x' }, observations: 2 };
+  Object.prototype.expected = new Map([['ok', true]]);
+  let inheritedField;
+  try {
+    inheritedField = core.promote({ experimentId: record.id, confirmation: true, canaryVerification: undeclaredExpected }, exec);
+  } finally {
+    delete Object.prototype.expected;
+  }
+  await assert.rejects(inheritedField, /context-policy promotion requires canaryVerification/,
+    'an inherited descriptor field is not a declaration and must not satisfy the obligation');
+  assert.equal(record.state, 'measured', 'the inherited-field refusal also happens before any durable write');
 });
 
 test('journals without an obligation keep the health-only canary behavior', async (t) => {
