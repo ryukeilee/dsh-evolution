@@ -1275,3 +1275,51 @@ test('recall: an unauthenticated event log still refuses to answer from a partia
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// The planner keeps two tool facts apart (`tool degradation` is a loss,
+// `tool recovery` is a durable success kept out of `resolved`). Recall read the
+// same rows through the ordinary success/failure counters, so a loss whose
+// counters are both zero disappeared and a recovery was reported as "prefer
+// reusing it". One store then answered two different questions: the plan said
+// "this target keeps losing data", the recall said "nothing to act on".
+test('recall: a tool degradation is a loss, and a tool recovery is not reuse', () => {
+  const input = { why: 'tool read truncates a long line', target: 'tool read' };
+  const loss = {
+    knowledgeKey: 'knowledge:read-line-truncated',
+    dimensions: { scope: 'tool read', issueType: 'tool degradation', failureMode: 'line-truncated' },
+    state: 'LEARNING',
+    lastOutcome: 'neutral',
+    effectStats: { successCount: 0, failureCount: 0, successRate: null },
+    occurrenceCount: 3,
+    firstSeen: '2026-01-01T00:00:00.000Z',
+    lastSeen: '2026-01-03T00:00:00.000Z',
+  };
+  const recovery = {
+    knowledgeKey: 'knowledge:read-recovery',
+    dimensions: { scope: 'tool read', issueType: 'tool recovery' },
+    state: 'KNOWN',
+    lastOutcome: 'success',
+    effectStats: { successCount: 1, failureCount: 0, successRate: 1 },
+    occurrenceCount: 1,
+    firstSeen: '2026-01-04T00:00:00.000Z',
+    lastSeen: '2026-01-04T00:00:00.000Z',
+  };
+
+  const both = finalizeExperienceRecall(input, [collectKnowledgeExperience([loss, recovery], input, {})], {});
+  // A recovery carries no strategy, so there is nothing to reuse.
+  assert.equal(both.resolved.length, 0, 'a tool recovery must not answer "prefer reusing it"');
+  assert.equal(both.failures.length, 1);
+  assert.equal(both.failures[0].issueType, 'tool degradation');
+  assert.equal(both.failures[0].occurrences, 3);
+  // The loss is unresolved work, but the call succeeded: the advice must say so
+  // instead of reporting a failed attempt.
+  assert.ok(both.advice.some((line) => line.startsWith('loss:')), both.advice.join(' | '));
+  assert.equal(both.advice.some((line) => line.startsWith('resolved:')), false, both.advice.join(' | '));
+  assert.equal(both.truncated, false);
+
+  // Alone, the loss is still the actionable fact rather than an empty answer.
+  const lossOnly = finalizeExperienceRecall(input, [collectKnowledgeExperience([loss], input, {})], {});
+  assert.equal(lossOnly.failures.length, 1);
+  assert.deepEqual(lossOnly.resolved, []);
+  assert.equal(lossOnly.truncated, false);
+});

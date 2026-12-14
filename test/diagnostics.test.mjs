@@ -16,6 +16,7 @@ import {
   resolveEvolutionPaths, satisfiesRange, inspectJsonLines, checkJournalBoundary,
   parseComposedProfile, composedEventBridgeWriter, EVOLUTION_TOOL_NAMES, SUPPORTED_DSH_VERSIONS,
 } from '../lib/diagnostics.js';
+import { detectProfile } from '../scripts/doctor.mjs';
 import { EVENT_BRIDGE_DEFAULT_WRITER, eventBridgeWriterTrusted, signEventBridgeEnvelope, verifyEventBridgeEnvelope } from '../lib/orchestrator.js';
 import { advanceRetention, planLogPrune, digestLogBytes } from '../lib/event-log-checkpoint.js';
 import { promotionPlan, derivedPluginPath } from './promotion-plan-fixture.mjs';
@@ -2215,4 +2216,176 @@ test('a trust-root guard mounted by another module is blocked', async () => {
   const check = checkOf(report, 'host.composition');
   assert.equal(check.level, 'blocked');
   assert.ok(check.evidence.problems.some((problem) => problem.includes('evolution-trust-root-guard mounts')));
+});
+
+// ---------------------------------------------------------------------------
+// A directory the doctor can stat but not list
+//
+// `statSync` needs search permission on the parent while `readdirSync` needs
+// read permission on the directory itself, so \"exists but cannot be listed\" is
+// an ordinary shape after a restore from a backup or `sudo` (EACCES) and after a
+// directory became a file (ENOTDIR). It used to escape as an exception, which
+// discarded the whole report and made the CLI exit 3 (\"the command line could
+// not be parsed\"), exactly when the operator needs the report most.
+// ---------------------------------------------------------------------------
+
+test('an unlistable data root is reported, never thrown out of the report', async () => {
+  const { home, paths } = freshHome('unlistable-root');
+  fs.rmSync(paths.dataRoot, { recursive: true, force: true });
+  fs.writeFileSync(paths.dataRoot, 'not a directory');
+  const report = await collectDiagnostics(baseOptions(home, { profileCandidates: [] }));
+  const memory = checkOf(report, 'state.memory');
+  assert.equal(memory.evidence.quarantines, null, 'a failed listing is not reported as "no quarantine file"');
+  assert.equal(memory.evidence.quarantineListingError, 'ENOTDIR');
+  assert.match(memory.summary, /cannot be listed/);
+  assert.equal(levelOf(report, 'data.root'), 'blocked');
+  assert.ok([0, 1, 2].includes(exitCodeFor(report)), 'the report still produces a documented exit code');
+
+  // A data root that is a real directory but cannot be enumerated: `entries: 0`
+  // would claim the root is empty, which this run never proved.
+  const unlistable = freshHome('unlistable-root-entries');
+  const realReaddirSync = fs.readdirSync;
+  fs.readdirSync = function probeReaddir(target, ...rest) {
+    if (String(target) === unlistable.paths.dataRoot) {
+      const error = new Error('EACCES: permission denied');
+      error.code = 'EACCES';
+      throw error;
+    }
+    return realReaddirSync.call(fs, target, ...rest);
+  };
+  let unlistableReport;
+  try { unlistableReport = await collectDiagnostics(baseOptions(unlistable.home, { profileCandidates: [] })); }
+  finally { fs.readdirSync = realReaddirSync; }
+  const unlistableRoot = checkOf(unlistableReport, 'data.root');
+  assert.equal(unlistableRoot.evidence.exists, true, 'the directory does exist');
+  assert.equal(unlistableRoot.evidence.entries, null, 'an unprovable entry count is unknown, not zero');
+  assert.deepEqual(unlistableRoot.evidence.advisoryProblems, ['data root cannot be listed']);
+  assert.equal(unlistableRoot.level, 'degraded');
+  assert.ok([1, 2].includes(exitCodeFor(unlistableReport)));
+});
+
+test('each unlistable subdirectory is uninspectable evidence, not an empty set', async () => {
+  const { home, paths } = freshHome('unlistable-children');
+  // A valid aggregate puts the domain check on the pending/orphan-staging
+  // branch, which is the only branch that reports `orphanStaging`. The staging
+  // directory itself is the unlistable path in this fixture.
+  writeDomain(paths, domainGlobal());
+  for (const entry of [paths.archiveDir, paths.dockyardDir, paths.pluginRoot, paths.promotionStateDir, paths.domainStagingDir]) {
+    fs.mkdirSync(path.dirname(entry), { recursive: true });
+    fs.writeFileSync(entry, 'not a directory');
+  }
+  const report = await collectDiagnostics(baseOptions(home, { profileCandidates: [] }));
+
+  const archives = checkOf(report, 'state.archives');
+  assert.equal(archives.evidence.archives, null, 'the experiment archive count is unknown, not zero');
+  assert.equal(archives.evidence.listingError, 'ENOTDIR');
+  assert.equal(archives.evidence.dockyard.files, null, 'the dockyard file set is unknown, not empty');
+  assert.equal(archives.evidence.dockyard.jsonl, null, 'the per-file JSONL inspection is unknown, not an empty list');
+  assert.equal(archives.evidence.dockyard.sealTemporaries, null, 'seal temporaries are unknown, not an empty list');
+  assert.ok(archives.evidence.problems.some((problem) => problem.includes('cannot be listed')));
+
+  const domain = checkOf(report, 'state.domain');
+  assert.equal(domain.evidence.staging, null);
+  assert.equal(domain.evidence.stagingListingError, 'ENOTDIR');
+  assert.equal(domain.evidence.orphanStaging, null, 'orphan staging is unknown, not an empty list');
+
+  const journal = checkOf(report, 'promotion.journal');
+  assert.equal(journal.evidence.leftovers, null, 'leftovers are unknown, not an empty list');
+  assert.equal(journal.evidence.listingError, 'ENOTDIR');
+  assert.equal(journal.level, 'blocked');
+  assert.match(journal.summary, /cannot be listed/);
+
+  const composition = checkOf(report, 'promotion.composition');
+  assert.equal(composition.evidence.pluginRootListingError, 'ENOTDIR');
+  assert.equal(composition.evidence.orphanDirs, null, 'orphan plugin directories are unknown, not an empty list');
+  assert.ok(composition.evidence.problems.some((problem) => problem.includes('promoted plugin root cannot be listed')));
+});
+
+test('an EVOLUTION.md that exists but cannot be read is uninspectable, not absent', async () => {
+  const { home, paths } = freshHome('pointer-unreadable');
+  fs.writeFileSync(paths.evolutionPath, `- durable capability: dsh-evolution-promoted-aaaaaaaaaaaa (${path.join(paths.pluginRoot, 'dsh-evolution-promoted-aaaaaaaaaaaa')})\n`);
+  const realReadFileSync = fs.readFileSync;
+  fs.readFileSync = function probeRead(file, ...rest) {
+    if (String(file) === paths.evolutionPath) {
+      const error = new Error('EACCES: permission denied, open ' + file);
+      error.code = 'EACCES';
+      throw error;
+    }
+    return realReadFileSync.call(fs, file, ...rest);
+  };
+  let report;
+  try { report = await collectDiagnostics(baseOptions(home, { profileCandidates: [] })); }
+  finally { fs.readFileSync = realReadFileSync; }
+  const pointer = checkOf(report, 'promotion.pointer');
+  assert.ok(pointer, 'the report survives an unreadable pointer file');
+  assert.equal(pointer.evidence.present, true, 'a file that lstats is present; unreadable is another fact');
+  assert.equal(pointer.evidence.readable, false);
+  assert.equal(pointer.evidence.readError, 'EACCES');
+  assert.equal(pointer.level, 'degraded');
+  assert.doesNotMatch(pointer.summary, /No EVOLUTION\.md pointer/, 'an unreadable pointer is not a missing pointer');
+  assert.ok([1, 2].includes(exitCodeFor(report)), `unexpected exit ${exitCodeFor(report)}`);
+});
+
+test('an unlistable profiles directory is unknown install state, never "no profile"', async () => {
+  const home = scratch('profiles-unlistable');
+  // A path that can be stat'ed but not enumerated (ENOTDIR here, EACCES after a
+  // restore from backup): the doctor used to throw out of the report for this.
+  fs.writeFileSync(path.join(home, 'profiles'), 'not a directory');
+  const detected = detectProfile({ dshHome: home, requested: null });
+  assert.equal(detected.profile, null);
+  assert.equal(detected.source, 'profiles-directory-unlistable');
+  assert.equal(detected.listingError, 'ENOTDIR');
+  assert.deepEqual(detected.candidates, []);
+
+  const result = spawnSync(process.execPath, ['--max-old-space-size=4096',
+    path.join(repoRoot, 'scripts', 'doctor.mjs'), '--home', home, '--no-composition', '--json'], { encoding: 'utf8' });
+  assert.equal(result.error, undefined);
+  assert.ok([1, 2].includes(result.status), `doctor exit ${result.status}: ${result.stderr}`);
+  const report = JSON.parse(result.stdout);
+  const install = checkOf(report, 'host.install');
+  assert.ok(install, 'the report is still produced');
+  assert.equal(install.evidence.listingError, 'ENOTDIR');
+  assert.match(install.summary, /cannot be listed/);
+  assert.doesNotMatch(install.summary, /No DSH profile directory|No profile under \$DSH_HOME\/profiles/, 'an unlistable directory is not proof that no profile exists');
+});
+
+// ---------------------------------------------------------------------------
+// A missing data root is created on first start
+// ---------------------------------------------------------------------------
+
+test('a missing data root is loss only where a previous run is provable', async () => {
+  // 1. Only the shared experience store exists (a Web/ACP-only install never
+  //    mounts the kernel). `storageConfig()` creates the root on first start, so
+  //    this is the documented "not initialized yet" state.
+  const storeOnly = scratch('root-store-only');
+  fs.mkdirSync(path.join(storeOnly, 'storages', 'evolution-experience'), { recursive: true });
+  const first = await collectDiagnostics(baseOptions(storeOnly, { profileCandidates: [] }));
+  assert.equal(levelOf(first, 'data.root'), 'degraded');
+  assert.match(checkOf(first, 'data.root').summary, /created on first run/);
+  assert.equal(exitCodeFor(first), 1);
+
+  // 2. A custom data root proves nothing by its parent directory existing: that
+  //    parent is any directory the operator chose, not the documented storages
+  //    directory.
+  const custom = scratch('root-custom');
+  const customRoot = path.join(custom, 'custom', 'evolution');
+  fs.mkdirSync(path.dirname(customRoot), { recursive: true });
+  const second = await collectDiagnostics(baseOptions(custom, {
+    paths: resolveEvolutionPaths({ dshHome: custom, dataRoot: customRoot }), profileCandidates: [],
+  }));
+  assert.equal(levelOf(second, 'data.root'), 'degraded');
+
+  // 3. Under the documented layout the storage-domain document lives outside the
+  //    data root, so deleting the root leaves the proof behind.
+  const removed = scratch('root-removed');
+  const removedPaths = resolveEvolutionPaths({ dshHome: removed });
+  writeDomain(removedPaths, domainGlobal());
+  const profileDir = path.join(removed, 'profiles', 'web');
+  fs.mkdirSync(path.join(profileDir, 'node_modules', 'dsh-evolution'), { recursive: true });
+  fs.writeFileSync(path.join(profileDir, 'package.json'), JSON.stringify({ name: 'profile', dsh: { profile: { bundles: ['dsh-evolution'] } } }));
+  fs.writeFileSync(path.join(profileDir, 'node_modules', 'dsh-evolution', 'package.json'), JSON.stringify({ name: 'dsh-evolution', version: '0.3.0' }));
+  const third = await collectDiagnostics(baseOptions(removed, { profileCandidates: [], profileDir }));
+  assert.equal(levelOf(third, 'data.root'), 'blocked');
+  assert.match(checkOf(third, 'data.root').summary, /has run before/);
+  assert.equal(exitCodeFor(third), 2);
 });

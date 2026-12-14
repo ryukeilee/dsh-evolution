@@ -8,6 +8,23 @@ import { randomUUID, createHash } from 'node:crypto';
 
 const BEGIN = '# BEGIN dsh-evolution shared experience';
 const END = '# END dsh-evolution shared experience';
+/**
+ * The one attempt order, shared by the plan and the readback.
+ *
+ * Order is not semantics: each profile is installed by its own official CLI
+ * invocation and the run is explicitly not atomic. It decides only what is
+ * already installed when one profile fails, and which profile wins the
+ * reference-version tie in the readback. The Desktop profile is
+ * Electron-managed, so the ordinary official CLI refuses it (`diagnostics.js`
+ * names the same fact in its remediation); attempting it first used to stop the
+ * whole run before acp/web, leaving nothing installed. Two different orders
+ * would also let the plan and the summary disagree about the same run.
+ * This order is a fact about today's CLIs, not about the profiles: it holds
+ * only while the ordinary `dsh` is the CLI that refuses Desktop. If a future
+ * Desktop-managed CLI refuses `acp`/`web` instead, the asymmetry has flipped
+ * and the order must come from the resolved `--cli`, not from this literal.
+ */
+export const SETUP_PROFILES = ['acp', 'web', 'desktop'];
 const HELP = `dsh-evolution-setup
 
 Usage:
@@ -52,7 +69,7 @@ export function setupPlan({ home, tarball, cli }) {
   // A file dependency is cached by path. Rebuilding the same development
   // filename must not be mistaken for an already installed older package.
   const artifact = path.join(home, 'storages', 'evolution-package-cache', `${sha256}.tgz`);
-  return ['desktop', 'acp', 'web'].map(profile => {
+  return SETUP_PROFILES.map(profile => {
     const file = path.join(home, 'profiles', profile, 'cordis.patch.yml');
     const previous = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
     return { profile, file, previous, next: managedPatch(previous, profile),
@@ -113,7 +130,7 @@ function main(argv) {
   const desktopCli = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh';
   options.cli ||= fs.existsSync(desktopCli) ? desktopCli : 'dsh';
   const home = path.resolve(options.home);
-  const profiles = ['desktop', 'acp', 'web'];
+  const profiles = SETUP_PROFILES;
   const statuses = Object.fromEntries(profiles.map((profile) => [profile, 'not-attempted']));
   let plan = null;
   let installError = null;
@@ -146,7 +163,10 @@ function main(argv) {
       for (const item of plan) {
         currentProfile = item.profile;
         const result = spawnSync(item.command, item.args, { env: { ...process.env, DSH_HOME: home }, stdio: 'inherit' });
-        if (result.error || result.status !== 0) throw new Error(`Installation stopped at ${item.profile}; previous profiles remain installed`);
+        if (result.error || result.status !== 0) {
+          const done = plan.filter((row) => statuses[row.profile] === 'completed').map((row) => row.profile);
+          throw new Error(`Installation stopped at ${item.profile}; ${done.length > 0 ? `completed: ${done.join(', ')}` : 'no profile was completed'}`);
+        }
         const current = fs.existsSync(item.file) ? fs.readFileSync(item.file, 'utf8') : '';
         // The official CLI may create the profile's stock patch on first
         // install. Recompute over that file, preserving all user entries.

@@ -17,6 +17,7 @@ import {
   publishSharedRecord,
   readSharedIndex,
   recordedHostForProfile,
+  sharingPaths,
   writeConsumerState,
 } from '../lib/promoted-sharing.js';
 
@@ -55,6 +56,10 @@ function run(args) {
   let json = null;
   try { json = JSON.parse(result.stdout); } catch { /* reported by callers */ }
   return { code: result.status, stdout: result.stdout, stderr: result.stderr, json };
+}
+
+async function exists(file) {
+  try { await fs.stat(file); return true; } catch { return false; }
 }
 
 test('list reports an absent index as Desktop-only', async (t) => {
@@ -103,6 +108,119 @@ test('reset clears a sticky consumer failure for exactly one plugin', async (t) 
   const listed = run(['list', '--data-root', env.root, '--json']);
   assert.equal(listed.json.consumers.acp.plugins[0].status, 'pending-restart');
   assert.equal(listed.json.consumers.acp.plugins[1].status, 'active');
+});
+
+test('list reports an unreadable revocation table or consumer state as unreadable, never as "none"', async (t) => {
+  const env = await fixture(t);
+  await publishSharedRecord({ dataRoot: env.root, pluginRoot: env.pluginRoot }, env.record);
+  const shared = path.join(env.root, 'shared-plugins');
+
+  // A revocation table that cannot be parsed proves nothing about which profiles
+  // are revoked. Reporting `[]` here would claim "no revocation" for a data root
+  // where the doctor reports the same file as blocking.
+  await fs.writeFile(path.join(shared, 'disabled.json'), '{ not json');
+  const revoked = run(['list', '--data-root', env.root, '--json']);
+  assert.equal(revoked.json.disableStatus, 'invalid');
+  assert.equal(revoked.json.records[0].disabledProfiles, null, 'unknown is not an empty revocation list');
+  assert.equal(revoked.json.ok, false, 'the verdict covers the state the report read');
+  assert.equal(revoked.code, 2, 'the header documents 2 for unreadable state');
+  // The restart projection is reported in every state, a failed verdict
+  // included: a missing key reads as "nothing pending", while the empty arrays
+  // say "no *provable* pending restart" for a state this report cannot read.
+  assert.deepEqual(revoked.json.pendingRestartProfiles, [], 'an unreadable revocation table still reports the projection');
+  assert.deepEqual(revoked.json.pendingRestartDetails, [], 'the details key is never dropped');
+  await fs.rm(path.join(shared, 'disabled.json'));
+
+  // Same shape for a consumer's own state: no activation rows cannot be proven.
+  await fs.mkdir(path.join(shared, 'consumers'), { recursive: true });
+  await fs.writeFile(path.join(shared, 'consumers', 'acp.json'), '{ oops');
+  const damaged = run(['list', '--data-root', env.root, '--json']);
+  assert.equal(damaged.json.consumers.acp.status, 'invalid');
+  assert.equal(damaged.json.consumers.acp.plugins, null);
+  assert.deepEqual(damaged.json.consumers.web.plugins, [], 'an absent state was never recorded, so it has no rows');
+  assert.equal(damaged.json.ok, false);
+  assert.equal(damaged.code, 2);
+  assert.deepEqual(damaged.json.pendingRestartProfiles, []);
+  assert.deepEqual(damaged.json.pendingRestartDetails, []);
+
+  // The healthy data root is unchanged: absent tables are a real "none".
+  await fs.rm(path.join(shared, 'consumers', 'acp.json'));
+  const healthy = run(['list', '--data-root', env.root, '--json']);
+  assert.equal(healthy.json.ok, true);
+  assert.equal(healthy.code, 0);
+  assert.deepEqual(healthy.json.records[0].disabledProfiles, []);
+});
+
+test('reset reports cleared:false when no activation row matches', async (t) => {
+  const env = await fixture(t);
+  await publishSharedRecord({ dataRoot: env.root, pluginRoot: env.pluginRoot }, env.record);
+  await fs.mkdir(path.join(env.root, 'shared-plugins', 'consumers'), { recursive: true });
+  const state = consumerStateDocument({
+    profile: 'acp', host: env.record.host, indexUpdatedAt: '2026-01-02T00:00:00.000Z', compositionPath: null,
+    plugins: [{ id: pluginId, status: 'failed', reason: 'plugin-apply-failed' }],
+  });
+  await writeConsumerState({ dataRoot: env.root }, 'acp', state);
+
+  // A typo'd but well-shaped id, and the wrong profile for a real failure, both
+  // have no row to reset: the receipt must not claim a change that did not
+  // happen, and the sticky failure must stay exactly as it was.
+  const typo = run(['reset', '--data-root', env.root, '--plugin', 'evolution-promoted-ffffffffffff', '--profile', 'acp', '--json']);
+  assert.equal(typo.code, 0, typo.stderr);
+  assert.equal(typo.json.cleared, false);
+  assert.equal(typo.json.detail, 'no-activation-row');
+  const wrongProfile = run(['reset', '--data-root', env.root, '--plugin', pluginId, '--profile', 'web', '--json']);
+  assert.equal(wrongProfile.json.cleared, false);
+  const listed = run(['list', '--data-root', env.root, '--json']);
+  assert.equal(listed.json.consumers.acp.plugins[0].status, 'failed', 'the sticky failure was not rewritten');
+
+  const real = run(['reset', '--data-root', env.root, '--plugin', pluginId, '--profile', 'acp', '--json']);
+  assert.equal(real.json.cleared, true);
+});
+
+// A separate case rather than more assertions in the mixed one above, because
+// that fixture publishes and writes consumer state first (both take the publish
+// lock, so `.publish.lock.sqlite` legitimately exists) and ends in a successful
+// reset; the negative and positive halves would then fight over the same file.
+// The guarantee under test is about bytes and locks, not only the receipt.
+test('a reset with no matching activation row takes no publish lock and rewrites no bytes', async (t) => {
+  const env = await fixture(t);
+  const sharing = sharingPaths({ dataRoot: env.root });
+  const stateFile = sharing.statePath('acp');
+  const otherId = 'evolution-promoted-ffffffffffff';
+  const failedRow = (id) => consumerStateDocument({
+    profile: 'acp', host: env.record.host, indexUpdatedAt: '2026-01-02T00:00:00.000Z', compositionPath: null,
+    plugins: [{ id, status: 'failed', reason: 'plugin-apply-failed' }],
+  });
+  assert.equal((await publishSharedRecord({ dataRoot: env.root, pluginRoot: env.pluginRoot }, env.record)).status, 'published');
+  await writeConsumerState({ dataRoot: env.root }, 'acp', failedRow(otherId));
+  // Publishing and the state write above both take the publish lock, so setup
+  // leaves the lock database behind: the command under test starts from a root
+  // where it does not exist, so its presence afterwards can only be its own.
+  await fs.rm(sharing.lockPath, { force: true });
+  assert.equal(await exists(sharing.lockPath), false);
+  const before = HEX(await fs.readFile(stateFile));
+
+  const noMatch = run(['reset', '--data-root', env.root, '--plugin', pluginId, '--profile', 'acp', '--json']);
+  assert.equal(noMatch.code, 0, noMatch.stderr);
+  assert.equal(noMatch.json.cleared, false);
+  assert.equal(noMatch.json.detail, 'no-activation-row');
+  assert.equal(await exists(sharing.lockPath), false, 'a no-op reset must not acquire the publish session lock');
+  assert.equal(HEX(await fs.readFile(stateFile)), before, 'the consumer state document must stay byte-identical');
+
+  // Positive control: the same command on a *matching* row must still serialize
+  // under the publish lock. Without this, "no lock database" above would also
+  // pass if the write path had simply stopped locking.
+  await writeConsumerState({ dataRoot: env.root }, 'acp', failedRow(pluginId));
+  await fs.rm(sharing.lockPath, { force: true });
+  const matched = run(['reset', '--data-root', env.root, '--plugin', pluginId, '--profile', 'acp', '--json']);
+  assert.equal(matched.code, 0, matched.stderr);
+  assert.equal(matched.json.cleared, true);
+  assert.equal(await exists(sharing.lockPath), true, 'the write path still serializes under the publish session lock');
+  const cleared = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+  assert.equal(cleared.plugins.length, 1);
+  assert.equal(cleared.plugins[0].id, pluginId);
+  assert.equal(cleared.plugins[0].status, 'pending-restart');
+  assert.equal(cleared.plugins[0].reason, 'operator-reset');
 });
 
 test('revalidate adopts isolated-host evidence and refuses mismatched bytes', async (t) => {
@@ -445,20 +563,66 @@ test('doctor reports expected argument errors as exactly one stderr line', async
   }
 });
 
-// Any other failure still reports the raw stack: that is the only signal an
-// operator has for a real bug, and hiding it would be a regression.
-test('doctor keeps the full stack trace for an unexpected failure', async (t) => {
+// An unreadable directory is a finding, not a crash: the `doctor failed:` stack
+// wrapper in doctor.mjs still exists for a real bug, but no input in these
+// fixtures reaches it any more (every listing crosses a reported boundary).
+test('an unlistable profiles directory is reported as unknown install state, not thrown out of the report', async (t) => {
+  // This fixture used to escape as an uncaught throw: stdout empty and exit 3,
+  // which the CLI documents as "the command line could not be parsed", exactly
+  // when the operator needs the report most. A path that can be stat'ed but not
+  // enumerated proves nothing about the profiles inside, so it is reported as
+  // unknown install state instead of "no profile".
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'evo-doctor-crash-'));
   t.after(() => fs.rm(home, { recursive: true, force: true }));
   await fs.writeFile(path.join(home, 'profiles'), 'not a directory\n');
   for (const args of [['--home', home], ['--home', home, '--json']]) {
     const result = runScript(DOCTOR, args);
-    assert.equal(result.status, 3, `${JSON.stringify(args)}: ${result.stderr}`);
-    assert.equal(result.stdout, '', `${JSON.stringify(args)}: no report after a crash`);
-    assert.match(result.stderr, /doctor failed:/, `${JSON.stringify(args)}: keeps the crash prefix`);
-    assert.match(result.stderr, /ENOTDIR/, `${JSON.stringify(args)}: keeps the real error`);
-    assert.match(result.stderr, /^\s+at /m, `${JSON.stringify(args)}: keeps the stack frames`);
+    assert.ok([1, 2].includes(result.status), `${JSON.stringify(args)}: exit ${result.status}: ${result.stderr}`);
+    assert.equal(result.stdout.length > 0, true, `${JSON.stringify(args)}: the report is still produced`);
+    assert.doesNotMatch(result.stderr, /doctor failed:/, `${JSON.stringify(args)}: no uncaught throw`);
+    assert.match(result.stdout, /ENOTDIR/, `${JSON.stringify(args)}: names the real listing error`);
+    assert.doesNotMatch(result.stdout, /No profile under \$DSH_HOME\/profiles|No DSH profile directory/, `${JSON.stringify(args)}: an unlistable directory is not an absent one`);
   }
+});
+
+// The other half of the case above: a genuine unexpected throw must still keep
+// its stack. No fixture input reaches the top-level wrapper any more, so this
+// one injects the throw at the first unguarded fs call in `detectProfile`
+// (`fs.existsSync(<home>/profiles)`; only the `readdirSync` after it is guarded).
+// It depends on the wrapper alone, not on any unfixed defect shape.
+test('an unexpected throw out of detectProfile still reports doctor failed: with a stack', async (t) => {
+  // The injection rides on NODE_OPTIONS with an fs path, which is POSIX-shaped.
+  if (process.platform === 'win32') { t.skip('NODE_OPTIONS --require injection is POSIX-only here'); return; }
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'evo-doctor-injected-crash-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const stub = path.join(REPO_ROOT, 'test', 'fixtures', 'doctor-unexpected-throw.cjs');
+  const spawnDoctor = (throwOn) => spawnSync(process.execPath, [DOCTOR, '--home', home, '--json'], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      NODE_OPTIONS: `${process.env.NODE_OPTIONS ? `${process.env.NODE_OPTIONS} ` : ''}--require ${stub}`,
+      EVO_DOCTOR_THROW_STAT_ON: throwOn,
+    },
+  });
+
+  const crashed = spawnDoctor(path.join(home, 'profiles'));
+  assert.equal(crashed.status, 3, crashed.stderr);
+  assert.equal(crashed.stdout.trim(), '', 'no report is printed once the throw escapes');
+  assert.match(crashed.stderr, /doctor failed:/, 'keeps the crash prefix');
+  assert.match(crashed.stderr, /ENOTDIR|EACCES/, 'keeps the real error');
+  assert.match(crashed.stderr, /^\s+at /m, 'keeps the stack frames');
+
+  // The stub is scoped to that one path: pointed anywhere else, the same
+  // injected process produces the identical report an uninjected run does.
+  const uninjected = runScript(DOCTOR, ['--home', home, '--json']);
+  const elsewhere = spawnDoctor(path.join(home, 'not-profiles'));
+  assert.equal(elsewhere.status, uninjected.status, `${elsewhere.stderr}${uninjected.stderr}`);
+  const projection = (result) => {
+    const report = JSON.parse(result.stdout);
+    delete report.generatedAt; // the only field that moves between two runs
+    return report;
+  };
+  assert.deepEqual(projection(elsewhere), projection(uninjected), 'the stub never changes an unrelated stat');
 });
 
 // ---------------------------------------------------------------------------

@@ -50,7 +50,22 @@ function parseArgs(argv) {
 export function detectProfile({ dshHome, requested }) {
   const profilesDir = path.join(dshHome, 'profiles');
   if (!fs.existsSync(profilesDir)) return { profile: requested || null, source: requested ? 'argument' : 'no-profiles-directory', candidates: [] };
-  const candidates = fs.readdirSync(profilesDir).filter((name) => fs.existsSync(path.join(profilesDir, name, 'package.json'))).sort();
+  let listing;
+  try { listing = fs.readdirSync(profilesDir); }
+  catch (error) {
+    // A directory that can be stat'ed but not listed (EACCES after a restore
+    // from a backup, ENOTDIR when it became a file) proves nothing about the
+    // profiles inside. Throwing here discarded the whole report and made the CLI
+    // exit 3, which means "the command line could not be parsed"; claiming "no
+    // profile" would be the opposite error. Carry the reason instead.
+    return {
+      profile: requested || null,
+      source: requested ? 'argument' : 'profiles-directory-unlistable',
+      candidates: [],
+      listingError: error?.code || 'READDIR_FAILED',
+    };
+  }
+  const candidates = listing.filter((name) => fs.existsSync(path.join(profilesDir, name, 'package.json'))).sort();
   const withBundle = [];
   for (const name of candidates) {
     try {
@@ -90,6 +105,7 @@ async function main() {
     home: true,
     profile: detected.profile,
     profileCandidates: detected.candidates,
+    profilesListingError: detected.listingError ?? null,
     paths,
     cliPath: options.cliPath,
     repair: options.repair,

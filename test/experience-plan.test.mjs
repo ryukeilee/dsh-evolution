@@ -377,3 +377,85 @@ test('plan: a missing or non-finite `now` is refused and no clock is read', () =
     Date.now = realNow;
   }
 });
+
+// Occurrences are summed **inside** one source and compared with `Math.max`
+// across the two: one execution can be described by both knowledge and the
+// local failure memory, but two entries inside one source are two different
+// facts. Taking the maximum inside the memory source collapsed a target's
+// three recorded failures into one occurrence, so `insufficient-evidence`
+// rejected the one target the local memory knew the most about.
+test('plan: failures inside one source are summed, and the two sources keep the maximum', () => {
+  const memory = [0, 1, 2].map((index) => record({
+    source: 'failure-memory',
+    key: `sig-read-${index}`,
+    scope: 'tool read',
+    failureMode: 'runtime-trial',
+    failureCount: 1,
+    occurrences: 1,
+    firstSeen: iso(BASE + (index + 1) * DAY),
+    lastSeen: iso(BASE + (index + 1) * DAY),
+  }));
+  const planned = (sources) => planEvolutionCandidates({ ...sources, versions: VERSIONS }, { now: BASE + 6 * DAY });
+
+  const fromMemory = planned({ knowledge: [], failureMemory: memory });
+  assert.equal(fromMemory.candidates.length, 1, JSON.stringify(fromMemory.rejected));
+  assert.equal(fromMemory.candidates[0].problemKey, 'tool read');
+  assert.equal(fromMemory.candidates[0].occurrences, 3);
+
+  // The same three facts read from canonical knowledge answer the same way.
+  const asKnowledge = memory.map((row) => ({ ...row, source: 'knowledge', key: `knowledge:${row.key}` }));
+  const fromKnowledge = planned({ knowledge: asKnowledge, failureMemory: [] });
+  assert.equal(fromKnowledge.candidates[0].problemKey, 'tool read');
+  assert.equal(fromKnowledge.candidates[0].occurrences, 3, 'one source spelling must not change the count');
+
+  // Both sources describing the same three executions still count three: the
+  // maximum across sources, never the sum across them.
+  const both = planned({ knowledge: asKnowledge, failureMemory: memory });
+  assert.equal(both.candidates.length, 1);
+  assert.equal(both.candidates[0].occurrences, 3, 'cross-source evidence must not double count');
+});
+
+// One source can describe a target through several origins at once. The
+// actionable count must be the sum over those origins (as it already was on the
+// knowledge side), not the maximum: taking the maximum per origin read a memory
+// holding 2 unclassified rows and 1 capability-gap row as 2 occurrences, so the
+// mixed-origin branch rejected the target for `insufficient-evidence` while the
+// very same three facts spelled as knowledge produced a candidate.
+test('plan: a mixed-origin memory source sums its actionable occurrences', () => {
+  const memoryRow = (index, failureMode) => record({
+    source: 'failure-memory',
+    key: `sig-mixed-${index}`,
+    scope: 'tool read',
+    failureMode,
+    failureCount: 1,
+    occurrences: 1,
+    firstSeen: iso(BASE + (index + 1) * DAY),
+    lastSeen: iso(BASE + (index + 1) * DAY),
+  });
+  // 2 x origin `unknown`, 1 x origin `capability-gap`.
+  const memory = [
+    memoryRow(0, 'code run failure'),
+    memoryRow(1, 'code run failure'),
+    memoryRow(2, 'tool missing'),
+  ];
+  // A caller-input row is what puts the group on the mixed branch.
+  const callerRow = memoryRow(3, 'invalid args');
+  const planned = (sources) => planEvolutionCandidates({ ...sources, versions: VERSIONS }, { now: BASE + 8 * DAY });
+
+  const mixed = planned({ knowledge: [], failureMemory: [...memory, callerRow] });
+  assert.equal(mixed.candidates.length, 1, JSON.stringify(mixed.rejected));
+  assert.equal(mixed.candidates[0].problemKey, 'tool read');
+  assert.equal(mixed.candidates[0].occurrences, 3, 'actionable origins of one source are summed');
+  assert.equal(mixed.rejected.length, 0, 'the fixed count clears the default floor of 3');
+
+  // The same three facts spelled as knowledge answer the same way.
+  const asKnowledge = memory.map((row) => ({ ...row, source: 'knowledge', key: `knowledge:${row.key}` }));
+  const fromKnowledge = planned({ knowledge: [...asKnowledge, { ...callerRow, source: 'knowledge', key: 'knowledge:caller' }], failureMemory: [] });
+  assert.equal(fromKnowledge.candidates[0].occurrences, 3, 'one source spelling must not change the count');
+
+  // Both sources describing the same three executions still count three: the
+  // cross-source maximum, never the sum across sources.
+  const both = planned({ knowledge: asKnowledge, failureMemory: [...memory, callerRow] });
+  assert.equal(both.candidates.length, 1);
+  assert.equal(both.candidates[0].occurrences, 3, 'cross-source evidence must not double count');
+});
