@@ -377,3 +377,40 @@ test('plan: a missing or non-finite `now` is refused and no clock is read', () =
     Date.now = realNow;
   }
 });
+
+// Occurrences are summed **inside** one source and compared with `Math.max`
+// across the two: one execution can be described by both knowledge and the
+// local failure memory, but two entries inside one source are two different
+// facts. Taking the maximum inside the memory source collapsed a target's
+// three recorded failures into one occurrence, so `insufficient-evidence`
+// rejected the one target the local memory knew the most about.
+test('plan: failures inside one source are summed, and the two sources keep the maximum', () => {
+  const memory = [0, 1, 2].map((index) => record({
+    source: 'failure-memory',
+    key: `sig-read-${index}`,
+    scope: 'tool read',
+    failureMode: 'runtime-trial',
+    failureCount: 1,
+    occurrences: 1,
+    firstSeen: iso(BASE + (index + 1) * DAY),
+    lastSeen: iso(BASE + (index + 1) * DAY),
+  }));
+  const planned = (sources) => planEvolutionCandidates({ ...sources, versions: VERSIONS }, { now: BASE + 6 * DAY });
+
+  const fromMemory = planned({ knowledge: [], failureMemory: memory });
+  assert.equal(fromMemory.candidates.length, 1, JSON.stringify(fromMemory.rejected));
+  assert.equal(fromMemory.candidates[0].problemKey, 'tool read');
+  assert.equal(fromMemory.candidates[0].occurrences, 3);
+
+  // The same three facts read from canonical knowledge answer the same way.
+  const asKnowledge = memory.map((row) => ({ ...row, source: 'knowledge', key: `knowledge:${row.key}` }));
+  const fromKnowledge = planned({ knowledge: asKnowledge, failureMemory: [] });
+  assert.equal(fromKnowledge.candidates[0].problemKey, 'tool read');
+  assert.equal(fromKnowledge.candidates[0].occurrences, 3, 'one source spelling must not change the count');
+
+  // Both sources describing the same three executions still count three: the
+  // maximum across sources, never the sum across them.
+  const both = planned({ knowledge: asKnowledge, failureMemory: memory });
+  assert.equal(both.candidates.length, 1);
+  assert.equal(both.candidates[0].occurrences, 3, 'cross-source evidence must not double count');
+});
