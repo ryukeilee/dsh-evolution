@@ -57,12 +57,12 @@ ACP 的 `audit` 返回同一组分类与决策，但明确标记 `readOnly: true
 | `inactive` | 所有已批准 profile 都被操作者撤销；consumer 行里未批准且非 active 的陈旧记录也归入此列 | `none` |
 | `pending-revalidation` | 记录宿主与当前 DSH/Cordis/Include 身份不一致（DSH 精确版本、Cordis/Include `major.minor`；Node 只作证据，不参与比较） | `revalidate` |
 | `incompatible` | 当前宿主上 consumer 报告缺少能力/服务或 plugin apply 失败 | `repair-stable` |
-| `restart-required` | consumer 状态过期或不可读（索引变化、pending-restart、状态文件缺失/不可读、或宿主已匹配但记录仍是旧 pending-revalidation），或 consumer 仍把索引中已删除/未批准的记录报为 `active`（孤儿挂载） | `restart-consumer` |
+| `restart-required` | consumer 状态过期（索引变化、pending-restart、状态文件缺失（`absent`）、或宿主已匹配但记录仍是旧 pending-revalidation），或 consumer 仍把索引中已删除/未批准的记录报为 `active`（孤儿挂载） | `restart-consumer` |
 | `host-unavailable` | consumer 报告 `include-unavailable`（宿主可用性失败，不是插件结论） | `restart-consumer` |
 | `verify-host` | 无法证明当前宿主身份 | `verify-host` |
 | `source-unusable` | 源码缺失、符号链接、摘要不一致 | `operator-action` |
 | `invalid` | 索引结构合法但某条记录未通过校验，或 consumer 报告 `skipped-invalid` | `operator-action` |
-| `blocked` | 索引或撤销表本身不可读 | `operator-action` |
+| `blocked` | 索引或撤销表本身不可读，或某个已批准 profile 的 consumer 状态文件 `invalid` / `unreadable`（`consumer-state-damaged`：consumer 拒绝覆盖该文件，重启只会一直失败，动作点名该文件） | `operator-action` |
 
 判定顺序是固定的：源码完整性 → 全部 approved profile 已被操作者撤销（inactive，不触发重验证）→ 宿主身份可证明性
 → 宿主一致性 → 撤销表可读性 → 每个 approved profile 的 consumer 行。
@@ -81,10 +81,13 @@ ACP 的 `audit` 返回同一组分类与决策，但明确标记 `readOnly: true
 不会覆盖更高优先级的 `blocked` / `pending-revalidation` / `incompatible`。
 
 **无法证明激活的 consumer。** 除了孤儿挂载，另一类“索引可读但激活无法证明”的现场由 doctor 的
-`promotion.sharing` 报出（review 对同一 profile 给出 `restart-required`）：已有发布记录时，某个 consumer 状态是
-`invalid` / `unreadable` 记入 `evidence.unverifiedConsumers`（`{profile, status}`）；consumer 已观察当前索引
-（`observedIndexUpdatedAt` 等于索引的 `updatedAt`）却缺少某条已批准且未撤销记录的 activation 行时，记入
-`evidence.missingConsumerRows`（`{profile, id}`）。两者都让检查停在 `degraded` 并给出重启建议，都不提供 repair。
+`promotion.sharing` 报出：已有发布记录时，某个 consumer 状态是 `invalid` / `unreadable` 记入
+`evidence.unverifiedConsumers`（`{profile, status}`），review 把同一 profile 记为 `consumer-state-damaged`、把该记录聚合为
+`blocked` 并给出点名该状态文件的 `operator-action`——consumer 自己拒绝覆盖损坏的状态文件，所以重启修不好它，
+处置是操作者检查该文件后从有效备份恢复或显式决定处置；consumer 已观察当前索引（`observedIndexUpdatedAt` 等于索引的
+`updatedAt`）却缺少某条已批准且未撤销记录的 activation 行时，记入 `evidence.missingConsumerRows`（`{profile, id}`），
+review 对同一 profile 给出 `restart-required` 与重启动作。doctor 侧两者都停在 `degraded`：前者的 summary 与
+remediation 说明重启无法修复并点名文件，后者给出重启建议。都不提供 repair。
 索引 `absent` 时保持既有形状：`unverifiedConsumers` 不出现、孤儿语义与上面一致；从未启动过的 consumer
 （`absent`）不当作缺行。
 

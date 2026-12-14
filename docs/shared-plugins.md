@@ -374,7 +374,9 @@ consumer 在完成该快照内**全部**记录的资格判定后才应用这些�
 - 所有记录源码摘要匹配、撤销表可读（`ok` / `absent`）、consumer 无失败且无派生的 `pendingRestart`、每个 consumer 都证明了激活、也没有孤儿挂载 → `ok`；
 - 存在兼容性问题、失败激活、需要重启 → `degraded`；
 - 已有发布记录时，某个 consumer 状态是 `invalid` / `unreadable` → `degraded`，写入 `evidence.unverifiedConsumers`
-  （`{profile, status}`），summary 与 remediation 要求重启对应 consumer：损坏的状态无法证明任何记录曾被激活；
+  （`{profile, status}`），summary 与 remediation 说明**重启无法修复**并点名该状态文件
+  （`evidence.consumers[profile].statePath`）：consumer 与 `dsh-evolution-shared reset` 都拒绝改写损坏的状态文件，
+  所以需要操作者检查该文件后从有效备份恢复或显式决定处置，doctor 自己不重写也不删除它；
   索引 `absent` 时保持既有形状，不出现这个字段（从未挂载的损坏状态属于历史残留）；
 - consumer 已观察当前索引（`observedIndexUpdatedAt` 等于索引的 `updatedAt`）却缺少某条已批准且未撤销记录的
   activation 行 → `degraded`，写入 `evidence.missingConsumerRows`（`{profile, id}`），同样给出重启建议：
@@ -393,8 +395,9 @@ consumer 在完成该快照内**全部**记录的资格判定后才应用这些�
 
 孤儿挂载与缺失激活行在两个只读面上必须一致：统一检查（`lib/self-evolution-review.js`）为每个孤儿产出按 profile
 区分的 `restart-consumer` 动作（`code: "orphan-active-mount"`），索引 `ok` 时把最终状态至少提升到 `restart-required`，
-索引 `absent` 且有 active 孤儿时返回 `restart-required` + `reason: "orphan-active-mount"`；状态损坏或缺少激活行的
-profile 同样落到 `restart-required`。读取边界不同：review 只读每个 profile 的前 50 条 consumer 行
+索引 `absent` 且有 active 孤儿时返回 `restart-required` + `reason: "orphan-active-mount"`；缺少激活行的 profile
+落到 `restart-required`，而状态损坏（`invalid` / `unreadable`）的 profile 走 `consumer-state-damaged`、把记录标为
+`blocked` 并产出点名该文件的 `operator-action`——重启修不好它。读取边界不同：review 只读每个 profile 的前 50 条 consumer 行
 （`SELF_EVOLUTION_REVIEW_LIMITS.maxRecords`），超过时增加一条 `operator-action`（`code: "consumer-rows-truncated"`）
 指明未评估的条数、把 review 标为不完整，并指向本检查；doctor 的 `promotion.sharing` 读取全量 consumer 状态，
 因此超出上限的行与孤儿仍然会被 doctor 报出。
