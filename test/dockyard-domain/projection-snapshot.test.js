@@ -172,3 +172,49 @@ test("governance redaction catches every separator spelling of a credential key"
   // An ordinary key that merely contains no needle is still copied.
   assert.deepEqual(safeRecord({ keyword: "hi", keys: [1, 2] }), { keyword: "hi", keys: [1, 2] });
 });
+
+// `memory.js` is the domain write boundary: `#append()` redacts the record it is
+// handed through `safeRecord()`, so the same spelling-only comparison put a
+// credential into `state.json` and the cold archive under every separator
+// spelling, and `privateKey` was missed outright because its needle was absent.
+// `redact()` drops such a field (`undefined`, not a marker), and that stays: the
+// durable shape of a record does not change here.
+test("domain memory drops every separator spelling of a credential key before it is persisted", async (t) => {
+  const { writeFile, readFile } = await import("node:fs/promises");
+  const { EvolutionMemory: DomainMemory } = await import("../../lib/dockyard-domain/index.js");
+  const root = await mkdtemp(join(tmpdir(), "domain-credential-spelling-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, "state.json");
+  let aggregate = { schema: 6, evolution: {} };
+  const stateStore = {
+    filePath: file,
+    load: async () => structuredClone(aggregate),
+    update: async (updater) => {
+      aggregate = updater(structuredClone(aggregate));
+      await writeFile(file, JSON.stringify(aggregate));
+      return aggregate;
+    },
+  };
+  const memory = new DomainMemory({ stateStore, mutationAuthority: { assertMutation() {} } });
+  await memory.load();
+  const secrets = {
+    api_key: "sk-live-A", "api-key": "sk-live-B", "API KEY": "sk-live-C",
+    privateKey: "sk-live-D", private_key: "sk-live-E", "private-key": "sk-live-F",
+  };
+  const row = await memory.recordLineage({ id: "lin-1", lineageId: "L", generation: 1,
+    evidence: { ...secrets, keep: 1, keys: [1, 2], keyword: "hi" } });
+  // Dropped, not replaced: the field is gone from the returned row.
+  assert.deepEqual(row.evidence, { keep: 1, keys: [1, 2], keyword: "hi" });
+  const durable = await readFile(file, "utf8");
+  for (const [key, value] of Object.entries(secrets)) {
+    assert.equal(durable.includes(value), false, `${key} must not reach the durable state file`);
+  }
+  // A payload that owns `__proto__` keeps it as an own data property, and the
+  // credential nested under it is dropped rather than promoted to the prototype.
+  const ownProto = JSON.parse('{"__proto__":{"private_key":"sk-live-G"},"keep":1}');
+  const protoRow = await memory.recordLineage({ id: "lin-2", lineageId: "L", generation: 2, evidence: ownProto });
+  assert.ok(Object.hasOwn(protoRow.evidence, "__proto__"), "the key must survive as an own property");
+  assert.equal(Object.getPrototypeOf(protoRow.evidence), Object.prototype, "the payload must not become the projection prototype");
+  assert.deepEqual(JSON.parse(JSON.stringify(protoRow.evidence)), JSON.parse('{"__proto__":{},"keep":1}'));
+  assert.equal((await readFile(file, "utf8")).includes("sk-live-G"), false);
+});

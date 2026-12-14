@@ -28,9 +28,10 @@ function writeModule(text) {
 }
 
 // The pre-memo reference: compute every time, no cache. Verbatim from the
-// release this change is measured against.
+// release this change is measured against, with its needle list kept in step
+// with the production list.
 const PARTS = Object.freeze([
-  'accesstoken', 'refreshtoken', 'token', 'secret', 'credential', 'credentialref', 'apikey', 'password',
+  'accesstoken', 'refreshtoken', 'token', 'secret', 'credential', 'credentialref', 'apikey', 'password', 'privatekey',
 ]);
 function reference(key) {
   const normalized = String(key).toLowerCase();

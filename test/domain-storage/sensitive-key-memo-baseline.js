@@ -1,15 +1,41 @@
-// Reverse the bounded `isSensitiveKey()` memo round before every older pinned
-// baseline. The memo is a pure-function cache over string keys, so the reversal
-// only has to turn it back into the compute-every-time function; the exact
-// single-occurrence anchor fails on any shape drift instead of silently
-// reconstructing something else, and the caller's own pin verifies the result.
+// Reverse the `isSensitiveKey()` rounds that sit between the working tree and
+// every older pinned baseline. There are two of them, newest first:
+//
+//   1. the separator normalization with the `privatekey` needle. Without it,
+//      `apiKey`, `api_key` and `api-key` were three separate key names, and a
+//      credential under either separator spelling reached `state.json` and the
+//      cold archive intact;
+//   2. the bounded memo, a pure-function cache over string keys. The reversal
+//      only has to turn it back into the compute-every-time function.
+//
+// Both are undone here, before the older chains run, because they pin a whole
+// file digest: a classifier round left in the tree at that point changes the
+// digest the older pins describe. Each anchor is an exact substring that must
+// occur once, so a stale pair fails loudly instead of silently reconstructing
+// something else, and the caller's own pin verifies the result.
 import assert from "node:assert/strict";
 
-const POST = `/**
+// Newest first: the separator/needle round, then the memo round it was built on.
+const ROUNDS = [
+  { post: `const SENSITIVE_KEY_PARTS = Object.freeze([
+  "accesstoken", "refreshtoken", "token", "secret", "credential", "credentialref", "apikey", "password", "privatekey",
+]);
+`, pre: `const SENSITIVE_KEY_PARTS = Object.freeze([
+  "accesstoken", "refreshtoken", "token", "secret", "credential", "credentialref", "apikey", "password",
+]);
+` },
+  { post: `
+/**
  * \`isSensitiveKey()\` is a pure function of its key string, and \`redact()\` asks
  * it about the same small set of field names (plus the empty array key) on
- * every record it walks. Remembering the answer removes a lower-case allocation
- * and an eight-needle scan from that per-field hot path.
+ * every record it walks. Remembering the answer removes a normalization and a
+ * nine-needle scan from that per-field hot path.
+ *
+ * Separators are removed before the comparison, so \`apiKey\`, \`api_key\` and
+ * \`api-key\` are one key name - the same normalization \`observation.js\` and
+ * \`governance/helpers.js\` use. Without it the needles only matched the one
+ * spelling each is written in, and a record that carried a credential under
+ * another spelling was persisted with it intact.
  *
  * The cache is bounded because keys come from the payload being redacted and a
  * caller can supply arbitrarily many distinct ones; FIFO eviction keeps the
@@ -34,7 +60,7 @@ const sensitiveKeyCache = new Map();
 
 function isSensitiveKey(key) {
   if (typeof key !== "string") {
-    const normalized = String(key).toLowerCase();
+    const normalized = String(key).toLowerCase().replace(/[^a-z0-9]/g, "");
     return SENSITIVE_KEY_PARTS.some((needle) => normalized.includes(needle));
   }
   const cacheable = key.length <= SENSITIVE_KEY_CACHE_KEY_MAX;
@@ -42,7 +68,7 @@ function isSensitiveKey(key) {
     const cached = sensitiveKeyCache.get(key);
     if (cached !== undefined) return cached;
   }
-  const normalized = key.toLowerCase();
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
   const sensitive = SENSITIVE_KEY_PARTS.some((needle) => normalized.includes(needle));
   if (!cacheable) return sensitive;
   if (sensitiveKeyCache.size >= SENSITIVE_KEY_CACHE_MAX) {
@@ -51,17 +77,20 @@ function isSensitiveKey(key) {
   sensitiveKeyCache.set(key, sensitive);
   return sensitive;
 }
-`;
-
-const PRE = `function isSensitiveKey(key) {
+`, pre: `
+function isSensitiveKey(key) {
   const normalized = String(key).toLowerCase();
   return SENSITIVE_KEY_PARTS.some((needle) => normalized.includes(needle));
 }
-`;
+` },
+];
 
 export function reverseSensitiveKeyMemoRound(file, source) {
   if (file !== "lib/dockyard-domain/memory.js") return source;
-  assert.equal(source.split(POST).length - 1, 1,
-    `${file}: sensitive-key memo reversal anchor must occur exactly once`);
-  return source.replace(POST, PRE);
+  for (const { post, pre } of ROUNDS) {
+    assert.equal(source.split(post).length - 1, 1,
+      `${file}: sensitive-key memo reversal anchor must occur exactly once`);
+    source = source.replace(post, pre);
+  }
+  return source;
 }
