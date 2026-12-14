@@ -18,7 +18,7 @@
 
 | 能力 | 复用的现有实现 | 本次只加的接缝 |
 | --- | --- | --- |
-| 经验检索 / 评分 / 去重 / 有界输出 | `lib/experience-recall.js` | 记录投影增加 `decision`（来自 `lastStatus`） |
+| 经验检索 / 评分 / 去重 / 有界输出 | `lib/experience-recall.js` | 记录投影增加 `decision`（普通行来自 `lastStatus`，`experiment-conclusion` 行来自 `effectiveConclusionDecision()`） |
 | 共享经验 SQLite、并发、隐私、去重 | `lib/shared-experience.js`（PR #45，schema v1 不变） | `discover()` 有界发现、`recordConclusion()` 结论写回、`findConclusions()` 同条件查询 |
 | 经验发现与排序（纯逻辑） | 新 `lib/experience-plan.js` | 只做分组、证据汇总、确定性评分与拒绝理由，无 I/O、无模型 |
 | Trial / Measure / Revert / Promotion / Canary / 恢复 | `lib/orchestrator.js` | `probe` 阶段、measure 派生指标、决策分类、结论发布 |

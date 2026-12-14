@@ -55,7 +55,7 @@ ACP 的 `audit` 返回同一组分类与决策，但明确标记 `readOnly: true
 | --- | --- | --- |
 | `active` | 所有未被操作者撤销的已批准 profile 在当前宿主上 active，且索引未在 consumer 启动后变化 | `none` |
 | `inactive` | 所有已批准 profile 都被操作者撤销；consumer 行里未批准且非 active 的陈旧记录也归入此列 | `none` |
-| `pending-revalidation` | 记录宿主与当前 DSH/Cordis/Include/Node 身份不一致 | `revalidate` |
+| `pending-revalidation` | 记录宿主与当前 DSH/Cordis/Include 身份不一致（DSH 精确版本、Cordis/Include `major.minor`；Node 只作证据，不参与比较） | `revalidate` |
 | `incompatible` | 当前宿主上 consumer 报告缺少能力/服务或 plugin apply 失败 | `repair-stable` |
 | `restart-required` | consumer 状态过期或不可读（索引变化、pending-restart、状态文件缺失/不可读、或宿主已匹配但记录仍是旧 pending-revalidation），或 consumer 仍把索引中已删除/未批准的记录报为 `active`（孤儿挂载） | `restart-consumer` |
 | `host-unavailable` | consumer 报告 `include-unavailable`（宿主可用性失败，不是插件结论） | `restart-consumer` |

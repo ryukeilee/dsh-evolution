@@ -3,7 +3,8 @@
 ## 为什么需要它
 
 发布索引里的每条 stable 记录都带着它**当时被真实验证过**的宿主身份
-（`host.dsh` 精确匹配，Cordis / Include 匹配 `major.minor`，Node 匹配大版本）。
+（`host.dsh` 精确匹配，Cordis / Include 匹配 `major.minor`；Node 不参与兼容判定，只随 `host` /
+`hostDigest` 记录并作为重验证证据）。
 宿主升级（例如 `0.2.2-rc.2` → `0.2.2-rc.3`）后，ACP 与 Web 的消费入口会把记录分类为
 `pending-revalidation` 并拒绝挂载——这是设计，不是 bug。
 

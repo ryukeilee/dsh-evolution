@@ -81,7 +81,7 @@ disposer 可能把它加载过的 composition 刷回磁盘，所以写盘必须�
 | `skipped-unapproved` | 该 profile 不在 `approvedProfiles` |
 | `skipped-incompatible` | 缺少记录要求的能力 / 服务 / 服务成员 |
 | `skipped-invalid` | 记录或源码摘要 / manifest 不合法（含索引里的非法记录） |
-| `pending-revalidation` | 宿主身份（DSH 精确版本、Cordis/Include `major.minor`、Node major）不匹配；等操作者重验证 |
+| `pending-revalidation` | 宿主兼容事实（DSH 精确版本、Cordis/Include `major.minor`）不匹配；Node 不参与该判定，只作为记录里的证据；等操作者重验证 |
 | `failed` | 插件 apply / 评估类失败在同源码 + 同宿主下 sticky，直到 `reset`；`include-unavailable` 与旧版 `include-refresh-failed` 属宿主 / Include 失败，非 sticky，下一次启动自动重试，不需要 `reset` |
 
 `pending-restart` 不是启动时产生的状态：`reset` 会把目标行改写成 `pending-restart`（操作标记）以清除
@@ -347,7 +347,10 @@ consumer 在完成该快照内**全部**记录的资格判定后才应用这些�
 ## 6. 升级与重验证策略
 
 - DSH 版本按**精确版本**比较；Cordis 与官方 Include 只要求 `major.minor` 相同（patch 按 semver 兼容，
-  但记录的能力仍必须在 live context 上逐项证明）；Node 只比较 major。
+  但记录的能力仍必须在 live context 上逐项证明）。**Node 不参与兼容门禁**：它只作为 `host` / `hostDigest`
+  与重验证证据存在——Desktop 用 Electron 的 Node 发布、ACP/Web 用用户的 CLI Node 消费，两端 major 不同是
+  正常形态；把它当比较字段会让同一条记录总有一侧永远挂载不上。`test/promoted-sharing.test.mjs` 断言跨 major
+  仍为兼容，同时断言换 Node 会改变 `hostDigest`。
 - 任何不匹配都会让记录停在 `pending-revalidation`：不挂载、不删除、不改写插件源码，其它记录不受影响。
   operator 在真实隔离宿主上重跑对应入口的验证后，用 `revalidate` 追加一代新证据。
 - 源码摘要与记录不一致（插件被编辑、移动或篡改）是 `skipped-invalid`：consumer 拒绝该行，其它记录照常。
