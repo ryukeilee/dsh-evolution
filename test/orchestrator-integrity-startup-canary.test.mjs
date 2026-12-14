@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { apply } from '../lib/registration.js';
-import { ERROR_SUMMARY_MAX, safeErrorDto } from '../lib/error-boundary.js';
+import { ERROR_SUMMARY_MAX, redactCredentialShapes, safeErrorDto } from '../lib/error-boundary.js';
 
 function fixture(config = {}) {
   const listeners = new Map();
@@ -99,12 +99,23 @@ test('a pre-step flush failure crosses the redaction boundary instead of surfaci
 // this bundle), so it crosses the one projection like every other tool-facing
 // failure: bounded, classified, with its code, name and digest kept.
 //
-// The message below is the one that production branch builds. It is constructed
+// The base text below is the one the production branch builds. It is constructed
 // here instead of by writing a damaged journal, because the property under test is
 // this pre-step edge's projection, not the recovery flow that produces the text.
+// The trailing credential-shaped assignment is this case's own addition: the
+// journal text carries none, and the property it exercises is that this edge runs
+// the boundary's credential rule table, not only its length bound.
+//
+// The state directory in that text stays, and that is by design rather than an
+// accepted leak: `lib/error-boundary.js` reduces paths (`TOOL_FAILURE_PATH` /
+// `TOOL_FAILURE_QUOTED_PATH`) only on the way into `toolFailurePatternDigest`,
+// which is the *grouping* identity that merges equivalent failures; `errorSummary`
+// guarantees a bound and credential redaction, and nothing else. This edge is that
+// same projection, so it neither adds nor drops a path scrubber, and the assertions
+// below state what the boundary does guarantee instead of what it does not.
 test('an unclassified canary journal phase crosses the same projection as the flush', async () => {
   const stateDir = '/home/example/.dsh/storages/evolution/state/promotions/0123456789ab/experiment-7';
-  const raw = `Evolution promotion journal recovery refused: unrecognised promotion journal phase "canary-observe"; journal preserved at ${stateDir}`;
+  const raw = `Evolution promotion journal recovery refused: unrecognised promotion journal phase "canary-observe"; journal preserved at ${stateDir}; token: hunter2`;
   const failure = new Error(raw);
   failure.code = 'E_PROMOTION_JOURNAL_STATE_UNKNOWN';
   const { core, preStep } = fixture();
@@ -112,11 +123,18 @@ test('an unclassified canary journal phase crosses the same projection as the fl
 
   let continued = false;
   await assert.rejects(preStep({ agent }, () => { continued = true; }), (error) => {
-    // Same boundary, not a second rule set: the text is exactly the DTO summary
-    // the flush edge would have produced for this failure.
+    // Same boundary, not a second rule set: the message is exactly what the one
+    // entry point produces for this text - the DTO summary (which carries the
+    // phase classification) and, separately, the credential scrubber's own output
+    // truncated at the scrubber's own bound.
     assert.equal(error.message, safeErrorDto(failure, 'startup-canary').errorSummary);
+    assert.equal(error.message, redactCredentialShapes(raw).slice(0, ERROR_SUMMARY_MAX),
+      'the text is the scrubber output cut at its own bound, so it crossed the one boundary');
+    assert.ok(error.message.length <= ERROR_SUMMARY_MAX,
+      `the message is bounded by the projection's own bound, got ${error.message.length}`);
+    assert.equal(error.message.includes('hunter2'), false, `a credential shape must not reach the caller: ${error.message}`);
+    assert.match(error.message, /\[redacted\]/, 'the projection keeps the marker, so redaction is visible');
     assert.equal(error.message.includes('unrecognised promotion journal phase'), true, 'the structural part stays diagnosable');
-    assert.ok(error.message.length <= ERROR_SUMMARY_MAX, `the message is bounded, got ${error.message.length}`);
     assert.equal(error.code, 'E_PROMOTION_JOURNAL_STATE_UNKNOWN', 'callers that branch on the code still see it');
     assert.equal(error.name, 'Error');
     assert.equal(error.errorCategory, 'durable-promotion', 'a journal failure is classified as one');
@@ -129,12 +147,13 @@ test('an unclassified canary journal phase crosses the same projection as the fl
 
 // Whatever the producer appends to that message, only a bounded prefix can reach
 // the session record. The producer is `lib/orchestrator.js` (G2's write path) and
-// it currently appends the absolute state directory after the phase; the state
-// directory therefore survives while it fits inside the bound, because
-// `redactedToolError` is a credential boundary and a length bound, not a path
-// scrubber (the flush test above shows the same fact for `/private/state.json`).
-// What this edge can guarantee, and what this case pins, is that the text is cut
-// at `ERROR_SUMMARY_MAX` instead of being rethrown whole.
+// it appends the absolute state directory after the phase. That directory is kept
+// while it fits inside the bound, for the reason stated above: the boundary's path
+// reduction feeds `toolFailurePatternDigest` only, so `errorSummary` is a credential
+// boundary plus a length bound and never a path scrubber (the flush test above
+// shows the same fact for `/private/state.json`). What this edge does guarantee,
+// and what this case pins, is that the text is cut at `ERROR_SUMMARY_MAX` instead
+// of being rethrown whole.
 test('a canary rejection whose text exceeds the bound is cut instead of rethrown whole', async () => {
   const stateDir = `/${'deeply-nested-segment/'.repeat(12)}promotions`;
   const raw = `Evolution promotion journal recovery refused: unrecognised promotion journal phase "canary-observe"; journal preserved at ${stateDir}`;

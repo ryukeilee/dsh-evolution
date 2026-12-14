@@ -378,6 +378,27 @@ test('the profile surface probes the shape its readers use, not just a bound obj
   assert.ok(throwing.advisoryUnavailable.includes(api), 'an unreadable advisory service stays advisory, never required-unavailable');
 });
 
+// Regression: the `profileContext` surface once described itself as feeding
+// `host.profile-version-consistency`, which reads as "the booted profile is an
+// input to the cross-profile skew check". It is not. That check
+// (`diagnoseProfileVersionSkew` in `lib/diagnostics.js`, id
+// `host.profile-version-consistency`) compares installed manifests across
+// `options.profileCandidates` - the profiles the doctor was told to inspect - while
+// this surface reads the one profile the process booted and feeds the in-session
+// attribution (`host.install` and the composed loader tree). Two independent
+// facts, so the record may only state the second. The assertion is on the claim,
+// not on the sentence: pinning the wording would fail on a copy edit.
+test('the profile surface does not claim the multi-profile version check', () => {
+  const api = "ctx.get('profileContext') (booted profile identity)";
+  const entry = recordedSurfaces().find((surface) => surface.api === api);
+  assert.ok(entry, 'the booted-profile surface must be recorded');
+  const description = `${entry.reads} ${entry.contract}`;
+  for (const claim of [/profile-version-consistency/i, /version consistency/i]) {
+    assert.equal(claim.test(description), false,
+      `the booted profile is not an input to that check, so the record must not claim it: ${description}`);
+  }
+});
+
 // The host-service reads this bundle performs, in every spelling the sources use:
 // `ctx.get('x')`, `ctx?.get('x')`, `ctx.get?.('x')`, `ctx?.get?.('x')`, and the
 // same through an owning context (`this.ctx…`). The receiver has to end in `ctx`,
