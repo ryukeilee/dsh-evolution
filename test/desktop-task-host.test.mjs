@@ -1708,6 +1708,44 @@ test('a state document this build cannot read is neither re-run nor overwritten'
     'the unreadable record keeps its bytes instead of becoming a fresh accepted state');
 });
 
+// A state site can exist as a link rather than as a regular file, and a link
+// whose target is gone still is that task's site. Asking "is there a regular
+// file here?" answered both "no record" and "a record this build cannot read
+// through" with false, so a dangling link was read as an absence: the task was
+// claimed and a fresh `accepted` document was renamed over the link, which
+// deleted the site. Existence, not file type, must decide — and the same rule
+// has to agree with `listJsonFiles()`, which never lists a link as a file.
+test('a state site this build cannot read through is a site, not an absence', { skip: process.platform === 'win32' }, async (t) => {
+  const { home, plan, kernel, host, channel } = harness(t);
+  const linkedId = 'desktop-task-000-linked';
+  await fsp.mkdir(channel.state, { recursive: true });
+  await fsp.mkdir(channel.inbox, { recursive: true });
+  const link = path.join(channel.state, `${linkedId}.json`);
+  const target = path.join(home, 'detached', `${linkedId}.json`);
+  await fsp.symlink(target, link);
+  // The linked site's own request sorts first, so every scan meets the site
+  // before it can reach any other request.
+  await fsp.writeFile(path.join(channel.inbox, `${linkedId}.json`), `${JSON.stringify({
+    ...requestFor(linkedId, plan.plan),
+    createdAt: new Date(Date.now() - 1000).toISOString(),
+  }, null, 2)}\n`);
+  await host.start();
+  await new Promise((resolve) => { setTimeout(resolve, 200); });
+  assert.deepEqual(kernel.calls, [], 'a state site this build cannot read through is not re-run');
+  assert.equal((await fsp.lstat(link)).isSymbolicLink(), true, 'the site keeps its link');
+  assert.equal(await fsp.readlink(link), target, 'the site keeps its target');
+
+  // The preserved site must not stop the rest of the queue.
+  const taskId = await submit(home, plan);
+  await approveWhenWaiting(home, taskId);
+  const state = await waitForState(home, taskId, (value) => value.phase === 'stable');
+  assert.equal(state.error, null);
+  assert.equal(kernel.calls.filter((call) => call.name === 'evolution_propose').length, 1,
+    'only the healthy request reached the kernel');
+  assert.equal((await fsp.lstat(link)).isSymbolicLink(), true, 'the healthy task does not rewrite the preserved site');
+  assert.equal(await fsp.readlink(link), target);
+});
+
 test('Desktop workload mounts the official preset, executes baseline before Trial, and replays acceptance in Canary', async (t) => {
   const home = temporary(t);
   const plan = planFor(mintTaskId());
