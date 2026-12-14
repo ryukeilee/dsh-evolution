@@ -32,7 +32,7 @@
     `--install-conclusion-index`（可与 `--dry-run` / `--json` 配合）。
   - 在单个 `BEGIN IMMEDIATE` 事务内幂等创建索引；支持 schema 1 和 schema 2，不转换 schema 1，
     不改表结构/`user_version`，不写备份，不删除数据；`DROP INDEX knowledge_conclusions_recent`
-    即可回退。`--dry-run` 只读不改库。未知版本、任一表（`events`/`knowledge`/`clock`）的列、声明类型或 STRICT/WITHOUT ROWID 形状不符、同名但定义不符的索引拒绝并保留现场；
+    即可回退。`--dry-run` 只读不改库。未知版本、任一表（`events`/`knowledge`/`clock`）的完整列、声明类型、隐藏/生成列（`PRAGMA table_xinfo` 中 `hidden != 0`）或 STRICT/WITHOUT ROWID 形状不符、同名但定义不符的索引拒绝并保留现场（`--dry-run` 与 live 安装均如此）；
     写锁竞争映射为 `E_EXPERIENCE_MIGRATION_BUSY`。
   - 原有 schema 1→2 迁移行为、备份、校验、`VACUUM` 与幂等契约未变。
 - 兼容性：schema 校验只检查表名（`clock,events,knowledge`）与事件表形状，不新增表；旧 baseline
@@ -141,7 +141,7 @@ node --max-old-space-size=4096 --test \
 `test/review-fix-shared-experience-migration*.test.mjs`、`test/r13-shared-experience-equivalence.test.mjs`）：
 
 ```text
-=> tests 99, pass 99, fail 0, skipped 0
+=> tests 100, pass 100, fail 0, skipped 0
 ```
 
 新增覆盖（放在既有测试文件中）：新库含部分索引且 `user_version=2`；`EXPLAIN QUERY PLAN` 有索引时
@@ -150,7 +150,10 @@ node --max-old-space-size=4096 --test \
 深比较；读取不改数据库字节；离线安装幂等、dry-run 不改文件、schema 1/2 均可且不改
 `user_version`/表集合/数据、无备份、可 `DROP INDEX` 回退；未知版本/错误形状/同名异定义索引拒绝并
 保留现场；写锁竞争 `E_EXPERIENCE_MIGRATION_BUSY`；CLI human/JSON/dry-run；schema 1 安装后冻结
-v0.2.4 opener 仍可打开并写入。
+v0.2.4 opener 仍可打开并写入。生成/隐藏列拒绝覆盖 schema 1/2 的 `knowledge`（VIRTUAL 与 STORED）、
+schema 1/2 的 `events` 与 `clock`，拒绝时主库字节不变且不安装索引。本次纠偏只收紧离线安装器的
+形状校验（改用 `PRAGMA table_xinfo` 并拒绝隐藏/生成列），未改动索引查询、写入或启动热路径，因此
+§4–§6 的端到端基准仍然适用，无需重跑。
 
 ## 4. 100,000 行主规模 A/B/B0 结果
 

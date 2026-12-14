@@ -669,6 +669,74 @@ test('offline conclusion index install refuses unknown versions, wrong shapes an
   assert.equal(fs.statSync(databaseFile(emptyRoot)).size, 0);
 });
 
+function addGeneratedColumn(root, table, kind, expression) {
+  const type = table === 'clock' ? 'INTEGER' : 'TEXT';
+  const column = `generated_${kind.toLowerCase()}`;
+  const db = new DatabaseSync(databaseFile(root));
+  try {
+    if (kind === 'VIRTUAL') {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type} GENERATED ALWAYS AS (${expression}) ${kind}`);
+      return;
+    }
+    // SQLite refuses ALTER TABLE ADD COLUMN for a STORED generated column on a
+    // non-empty table, so rebuild the table with the same rows and indexes.
+    const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(table).sql;
+    const columns = db.prepare(`PRAGMA table_xinfo(${table})`).all()
+      .filter(row => Number(row.hidden) === 0).map(row => row.name).join(', ');
+    const indexes = db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL")
+      .all(table).map(row => row.sql);
+    const end = sql.lastIndexOf(')');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`CREATE TABLE ${table}_generated ${sql.slice(sql.indexOf('('), end)}, ${column} ${type} GENERATED ALWAYS AS (${expression}) ${kind}${sql.slice(end)}`);
+      db.exec(`INSERT INTO ${table}_generated (${columns}) SELECT ${columns} FROM ${table}`);
+      db.exec(`DROP TABLE ${table}; ALTER TABLE ${table}_generated RENAME TO ${table}`);
+      for (const index of indexes) db.exec(index);
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* transaction may already be gone */ }
+      throw error;
+    }
+  } finally { db.close(); }
+}
+
+test('offline conclusion index install rejects generated and hidden columns on every store table', t => {
+  const cases = [
+    { name: 'schema 1 knowledge virtual generated column', schema: 1, table: 'knowledge', kind: 'VIRTUAL', expression: 'length(body)' },
+    { name: 'schema 1 knowledge stored generated column', schema: 1, table: 'knowledge', kind: 'STORED', expression: 'upper(body)' },
+    { name: 'schema 2 knowledge virtual generated column', schema: 2, table: 'knowledge', kind: 'VIRTUAL', expression: 'length(body)' },
+    { name: 'schema 2 knowledge stored generated column', schema: 2, table: 'knowledge', kind: 'STORED', expression: 'upper(body)' },
+    { name: 'schema 1 events virtual generated column', schema: 1, table: 'events', kind: 'VIRTUAL', expression: 'length(digest)' },
+    { name: 'schema 2 events virtual generated column', schema: 2, table: 'events', kind: 'VIRTUAL', expression: 'length(digest)' },
+    { name: 'schema 1 clock virtual generated column', schema: 1, table: 'clock', kind: 'VIRTUAL', expression: 'value + 1' },
+    { name: 'schema 2 clock stored generated column', schema: 2, table: 'clock', kind: 'STORED', expression: 'value + 1' },
+  ];
+  for (const shape of cases) {
+    const root = temporary(t);
+    populatedConclusionStore(root, shape.schema);
+    addGeneratedColumn(root, shape.table, shape.kind, shape.expression);
+    const file = databaseFile(root);
+    const before = fs.readFileSync(file);
+    const beforeState = indexState(file);
+    assert.ok(!beforeState.indexes.some(row => row.name === CONCLUSION_INDEX_NAME), shape.name);
+    const assertRefused = (options) => assert.throws(() => installConclusionIndex(root, options), (error) => {
+      assert.equal(error.code, 'E_EXPERIENCE_UNKNOWN_DATABASE', shape.name);
+      assert.match(error.message, /E_EXPERIENCE_UNKNOWN_DATABASE/, shape.name);
+      return true;
+    }, shape.name);
+    assertRefused({ dryRun: true });
+    assertRefused();
+    assert.deepEqual(fs.readFileSync(file), before, `${shape.name}: refused install changed no byte`);
+    const afterState = indexState(file);
+    assert.equal(afterState.userVersion, shape.schema, shape.name);
+    assert.deepEqual(afterState.tables, beforeState.tables, shape.name);
+    assert.equal(afterState.events, beforeState.events, shape.name);
+    assert.equal(afterState.knowledge, beforeState.knowledge, shape.name);
+    assert.equal(afterState.integrity, 'ok', shape.name);
+    assert.ok(!afterState.indexes.some(row => row.name === CONCLUSION_INDEX_NAME), `${shape.name}: no index installed`);
+  }
+});
+
 test('migration CLI --install-conclusion-index is dry-run safe, idempotent and reports JSON', t => {
   const cli = new URL('../scripts/migrate-experience-store.mjs', import.meta.url).pathname;
   const run = (args) => spawnSync(process.execPath, ['--max-old-space-size=4096', cli, ...args], { encoding: 'utf8' });
