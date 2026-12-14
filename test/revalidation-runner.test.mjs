@@ -482,3 +482,38 @@ test('revalidation runner: an aliased invocation runs instead of exiting 0 with 
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test('revalidation runner: an aliased invocation of the frozen v1 baseline verifies instead of exiting 0 with no output', () => {
+  // Same defect class as the case above, and this file is where it lives: the
+  // entry points that decide "invoked directly?" must compare by real path, and
+  // a symbolic link may not turn a check into a silent exit 0.
+  // `scripts/benchmarks/shared-experience-v1-baseline.mjs` compared
+  // `process.argv[1]` with `import.meta.url` by path spelling, so an aliased
+  // `--verify-baseline` read as "imported, not executed": nothing was verified
+  // and the process exited 0 with empty stdout. That self-check is the
+  // reproduction command for the frozen v1 equivalence contract
+  // (docs/performance/shared-experience-storage.md), so a silent success there
+  // reports an unverified store layout as verified.
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-benchmark-alias-'));
+  try {
+    const baseline = path.join(ROOT, 'scripts', 'benchmarks', 'shared-experience-v1-baseline.mjs');
+    const alias = path.join(scratch, 'shared-experience-v1-baseline.mjs');
+    fs.symlinkSync(baseline, alias);
+
+    const viaAlias = spawnSync(process.execPath, [alias, '--verify-baseline'], { cwd: ROOT, encoding: 'utf8' });
+    const direct = spawnSync(process.execPath, [baseline, '--verify-baseline'], { cwd: ROOT, encoding: 'utf8' });
+
+    // The defect was exactly this shape: success status, no output at all.
+    const silentSuccess = viaAlias.status === 0 && viaAlias.stdout === '' && viaAlias.stderr === '';
+    assert.equal(silentSuccess, false, `an aliased run must not report success with no output (stdout ${JSON.stringify(viaAlias.stdout)}, stderr ${JSON.stringify(viaAlias.stderr)})`);
+    assert.equal(viaAlias.status, direct.status, 'the alias changes nothing about the outcome');
+    // The report (or the refusal) is byte-identical once the script path is folded:
+    // the alias reaches the same verification, not a different one.
+    assert.equal(viaAlias.stdout.replace(alias, 'BASELINE'), direct.stdout.replace(baseline, 'BASELINE'),
+      'the aliased and direct invocations print the same report');
+    assert.equal(viaAlias.stderr.replace(alias, 'BASELINE'), direct.stderr.replace(baseline, 'BASELINE'),
+      'the aliased and direct invocations report the same failure');
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
