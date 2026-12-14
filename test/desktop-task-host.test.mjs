@@ -19,6 +19,7 @@ import {
   mintTaskId,
   taskChannelPaths,
   transitionTaskState,
+  validateTaskRequest,
 } from '../lib/desktop-task-protocol.js';
 
 const GATES = Object.freeze({
@@ -1657,6 +1658,22 @@ test('a malformed request becomes a durable failed state without executing tools
   const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
   assert.equal(state.error.code, 'E_DESKTOP_TASK_INVALID');
   assert.equal(kernel.calls.length, 0);
+  // The Desktop task lock is taken before validation on purpose (one `failed`
+  // record, written by the owner, instead of one per scanning host), and it must
+  // be handed back on the rejection path: a leaked lock would keep this taskId
+  // unowned by every later host.
+  const claimFile = path.join(channel.claims, `${taskId}.lock`);
+  const deadline = Date.now() + 2000;
+  for (;;) {
+    try {
+      await fsp.access(claimFile);
+    } catch {
+      break;
+    }
+    assert.ok(Date.now() < deadline, 'a rejected request must release the Desktop task lock');
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+  }
+  assert.equal(kernel.calls.length, 0, 'a rejected request never reaches a kernel tool, Trial or target claim');
 });
 
 // A state document that exists but cannot be read is still that task's site. It
@@ -1920,13 +1937,32 @@ test('a functional check the canary binding cannot hold is rejected before any k
   assert.deepEqual(kernel.calls, [], 'nothing reaches the kernel for a plan whose obligation cannot be bound');
 });
 
+// The same bound on the other field of the same descriptor: the value the plan
+// actually varies is `functionalCheck.arguments`, so a request that nests there
+// must be refused at the door too rather than losing its canary obligation.
+test('deep functional check arguments are rejected before any kernel call', async (t) => {
+  const { home, kernel, host, channel } = harness(t);
+  const taskId = mintTaskId();
+  const request = requestFor(taskId, contextPolicyPlan({ transformed: true }, { path: nestedValue(23) }));
+  await fsp.mkdir(channel.inbox, { recursive: true });
+  await fsp.writeFile(path.join(channel.inbox, `${taskId}.json`), `${JSON.stringify(request, null, 2)}\n`);
+  await host.start();
+  const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(state.error.code, 'E_DESKTOP_TASK_INVALID');
+  assert.match(state.error.message, /functionalCheck\.arguments/);
+  assert.deepEqual(kernel.calls, [], 'nothing reaches the kernel for a plan whose obligation cannot be bound');
+  // The deepest arguments the binding can hold still pass the request check.
+  const acceptable = requestFor(mintTaskId(), contextPolicyPlan({ transformed: true }, { path: nestedValue(22) }));
+  assert.equal(validateTaskRequest(acceptable).ok, true, 'the deepest arguments the binding holds still validate');
+});
+
 function nestedValue(depth) {
   let value = 'leaf';
   for (let index = 0; index < depth; index += 1) value = [value];
   return value;
 }
 
-function contextPolicyPlan(expected) {
+function contextPolicyPlan(expected, args = { path: '/tmp/x' }) {
   return {
     proposal: {
       why: 'A context policy that rewrites what enters the official read tool.',
@@ -1940,7 +1976,7 @@ function contextPolicyPlan(expected) {
     verification: {
       observations: 2,
       task: { id: 't1', prompt: 'do thing', expect: 'ok', runs: 3 },
-      functionalCheck: { tool: 'read', arguments: { path: '/tmp/x' }, expected },
+      functionalCheck: { tool: 'read', arguments: args, expected },
     },
     requestedTargetProfiles: ['acp'],
   };

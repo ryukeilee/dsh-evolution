@@ -444,3 +444,57 @@ test('C3: a functional check the canary binding cannot hold is refused at valida
   assert.equal(rejected.ok, false, 'a descriptor that cannot be bound must not pass validation');
   assert.ok(rejected.issues.some((issue) => issue.includes('functionalCheck.expected')), rejected.issues.join(', '));
 });
+
+// The same bound governs `functionalCheck.arguments`, and it must be pinned
+// there too: a deep value in the arguments is what a context policy is usually
+// *about* (a nested request body), and a test that only nests `expected` leaves
+// the field the plan actually varies unpinned. Depth is counted from the check's
+// `arguments` object, so a value at `arguments.path` starts at depth 1: the
+// binding holds 22 nested arrays (leaf at depth 23) and refuses 23 (leaf at 24).
+test('C3-a: a functional check whose arguments the canary binding cannot hold is refused at validation', () => {
+  const nested = (depth) => {
+    let value = 'leaf';
+    for (let index = 0; index < depth; index += 1) value = [value];
+    return value;
+  };
+  const request = (args) => ({
+    schemaVersion: SCHEMA_VERSION,
+    protocol: PROTOCOL_VERSION,
+    taskId: mintTaskId(),
+    createdAt: new Date().toISOString(),
+    requester: { profile: 'acp' },
+    plan: {
+      proposal: {
+        why: 'w', target: 'plugin:ctx', impactScope: ['s'], successMetrics: ['m'],
+        improvement: 'context-policy', benefitModel: { kind: 'workflow' },
+      },
+      composition: { name: 'ctx', purpose: 'p', code: { host: 'return { name: "ctx", inject: ["tools"], apply() {} };' } },
+      verification: {
+        observations: 2,
+        task: { id: 't1', prompt: 'do thing', expect: 'ok', runs: 3 },
+        functionalCheck: { tool: 'read', arguments: args, expected: { transformed: true } },
+      },
+      requestedTargetProfiles: ['acp'],
+    },
+  });
+  const bindable = (args) => normalizeCanaryVerification({
+    tool: 'read', arguments: args, expected: { transformed: true }, observations: 2,
+  });
+
+  for (const [depth, accepted] of [[22, true], [23, false], [24, false]]) {
+    const args = { path: nested(depth) };
+    const binding = bindable(args) !== null;
+    const validation = validateTaskRequest(request(args));
+    assert.equal(binding, accepted, `the canary binding ${accepted ? 'holds' : 'refuses'} ${depth} nested arrays under arguments.path`);
+    assert.equal(validation.ok, binding,
+      `${depth} nested arrays under arguments.path: validation says ${validation.ok}, the binding says ${binding} (${validation.issues?.join(', ')})`);
+    if (!accepted) {
+      assert.ok(validation.issues.some((issue) => issue.includes('functionalCheck.arguments')),
+        `the refusal must name the arguments field: ${validation.issues.join(', ')}`);
+    }
+  }
+  // The boundary is one level, on this field too: 22 nests in `arguments.path`
+  // and 23 nests in `expected` are the same depth, and both are held.
+  assert.notEqual(bindable({ path: nested(22) }), null);
+  assert.notEqual(normalizeCanaryVerification({ tool: 'read', arguments: {}, expected: nested(23), observations: 2 }), null);
+});
