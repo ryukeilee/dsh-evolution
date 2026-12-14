@@ -29,6 +29,19 @@ test('the official PTC direct-call refusal is recognized for the exact tool', ()
   assert.notEqual(ptcDirectCallRefusal(refusal('read', { info: undefined }), 'read'), null);
 });
 
+test('the refusal is bound to every tool name the task protocol accepts', () => {
+  // The task protocol accepts a leading underscore, so the executor's refusal
+  // for such a name must be recognized instead of becoming an ordinary tool
+  // error the host never retries through `run_code`.
+  assert.notEqual(ptcDirectCallRefusal(refusal('_text_stats'), '_text_stats'), null);
+  assert.notEqual(ptcDirectCallRefusal(refusal('_read'), '_read'), null);
+  // Widening the leading character must not widen the binding: a name the
+  // protocol rejects is still not a refusal this bridge can attribute.
+  assert.equal(ptcDirectCallRefusal(refusal('_read'), '../escape'), null);
+  assert.equal(ptcDirectCallRefusal(refusal('_read'), ''), null);
+  assert.equal(ptcDirectCallRefusal(refusal('_read'), '_read extra'), null);
+});
+
 test('an ordinary error quoting the refusal phrase is not recognized', () => {
   assert.equal(ptcDirectCallRefusal({ isError: true, error: { message: 'policy: only `run_code` is callable directly' } }, 'read'), null);
   assert.equal(ptcDirectCallRefusal({

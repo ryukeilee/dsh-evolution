@@ -1746,6 +1746,82 @@ test('a state site this build cannot read through is a site, not an absence', { 
   assert.equal(await fsp.readlink(link), target);
 });
 
+// The task protocol accepts a tool name with a leading underscore, and the PTC
+// executor's refusal names the tool it denied. While the refusal's name syntax
+// was narrower than the protocol's, the host read the executor's own refusal as
+// an ordinary tool error and never took the official `run_code` path, so a plan
+// the protocol accepts failed on a PTC preset.
+test('a PTC refusal for an underscore-leading tool name falls back to run_code', async (t) => {
+  const home = temporary(t);
+  const tool = '_text_stats';
+  const hostCode = `const tool = harness.defineTool({ name: '${tool}', execute: async ({ text }) => ({ characters: text.length, lines: text.split('\\n').length }) }); return { name: '${tool}', inject: ['tools'], apply(ctx) { harness.registerTool(ctx, tool); } };`;
+  const plan = {
+    tool,
+    host: hostCode,
+    plan: {
+      proposal: {
+        why: 'Add a deterministic read-only text statistics tool.',
+        target: `plugin:${tool}`,
+        impactScope: ['test'],
+        successMetrics: ['both samples match'],
+      },
+      composition: { name: tool, purpose: 'Read-only text statistics', code: { host: hostCode } },
+      verification: {
+        targetTool: tool,
+        observations: 2,
+        samples: [
+          { label: 'letters', tool, arguments: { text: 'abc' }, expected: { characters: 3, lines: 1 } },
+          { label: 'lines', tool, arguments: { text: 'a\nb' }, expected: { characters: 3, lines: 2 } },
+        ],
+      },
+      requestedTargetProfiles: ['acp'],
+    },
+  };
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  const ctx = fakeCtx(kernel, plan);
+  const refusedDirect = [];
+  const programs = [];
+  // One executor refusal, bound to this exact tool name: the kernel tools stay
+  // directly callable here so this regression isolates the name syntax.
+  ctx.tools.execute = async ({ calls }) => {
+    const results = [];
+    for (const call of calls) {
+      if (call.name === tool) {
+        refusedDirect.push(call.name);
+        results.push({ callId: call.id, result: { isError: true, error: {
+          message: `unknown tool "${call.name}": only \`run_code\` is callable directly — call \`${call.name}\` from inside a \`run_code\` program instead`,
+          info: { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' },
+        } } });
+        continue;
+      }
+      if (call.name === 'run_code') {
+        const { code } = JSON.parse(call.arguments);
+        programs.push(code);
+        const program = new Function('tools', `return (async () => {\n${code}\n})();`);
+        const registry = new Proxy({}, { get: (_target, name) => async (args) => {
+          const definition = ctx.tools.get(name);
+          return definition === null || definition === undefined ? undefined : definition.execute(args);
+        } });
+        results.push({ callId: call.id, result: { value: { logs: [], result: await program(registry) } } });
+        continue;
+      }
+      const definition = kernel.tools.get(call.name);
+      results.push({ callId: call.id, result: { value: definition === undefined ? undefined : await definition.execute(JSON.parse(call.arguments)) } });
+    }
+    return { results };
+  };
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId);
+  const state = await waitForState(home, taskId, (value) => value.phase === 'stable' || value.error !== null);
+  assert.equal(state.error, null, `the task must reach stable through run_code (${state.error?.code ?? 'no error'})`);
+  assert.ok(refusedDirect.length > 0, 'the host tried the direct call first');
+  assert.ok(programs.length >= 2, 'each refused sample call travels inside a run_code program');
+  assert.ok(programs.every((code) => code.includes(`await tools["${tool}"]`)), 'the program calls the tool by its protocol-accepted name');
+});
+
 test('Desktop workload mounts the official preset, executes baseline before Trial, and replays acceptance in Canary', async (t) => {
   const home = temporary(t);
   const plan = planFor(mintTaskId());
