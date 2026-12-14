@@ -135,6 +135,44 @@ test('revalidate adopts isolated-host evidence and refuses mismatched bytes', as
   assert.equal(run(['revalidate', '--data-root', env.root, '--evidence', evidencePath]).code, 1);
 });
 
+test('revalidate parses and digests one single read of the evidence file', async (t) => {
+  // The receipt digest is what the operator compares against the digest of the
+  // evidence they reviewed, so the parsed host identity and that digest have to
+  // describe the same bytes. Reading the path twice let a replacement in
+  // between adopt a host identity from the first read while recording the digest
+  // of the second: the receipt then describes evidence nobody reviewed. The
+  // preload makes a second read return different bytes and counts the reads.
+  const env = await fixture(t);
+  await publishSharedRecord({ dataRoot: env.root, pluginRoot: env.pluginRoot }, env.record);
+  const reviewed = {
+    schemaVersion: 1,
+    kind: 'dsh-evolution-cross-entry-evidence',
+    host: { dsh: '0.2.3-rc.1', cordis: '4.1.2', include: '1.1.4', node: 'v24.21.0' },
+    plugins: [{ id: pluginId, sourceSha256: env.record.sourceSha256, profiles: { acp: { active: true }, web: { active: true } } }],
+  };
+  const replacement = { ...reviewed, host: { ...reviewed.host, dsh: '0.2.4-rc.1' } };
+  const evidencePath = path.join(env.root, 'evidence.json');
+  await fs.writeFile(evidencePath, JSON.stringify(reviewed));
+  const replacementPath = path.join(env.root, 'replacement.json');
+  await fs.writeFile(replacementPath, JSON.stringify(replacement));
+  const countPath = path.join(env.root, 'evidence-reads.txt');
+  const preload = path.join(REPO_ROOT, 'test', 'fixtures', 'G8', 'evidence-read-once.mjs');
+  const result = spawnSync(process.execPath,
+    ['--import', pathToFileURL(preload).href, CLI, 'revalidate', '--data-root', env.root, '--evidence', evidencePath, '--json'],
+    {
+      encoding: 'utf8',
+      env: { ...process.env, EVIDENCE_SWAP_PATH: evidencePath, EVIDENCE_SWAP_REPLACEMENT: replacementPath, EVIDENCE_SWAP_COUNT: countPath },
+    });
+  assert.equal(result.status, 0, result.stderr);
+  const index = await readSharedIndex({ dataRoot: env.root, pluginRoot: env.pluginRoot });
+  assert.equal(await fs.readFile(countPath, 'utf8'), '1', 'the evidence file is read once, so no second snapshot can be adopted');
+  assert.equal(index.records[0].host.dsh, '0.2.3-rc.1', 'the adopted host identity is the reviewed one');
+  assert.equal(index.records[0].revalidation[0].evidenceSha256, HEX(await fs.readFile(evidencePath)),
+    'the receipt digest describes the bytes that were parsed');
+  assert.notEqual(index.records[0].revalidation[0].evidenceSha256, HEX(await fs.readFile(replacementPath)),
+    'the digest is not taken from a later read of the same path');
+});
+
 test('usage errors and unknown commands fail closed', () => {
   assert.equal(run(['--help']).code, 0);
   assert.equal(run([]).code, 0);

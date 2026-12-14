@@ -267,9 +267,17 @@ async function commandReset(options) {
 async function commandRevalidate(options) {
   if (!options.evidence) throw new Error('--evidence <file> is required');
   const paths = pathsFor(options);
+  // One read is the only source of both the parsed report and the digest the
+  // receipt records. Parsing one snapshot and hashing a second read of the same
+  // path let a replacement in between adopt a host identity from evidence the
+  // operator never reviewed while the receipt recorded the digest of the bytes
+  // that replaced it; `docs/revalidation.md` requires that digest to equal the
+  // digest of the reviewed file, so both must describe the same bytes.
+  let evidenceBytes;
   let evidence;
   try {
-    evidence = JSON.parse(fs.readFileSync(path.resolve(options.evidence), 'utf8'));
+    evidenceBytes = fs.readFileSync(path.resolve(options.evidence));
+    evidence = JSON.parse(evidenceBytes.toString('utf8'));
   } catch (error) {
     throw new Error(`evidence file is unreadable: ${error?.message || error}`);
   }
@@ -282,7 +290,7 @@ async function commandRevalidate(options) {
   }
   const index = await readSharedIndex(paths);
   if (index.status !== 'ok') throw new Error(`the publication index is ${index.status}; nothing can be revalidated`);
-  const evidenceSha256 = sha256(fs.readFileSync(path.resolve(options.evidence)));
+  const evidenceSha256 = sha256(evidenceBytes);
   const adopted = [];
   for (const candidate of evidence.plugins) {
     if (!index.records.some((row) => row.id === candidate?.id)) throw new Error(`evidence names ${candidate?.id}, which is not a published record`);
