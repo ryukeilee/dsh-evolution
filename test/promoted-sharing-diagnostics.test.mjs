@@ -393,9 +393,13 @@ test('an approved, mounted record is not an orphan mount', async (t) => {
 
 // R11 consumer-state reliability: an unreadable state, or a state that claims
 // to have observed the current index without an activation row for an approved
-// record, cannot prove activation. Both read-only surfaces must agree that the
-// affected consumer needs a restart instead of reporting a healthy publication.
-test('an invalid consumer state degrades the doctor and requires a restart', async (t) => {
+// record, cannot prove activation. Neither surface may report a healthy
+// publication here. The doctor degrades the scene (its wording belongs to the
+// doctor check); the unified review must not answer with a restart, because a
+// consumer refuses to overwrite a damaged state file and keeps refusing every
+// record until the operator repairs it: the review answers with an operator
+// action that names the file.
+test('an invalid consumer state degrades the doctor and is an operator action in the review', async (t) => {
   const env = await home(t);
   const host = await fixtureHost(env.dshHome);
   const dataRoot = { dataRoot: env.paths.dataRoot, pluginRoot: env.paths.pluginRoot };
@@ -413,8 +417,11 @@ test('an invalid consumer state degrades the doctor and requires a restart', asy
   assert.match(check.remediation, /restart/i);
 
   const review = await readPublishedPluginReview({ paths: env.paths, host });
-  assert.equal(review.records[0].status, 'restart-required');
-  assert.ok(review.nextActions.some((row) => row.action === REVIEW_ACTIONS.RESTART && row.recordId === pluginId));
+  assert.equal(review.records[0].status, 'blocked');
+  const damaged = review.nextActions.find((row) => row.code === 'consumer-state-damaged');
+  assert.ok(damaged, `no damaged-consumer action: ${JSON.stringify(review.nextActions)}`);
+  assert.equal(damaged.file, path.join(consumersDir, 'acp.json'));
+  assert.equal(review.nextActions.some((row) => row.action === REVIEW_ACTIONS.RESTART && row.recordId === pluginId), false);
 });
 
 test('an absent index with an invalid consumer state keeps the existing absent shape', async (t) => {

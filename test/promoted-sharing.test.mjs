@@ -198,6 +198,44 @@ test('source identity is read in place and rejects symlinks, mismatches and trav
   await assert.rejects(readPromotedPlugin(env.paths, { ...env.durable, entry: '../../escape.js', moduleUrl: env.durable.moduleUrl }), /manifest|missing|symbolic/);
 });
 
+test('the published source is hashed in bounded chunks and never retained as one buffer', async (t) => {
+  const env = await fixture(t);
+  // A source spanning several 1 MiB chunk boundaries must still hash to its
+  // exact bytes: the digest is streamed, not assembled.
+  const bigSource = Buffer.concat([
+    Buffer.from(`export const name = ${JSON.stringify(env.durable.pluginName)};\n`),
+    Buffer.alloc((2 * 1024 * 1024) + 7, 0x61),
+  ]);
+  await fs.writeFile(env.modulePath, bigSource);
+  const manifestPath = path.join(env.pluginDir, 'package.json');
+  const manifestSource = await fs.readFile(manifestPath);
+
+  // Reading the whole entry at once is exactly the unbounded read this covers,
+  // so fail loudly if it happens instead of asserting on memory afterwards.
+  const originalReadFile = fs.readFile;
+  const readPaths = [];
+  fs.readFile = async function patchedReadFile(file, ...rest) {
+    const resolved = path.resolve(String(file));
+    readPaths.push(resolved);
+    if (resolved === path.resolve(env.modulePath)) throw new Error('the promoted source must not be read as one buffer');
+    return originalReadFile.call(this, file, ...rest);
+  };
+  t.after(() => { fs.readFile = originalReadFile; });
+
+  const plugin = await readPromotedPlugin(env.paths, env.durable);
+  assert.equal(readPaths.includes(path.resolve(env.modulePath)), false, 'the entry was read as one buffer');
+  assert.equal(readPaths.includes(path.resolve(manifestPath)), false, 'the manifest was read as one buffer');
+  assert.equal(plugin.moduleBytes, undefined, 'the full source buffer must not be retained');
+  assert.equal(plugin.manifestBytes, undefined, 'the full manifest buffer must not be retained');
+  assert.equal(plugin.sourceSha256, HEX(bigSource));
+  assert.equal(plugin.manifestSha256, HEX(manifestSource));
+
+  // The manifest has to be parsed, so its read is bounded and fails closed: a
+  // descriptor above the validation limit is refused instead of read into memory.
+  await fs.writeFile(manifestPath, `{"name":${JSON.stringify(env.durable.pluginName)},"pad":"${'x'.repeat(1024 * 1024)}"}`);
+  await assert.rejects(readPromotedPlugin(env.paths, env.durable), /exceeds the 1048576-byte validation limit/);
+});
+
 test('the consumer decides eligibility without executing an ineligible plugin', async (t) => {
   const env = await fixture(t);
   const record = await buildRecord(env);

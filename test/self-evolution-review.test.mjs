@@ -245,6 +245,62 @@ test('an unchanged index and active consumers classify the record as active with
   assert.equal(composed.hasBlockingStableIssue, false);
 });
 
+test('a damaged consumer state is an operator action naming the file, never a restart promise', async (t) => {
+  const env = await fixture(t, 'damaged-consumer');
+  await writeConsumers(env);
+  const stateFile = sharingPaths(env.paths).statePath('acp');
+  await fs.writeFile(stateFile, '{not json');
+
+  // The consumer's first step claims exactly this file and refuses to overwrite
+  // a damaged one, and the operator `reset` refuses it too, so a restart keeps
+  // failing on the same bytes. The review names the file instead.
+  const result = await review(env);
+  assert.equal(result.consumers.acp.status, 'invalid');
+  const [record] = result.records;
+  assert.equal(record.status, 'blocked');
+  assert.equal(record.action, REVIEW_ACTIONS.OPERATOR);
+  assert.ok(record.profiles.some((row) => row.profile === 'acp' && row.status === 'consumer-state-damaged'),
+    `the damaged profile kept its old status: ${JSON.stringify(record.profiles)}`);
+
+  const damaged = result.nextActions.find((row) => row.code === 'consumer-state-damaged');
+  assert.ok(damaged, `no damaged-consumer action: ${JSON.stringify(result.nextActions)}`);
+  assert.equal(damaged.action, REVIEW_ACTIONS.OPERATOR);
+  assert.equal(damaged.profile, 'acp');
+  assert.equal(damaged.file, stateFile, 'the action must name the exact state file');
+  assert.ok(damaged.why.includes(stateFile), 'the explanation must name the exact state file');
+  assert.match(damaged.why, /cannot repair/);
+  // The record-level operator action carries the same file evidence.
+  assert.deepEqual(result.nextActions.find((row) => row.recordId === RECORD_ID)?.files, [stateFile]);
+
+  // No surface may promise the restart this scene cannot deliver.
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.nextActions.some((row) => row.action === REVIEW_ACTIONS.RESTART), false);
+  const composed = composeSelfEvolutionReview({ stable: result, experience: null, versions: CURRENT_HOST });
+  assert.equal(composed.kind, 'operator-action');
+  assert.equal(composed.primary, REVIEW_ACTIONS.OPERATOR);
+  assert.equal(composed.nextActions.some((row) => row.action === REVIEW_ACTIONS.RESTART), false);
+
+  // An unreadable state (a directory where the file belongs) is the same class
+  // of scene: it is not repaired by restarting either.
+  await fs.rm(stateFile);
+  await fs.mkdir(stateFile);
+  const unreadable = await review(env);
+  assert.equal(unreadable.consumers.acp.status, 'unreadable');
+  const unreadableAction = unreadable.nextActions.find((row) => row.code === 'consumer-state-damaged');
+  assert.ok(unreadableAction);
+  assert.equal(unreadableAction.file, stateFile);
+  assert.match(unreadableAction.why, /unreadable/);
+
+  // The sibling scene is unchanged: a consumer that never started is still
+  // answered by one restart, because that start mounts the current index and
+  // writes the state file itself.
+  await fs.rm(stateFile, { recursive: true, force: true });
+  const absent = await review(env);
+  assert.equal(absent.consumers.acp.status, 'absent');
+  assert.equal(absent.nextActions.some((row) => row.code === 'consumer-state-damaged'), false);
+  assert.ok(absent.nextActions.some((row) => row.action === REVIEW_ACTIONS.RESTART));
+});
+
 test('a host-version mismatch is revalidated, not repaired or re-promoted', async (t) => {
   const env = await fixture(t, 'host-mismatch', { recordHost: PREVIOUS_HOST });
   await writeConsumers(env);
