@@ -18,6 +18,13 @@
  *   node scripts/migrate-experience-store.mjs --dry-run [--root <dir> | --home <DSH_HOME>]
  *   node scripts/migrate-experience-store.mjs [--root <dir> | --home <DSH_HOME>]
  *     [--backup <path>] [--no-backup] [--no-vacuum] [--json]
+ *   node scripts/migrate-experience-store.mjs --install-conclusion-index [--dry-run]
+ *     [--root <dir> | --home <DSH_HOME>] [--json]
+ *
+ * `--install-conclusion-index` is a separate explicit offline action: it adds
+ * (idempotently) the conclusion partial index to a schema 1 or schema 2 store
+ * without converting, changing `user_version`, writing a backup or deleting
+ * data. Normal startup never installs it.
  *
  * Exit codes: 0 converted or nothing to do, 1 refused/unsafe (busy store,
  * unknown schema, bad input, existing mismatched backup), 2 failure.
@@ -25,10 +32,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveEvolutionPaths } from '../lib/diagnostics.js';
-import { migrateSharedExperience } from '../lib/shared-experience-migration.js';
+import { installConclusionIndex, migrateSharedExperience } from '../lib/shared-experience-migration.js';
 
 function parseArgs(argv) {
-  const options = { json: false, help: false, dryRun: false, backup: true, vacuum: true };
+  const options = { json: false, help: false, dryRun: false, backup: true, vacuum: true, installConclusionIndex: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const value = () => {
@@ -43,6 +50,7 @@ function parseArgs(argv) {
     else if (arg === '--no-backup') options.backup = false;
     else if (arg === '--no-vacuum') options.vacuum = false;
     else if (arg === '--dry-run') options.dryRun = true;
+    else if (arg === '--install-conclusion-index') options.installConclusionIndex = true;
     else if (arg === '--json') options.json = true;
     else if (arg === '--help' || arg === '-h') options.help = true;
     else throw new Error(`unknown argument: ${arg}`);
@@ -59,6 +67,7 @@ The default backup is written next to the database as experience.sqlite.v1-backu
 Usage:
   node scripts/migrate-experience-store.mjs [--root <dir> | --home <DSH_HOME>]
   node scripts/migrate-experience-store.mjs --dry-run [--json]
+  node scripts/migrate-experience-store.mjs --install-conclusion-index [--dry-run]
 
 Options:
   --root <dir>       shared experience store directory (default: $DSH_HOME/storages/evolution-experience)
@@ -66,6 +75,10 @@ Options:
   --backup <path>    write the schema 1 backup to this path instead of the default
   --no-backup        do not keep a backup (refused for a pending conversion unless explicitly requested)
   --no-vacuum        convert without VACUUM; free pages and WAL are still checkpointed
+  --install-conclusion-index
+                     idempotently install the conclusion partial index on a schema 1
+                     or schema 2 store without converting, changing user_version,
+                     writing a backup or deleting data (undo with DROP INDEX)
   --dry-run          read-only report; does not modify the database or write a backup
   --json             machine-readable report
 `;
@@ -133,6 +146,41 @@ function humanReport(report, options, root) {
   return lines.join('\n') + '\n';
 }
 
+function humanIndexReport(report, root) {
+  const lines = [`store: ${root}`];
+  if (report.missing === true) return lines.concat('no store database found; nothing to do').join('\n') + '\n';
+  if (report.empty === true) return lines.concat('the database is uninitialized; nothing to install').join('\n') + '\n';
+  if (report.dryRun) {
+    lines.push(`dry run, schema version: ${report.schemaVersion}`);
+    lines.push(`conclusion index ${report.index}: ${report.indexPresent ? 'present' : 'absent'}`
+      + `${report.indexPresent ? '' : ' (would install)'}`);
+    if (report.indexBytes !== null && report.indexBytes !== undefined) {
+      lines.push(`index pages: ${megabytes(report.indexBytes)}`);
+    }
+    if (report.bytes) {
+      lines.push(`main database: ${megabytes(report.bytes.mainBytes)}, WAL: ${megabytes(report.bytes.walBytes)}`);
+    }
+    return lines.join('\n') + '\n';
+  }
+  if (report.alreadyPresent) {
+    lines.push(`conclusion index ${report.index} already present (schema ${report.schemaVersion}, user_version unchanged)`);
+    if (report.indexBytes !== null && report.indexBytes !== undefined) {
+      lines.push(`index pages: ${megabytes(report.indexBytes)}`);
+    }
+    return lines.join('\n') + '\n';
+  }
+  lines.push(`installed conclusion index ${report.index} on schema ${report.schemaVersion} in ${report.durationMs} ms`);
+  lines.push(`user_version unchanged: ${report.userVersionBefore}; no schema conversion, backup or data deleted`);
+  if (report.indexBytes !== null && report.indexBytes !== undefined) {
+    lines.push(`index pages: ${megabytes(report.indexBytes)}`);
+  }
+  if (report.bytes?.before && report.bytes?.after) {
+    lines.push(`main database: ${megabytes(report.bytes.before.mainBytes)} -> ${megabytes(report.bytes.after.mainBytes)}`);
+  }
+  lines.push(`undo: DROP INDEX ${report.index}`);
+  return lines.join('\n') + '\n';
+}
+
 function exitCodeFor(error) {
   const message = String(error?.message || error);
   if (/^E_EXPERIENCE_(MIGRATION|SCHEMA|UNKNOWN_DATABASE|PRIVATE)/.test(message)) return 1;
@@ -147,11 +195,14 @@ function main(argv) {
   if (options.help) { process.stdout.write(HELP); return 0; }
   const root = resolveRoot(options);
   try {
-    const report = migrateSharedExperience(root, {
-      dryRun: options.dryRun, backup: options.backup, vacuum: options.vacuum,
-    });
-    if (options.json) process.stdout.write(`${JSON.stringify({ root, ...report }, null, 2)}\n`);
-    else process.stdout.write(humanReport(report, options, root));
+    const result = options.installConclusionIndex
+      ? installConclusionIndex(root, { dryRun: options.dryRun })
+      : migrateSharedExperience(root, {
+        dryRun: options.dryRun, backup: options.backup, vacuum: options.vacuum,
+      });
+    if (options.json) process.stdout.write(`${JSON.stringify({ root, ...result }, null, 2)}\n`);
+    else process.stdout.write(options.installConclusionIndex
+      ? humanIndexReport(result, root) : humanReport(result, options, root));
     return 0;
   } catch (error) {
     const result = { root, error: String(error?.message || error), code: error?.code ?? null,

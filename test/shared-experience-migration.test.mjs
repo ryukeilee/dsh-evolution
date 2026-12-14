@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -462,4 +462,321 @@ test('the schema 1 backup restores the exact pre-conversion ledger', t => {
   assert.equal(reopened.schemaVersion, EXPERIENCE_LEGACY_SCHEMA_VERSION);
   assert.deepEqual(reopened.stats(), { events: before.events.length, knowledge: before.knowledge.length });
   reopened.close();
+});
+
+// --- Explicit offline conclusion-index installation --------------------------
+import { installConclusionIndex } from '../lib/shared-experience-migration.js';
+import { CONCLUSION_INDEX_NAME, CONCLUSION_INDEX_SQL } from '../lib/shared-experience.js';
+
+function indexState(file) {
+  const db = readOnly(file);
+  try {
+    return {
+      userVersion: db.prepare('PRAGMA user_version').get().user_version,
+      tables: db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map(row => row.name),
+      indexes: db.prepare("SELECT name, sql FROM sqlite_master WHERE type='index' ORDER BY name").all()
+        .map(row => ({ name: row.name, sql: row.sql })),
+      events: db.prepare('SELECT count(*) AS n FROM events').get().n,
+      knowledge: db.prepare('SELECT count(*) AS n FROM knowledge').get().n,
+      integrity: db.prepare('PRAGMA integrity_check').get().integrity_check,
+    };
+  } finally { db.close(); }
+}
+
+function populatedConclusionStore(root, schema) {
+  if (schema === 1) {
+    const seed = openSharedExperienceV1Baseline(root);
+    seed.close();
+  }
+  const store = openSharedExperience(root);
+  assert.equal(store.schemaVersion, schema);
+  for (let n = 0; n < 20; n += 1) store.recordFailure({ id: experienceEventId('index-failure', n), type: 'tool/error', code: 'ENOENT', target: `tool:op-${n}` });
+  store.recordConclusion({
+    experimentId: 'exp-index', decision: 'no-benefit', strategyFingerprint: 'deadbeef',
+    strategy: 'increase retries', target: 'tool:edge-cache', occurredAt: '2026-11-10T00:00:00.000Z',
+    rootCause: 'stale cache', applicability: { dsh: '0.2.4', cordis: '4.1.0', evolution: '0.2.4' },
+  }, 'desktop');
+  store.close();
+  if (schema === 2) {
+    // New schema 2 stores already ship with the index; drop it to model an
+    // existing pre-index store.
+    const db = new DatabaseSync(databaseFile(root));
+    db.exec(`DROP INDEX ${CONCLUSION_INDEX_NAME}`);
+    db.close();
+  }
+}
+
+test('offline conclusion index install is idempotent, read-only on dry run, and keeps schema 1/2 unchanged', t => {
+  for (const schema of [2, 1]) {
+    const root = temporary(t);
+    populatedConclusionStore(root, schema);
+    const file = databaseFile(root);
+    const beforeState = indexState(file);
+    const beforeBytes = fs.readFileSync(file);
+    const beforeView = captureCapabilities(root);
+
+    const dry = installConclusionIndex(root, { dryRun: true });
+    assert.equal(dry.dryRun, true);
+    assert.equal(dry.schemaVersion, schema);
+    assert.equal(dry.indexPresent, false);
+    assert.equal(dry.wouldInstall, true);
+    assert.deepEqual(fs.readFileSync(file), beforeBytes, `schema ${schema}: dry run changed no database byte`);
+    assert.equal(fs.existsSync(backupFile(root)), false, 'index install writes no backup');
+
+    const report = installConclusionIndex(root);
+    assert.equal(report.installed, true);
+    assert.equal(report.alreadyPresent, false);
+    assert.equal(report.schemaVersion, schema);
+    assert.equal(report.userVersionBefore, schema);
+    assert.equal(report.userVersionAfter, schema);
+    const afterState = indexState(file);
+    assert.equal(afterState.userVersion, schema);
+    assert.deepEqual(afterState.tables, beforeState.tables);
+    assert.equal(afterState.events, beforeState.events);
+    assert.equal(afterState.knowledge, beforeState.knowledge);
+    assert.equal(afterState.integrity, 'ok');
+    assert.ok(!beforeState.indexes.some(row => row.name === CONCLUSION_INDEX_NAME));
+    assert.deepEqual(afterState.indexes.find(row => row.name === CONCLUSION_INDEX_NAME),
+      { name: CONCLUSION_INDEX_NAME, sql: CONCLUSION_INDEX_SQL });
+    assert.equal(fs.existsSync(backupFile(root)), false, 'index install writes no backup');
+    assert.deepEqual(captureCapabilities(root), beforeView, `schema ${schema}: capabilities unchanged`);
+
+    const bytesAfterFirst = fs.readFileSync(file);
+    const again = installConclusionIndex(root);
+    assert.equal(again.installed, false);
+    assert.equal(again.alreadyPresent, true);
+    assert.equal(again.schemaVersion, schema);
+    assert.equal(again.userVersionAfter, schema);
+    assert.deepEqual(fs.readFileSync(file), bytesAfterFirst, 'second install is a byte no-op');
+
+    // DROP INDEX is the documented rollback for a pure additive index.
+    const db = new DatabaseSync(file);
+    db.exec(`DROP INDEX ${CONCLUSION_INDEX_NAME}`);
+    db.close();
+    const afterDrop = indexState(file);
+    assert.equal(afterDrop.tables.join(','), beforeState.tables.join(','));
+    assert.equal(afterDrop.userVersion, schema);
+    assert.equal(afterDrop.knowledge, beforeState.knowledge);
+  }
+});
+
+test('offline conclusion index install refuses unknown versions, wrong shapes and busy stores without changing them', t => {
+  const busyRoot = temporary(t);
+  populatedConclusionStore(busyRoot, 2);
+  const beforeBusy = indexState(databaseFile(busyRoot));
+  const holder = new DatabaseSync(databaseFile(busyRoot));
+  try {
+    holder.exec('BEGIN IMMEDIATE');
+    assert.throws(() => installConclusionIndex(busyRoot, { busyTimeoutMs: 50 }), (error) => {
+      assert.match(error.message, /E_EXPERIENCE_MIGRATION_BUSY/);
+      return true;
+    });
+  } finally { holder.exec('ROLLBACK'); holder.close(); }
+  assert.deepEqual(indexState(databaseFile(busyRoot)), beforeBusy);
+  assert.equal(fs.existsSync(backupFile(busyRoot)), false);
+
+  const unknownRoot = temporary(t);
+  populatedConclusionStore(unknownRoot, 2);
+  let db = new DatabaseSync(databaseFile(unknownRoot));
+  db.exec('PRAGMA user_version=3');
+  db.close();
+  const unknownBytes = fs.readFileSync(databaseFile(unknownRoot));
+  assert.throws(() => installConclusionIndex(unknownRoot), /E_EXPERIENCE_SCHEMA/);
+  assert.throws(() => installConclusionIndex(unknownRoot, { dryRun: true }), /E_EXPERIENCE_SCHEMA/);
+  assert.deepEqual(fs.readFileSync(databaseFile(unknownRoot)), unknownBytes);
+
+  const wrongShapeRoot = temporary(t);
+  fs.mkdirSync(wrongShapeRoot, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(databaseFile(wrongShapeRoot), '');
+  fs.chmodSync(databaseFile(wrongShapeRoot), 0o600);
+  db = new DatabaseSync(databaseFile(wrongShapeRoot));
+  db.exec('PRAGMA journal_mode=WAL');
+  db.exec('CREATE TABLE events (id TEXT PRIMARY KEY, digest TEXT NOT NULL);'
+    + 'CREATE TABLE knowledge (key TEXT PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL);'
+    + 'CREATE INDEX knowledge_recent ON knowledge(revision);'
+    + 'CREATE TABLE clock (value INTEGER NOT NULL); INSERT INTO clock VALUES (0);'
+    + 'PRAGMA user_version=2;');
+  db.close();
+  const wrongBytes = fs.readFileSync(databaseFile(wrongShapeRoot));
+  assert.throws(() => installConclusionIndex(wrongShapeRoot), /E_EXPERIENCE_UNKNOWN_DATABASE/);
+  assert.throws(() => installConclusionIndex(wrongShapeRoot, { dryRun: true }), /E_EXPERIENCE_UNKNOWN_DATABASE/);
+  assert.deepEqual(fs.readFileSync(databaseFile(wrongShapeRoot)), wrongBytes);
+
+  const wrongIndexRoot = temporary(t);
+  populatedConclusionStore(wrongIndexRoot, 2);
+  db = new DatabaseSync(databaseFile(wrongIndexRoot));
+  db.exec(`CREATE INDEX ${CONCLUSION_INDEX_NAME} ON knowledge(key)`);
+  db.close();
+  const wrongIndexBefore = indexState(databaseFile(wrongIndexRoot));
+  assert.throws(() => installConclusionIndex(wrongIndexRoot), /E_EXPERIENCE_UNKNOWN_DATABASE/);
+  assert.throws(() => installConclusionIndex(wrongIndexRoot, { dryRun: true }), /E_EXPERIENCE_UNKNOWN_DATABASE/);
+  assert.deepEqual(indexState(databaseFile(wrongIndexRoot)), wrongIndexBefore);
+
+  const malformedShapes = [
+    {
+      name: 'schema 1 event identity is INTEGER',
+      sql: 'CREATE TABLE events (id INTEGER PRIMARY KEY, digest TEXT NOT NULL);'
+        + 'CREATE TABLE knowledge (key TEXT PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL);'
+        + 'CREATE INDEX knowledge_recent ON knowledge(revision);'
+        + 'CREATE TABLE clock (value INTEGER NOT NULL); INSERT INTO clock VALUES (0);'
+        + 'PRAGMA user_version=1;',
+    },
+    {
+      name: 'schema 2 knowledge carries an unknown column',
+      sql: 'CREATE TABLE events (id BLOB PRIMARY KEY, digest BLOB NOT NULL, CHECK (length(id) = 32 AND length(digest) = 32)) STRICT, WITHOUT ROWID;'
+        + 'CREATE TABLE knowledge (key TEXT PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL, extra TEXT);'
+        + 'CREATE INDEX knowledge_recent ON knowledge(revision);'
+        + 'CREATE TABLE clock (value INTEGER NOT NULL); INSERT INTO clock VALUES (0);'
+        + 'PRAGMA user_version=2;',
+    },
+    {
+      name: 'schema 1 clock has an unexpected column shape',
+      sql: 'CREATE TABLE events (id TEXT PRIMARY KEY, digest TEXT NOT NULL);'
+        + 'CREATE TABLE knowledge (key TEXT PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL);'
+        + 'CREATE INDEX knowledge_recent ON knowledge(revision);'
+        + 'CREATE TABLE clock (value TEXT NOT NULL); INSERT INTO clock VALUES (0);'
+        + 'PRAGMA user_version=1;',
+    },
+  ];
+  for (const shape of malformedShapes) {
+    const root = temporary(t);
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(databaseFile(root), '');
+    fs.chmodSync(databaseFile(root), 0o600);
+    const malformed = new DatabaseSync(databaseFile(root));
+    malformed.exec('PRAGMA journal_mode=WAL');
+    malformed.exec(shape.sql);
+    malformed.close();
+    const before = fs.readFileSync(databaseFile(root));
+    assert.throws(() => installConclusionIndex(root), /E_EXPERIENCE_UNKNOWN_DATABASE/, shape.name);
+    assert.throws(() => installConclusionIndex(root, { dryRun: true }), /E_EXPERIENCE_UNKNOWN_DATABASE/, shape.name);
+    assert.deepEqual(fs.readFileSync(databaseFile(root)), before, `${shape.name}: refused install changed no byte`);
+    const missingIndex = indexState(databaseFile(root));
+    assert.ok(!missingIndex.indexes.some(row => row.name === CONCLUSION_INDEX_NAME), `${shape.name}: no index installed`);
+  }
+
+  const missingRoot = path.join(temporary(t), 'missing');
+  const missing = installConclusionIndex(missingRoot);
+  assert.equal(missing.missing, true);
+  assert.equal(missing.installed, false);
+  assert.equal(fs.existsSync(missingRoot), false, 'inspection never creates the store root');
+  const emptyRoot = temporary(t);
+  fs.writeFileSync(databaseFile(emptyRoot), '');
+  fs.chmodSync(databaseFile(emptyRoot), 0o600);
+  const empty = installConclusionIndex(emptyRoot);
+  assert.equal(empty.empty, true);
+  assert.equal(empty.installed, false);
+  assert.equal(fs.statSync(databaseFile(emptyRoot)).size, 0);
+});
+
+function addGeneratedColumn(root, table, kind, expression) {
+  const type = table === 'clock' ? 'INTEGER' : 'TEXT';
+  const column = `generated_${kind.toLowerCase()}`;
+  const db = new DatabaseSync(databaseFile(root));
+  try {
+    if (kind === 'VIRTUAL') {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type} GENERATED ALWAYS AS (${expression}) ${kind}`);
+      return;
+    }
+    // SQLite refuses ALTER TABLE ADD COLUMN for a STORED generated column on a
+    // non-empty table, so rebuild the table with the same rows and indexes.
+    const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(table).sql;
+    const columns = db.prepare(`PRAGMA table_xinfo(${table})`).all()
+      .filter(row => Number(row.hidden) === 0).map(row => row.name).join(', ');
+    const indexes = db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL")
+      .all(table).map(row => row.sql);
+    const end = sql.lastIndexOf(')');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`CREATE TABLE ${table}_generated ${sql.slice(sql.indexOf('('), end)}, ${column} ${type} GENERATED ALWAYS AS (${expression}) ${kind}${sql.slice(end)}`);
+      db.exec(`INSERT INTO ${table}_generated (${columns}) SELECT ${columns} FROM ${table}`);
+      db.exec(`DROP TABLE ${table}; ALTER TABLE ${table}_generated RENAME TO ${table}`);
+      for (const index of indexes) db.exec(index);
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* transaction may already be gone */ }
+      throw error;
+    }
+  } finally { db.close(); }
+}
+
+test('offline conclusion index install rejects generated and hidden columns on every store table', t => {
+  const cases = [
+    { name: 'schema 1 knowledge virtual generated column', schema: 1, table: 'knowledge', kind: 'VIRTUAL', expression: 'length(body)' },
+    { name: 'schema 1 knowledge stored generated column', schema: 1, table: 'knowledge', kind: 'STORED', expression: 'upper(body)' },
+    { name: 'schema 2 knowledge virtual generated column', schema: 2, table: 'knowledge', kind: 'VIRTUAL', expression: 'length(body)' },
+    { name: 'schema 2 knowledge stored generated column', schema: 2, table: 'knowledge', kind: 'STORED', expression: 'upper(body)' },
+    { name: 'schema 1 events virtual generated column', schema: 1, table: 'events', kind: 'VIRTUAL', expression: 'length(digest)' },
+    { name: 'schema 2 events virtual generated column', schema: 2, table: 'events', kind: 'VIRTUAL', expression: 'length(digest)' },
+    { name: 'schema 1 clock virtual generated column', schema: 1, table: 'clock', kind: 'VIRTUAL', expression: 'value + 1' },
+    { name: 'schema 2 clock stored generated column', schema: 2, table: 'clock', kind: 'STORED', expression: 'value + 1' },
+  ];
+  for (const shape of cases) {
+    const root = temporary(t);
+    populatedConclusionStore(root, shape.schema);
+    addGeneratedColumn(root, shape.table, shape.kind, shape.expression);
+    const file = databaseFile(root);
+    const before = fs.readFileSync(file);
+    const beforeState = indexState(file);
+    assert.ok(!beforeState.indexes.some(row => row.name === CONCLUSION_INDEX_NAME), shape.name);
+    const assertRefused = (options) => assert.throws(() => installConclusionIndex(root, options), (error) => {
+      assert.equal(error.code, 'E_EXPERIENCE_UNKNOWN_DATABASE', shape.name);
+      assert.match(error.message, /E_EXPERIENCE_UNKNOWN_DATABASE/, shape.name);
+      return true;
+    }, shape.name);
+    assertRefused({ dryRun: true });
+    assertRefused();
+    assert.deepEqual(fs.readFileSync(file), before, `${shape.name}: refused install changed no byte`);
+    const afterState = indexState(file);
+    assert.equal(afterState.userVersion, shape.schema, shape.name);
+    assert.deepEqual(afterState.tables, beforeState.tables, shape.name);
+    assert.equal(afterState.events, beforeState.events, shape.name);
+    assert.equal(afterState.knowledge, beforeState.knowledge, shape.name);
+    assert.equal(afterState.integrity, 'ok', shape.name);
+    assert.ok(!afterState.indexes.some(row => row.name === CONCLUSION_INDEX_NAME), `${shape.name}: no index installed`);
+  }
+});
+
+test('migration CLI --install-conclusion-index is dry-run safe, idempotent and reports JSON', t => {
+  const cli = new URL('../scripts/migrate-experience-store.mjs', import.meta.url).pathname;
+  const run = (args) => spawnSync(process.execPath, ['--max-old-space-size=4096', cli, ...args], { encoding: 'utf8' });
+  const root = temporary(t);
+  populatedConclusionStore(root, 2);
+  const file = databaseFile(root);
+  const bytesBefore = fs.readFileSync(file);
+  const dry = run(['--root', root, '--install-conclusion-index', '--dry-run', '--json']);
+  assert.equal(dry.status, 0, dry.stderr);
+  const dryReport = JSON.parse(dry.stdout);
+  assert.equal(dryReport.dryRun, true);
+  assert.equal(dryReport.indexPresent, false);
+  assert.equal(dryReport.wouldInstall, true);
+  assert.deepEqual(fs.readFileSync(file), bytesBefore);
+
+  const install = run(['--root', root, '--install-conclusion-index', '--json']);
+  assert.equal(install.status, 0, install.stderr);
+  const installReport = JSON.parse(install.stdout);
+  assert.equal(installReport.installed, true);
+  assert.equal(installReport.userVersionBefore, 2);
+  assert.equal(installReport.userVersionAfter, 2);
+  assert.equal(fs.existsSync(backupFile(root)), false);
+
+  const human = run(['--root', root, '--install-conclusion-index']);
+  assert.equal(human.status, 0, human.stderr);
+  assert.match(human.stdout, /already present/);
+
+  const unknown = temporary(t);
+  populatedConclusionStore(unknown, 2);
+  const db = new DatabaseSync(databaseFile(unknown));
+  db.exec('PRAGMA user_version=9');
+  db.close();
+  const refused = run(['--root', unknown, '--install-conclusion-index', '--json']);
+  assert.equal(refused.status, 1);
+  assert.equal(JSON.parse(refused.stdout).code, 'E_EXPERIENCE_SCHEMA');
+
+  const schema1 = temporary(t);
+  populatedConclusionStore(schema1, 1);
+  const install1 = run(['--root', schema1, '--install-conclusion-index', '--json']);
+  assert.equal(install1.status, 0, install1.stderr);
+  assert.equal(JSON.parse(install1.stdout).schemaVersion, 1);
+  assert.equal(indexState(databaseFile(schema1)).userVersion, 1);
 });
