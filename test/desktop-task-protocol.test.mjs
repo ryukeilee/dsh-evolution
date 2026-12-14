@@ -24,6 +24,7 @@ import {
   validateTaskState,
   writeJson,
 } from '../lib/desktop-task-protocol.js';
+import { normalizeCanaryVerification } from '../lib/canary-verification.js';
 
 function temporary(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-task-protocol-'));
@@ -392,4 +393,54 @@ test('E8: repair mode is declared on the plan and only relaxes context-policy wo
     assert.equal(result.ok, false);
     assert.ok(result.issues.some((i) => i.includes('candidateName must match verification.targetTool')));
   }
+});
+
+// The host turns a declared functional check into the durable canary
+// obligation, and the canary binding cannot normalize a descriptor deeper than
+// its own bound. While validation was looser, such a plan passed the request
+// check and was then dropped from the durable descriptor: the declared check
+// never became an obligation, so "installed is not effective" lost the evidence
+// a restart needs. Validation must refuse exactly what the binding refuses.
+test('C3: a functional check the canary binding cannot hold is refused at validation', () => {
+  const nested = (depth) => {
+    let value = 'leaf';
+    for (let index = 0; index < depth; index += 1) value = [value];
+    return value;
+  };
+  function contextPolicyRequest(expected) {
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      protocol: PROTOCOL_VERSION,
+      taskId: mintTaskId(),
+      createdAt: new Date().toISOString(),
+      requester: { profile: 'acp' },
+      plan: {
+        proposal: {
+          why: 'w', target: 'plugin:ctx', impactScope: ['s'], successMetrics: ['m'],
+          improvement: 'context-policy', benefitModel: { kind: 'workflow' },
+        },
+        composition: { name: 'ctx', purpose: 'p', code: { host: 'return { name: "ctx", inject: ["tools"], apply() {} };' } },
+        verification: {
+          observations: 2,
+          task: { id: 't1', prompt: 'do thing', expect: 'ok', runs: 3 },
+          functionalCheck: { tool: 'read', arguments: { path: '/tmp/x' }, expected },
+        },
+        requestedTargetProfiles: ['acp'],
+      },
+    };
+  }
+  const bindable = (expected) => normalizeCanaryVerification({
+    tool: 'read', arguments: { path: '/tmp/x' }, expected, observations: 2,
+  });
+
+  // The deepest descriptor the binding can hold still validates.
+  assert.notEqual(bindable(nested(23)), null, 'the binding holds depth 23');
+  const accepted = validateTaskRequest(contextPolicyRequest(nested(23)));
+  assert.equal(accepted.ok, true, accepted.issues?.join(', '));
+
+  // One level deeper cannot be bound, so it must not pass validation either.
+  assert.equal(bindable(nested(24)), null, 'the binding rejects depth 24');
+  const rejected = validateTaskRequest(contextPolicyRequest(nested(24)));
+  assert.equal(rejected.ok, false, 'a descriptor that cannot be bound must not pass validation');
+  assert.ok(rejected.issues.some((issue) => issue.includes('functionalCheck.expected')), rejected.issues.join(', '));
 });

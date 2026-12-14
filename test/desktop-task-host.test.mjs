@@ -1822,6 +1822,50 @@ test('a PTC refusal for an underscore-leading tool name falls back to run_code',
   assert.ok(programs.every((code) => code.includes(`await tools["${tool}"]`)), 'the program calls the tool by its protocol-accepted name');
 });
 
+// The protocol used to accept a functional-check descriptor deeper than the
+// canary binding can normalize. Such a request passed validation and was then
+// dropped from the durable canary descriptor, so the plan's declared functional
+// check never became a durable obligation and "installed is not effective" lost
+// its only crash-safe evidence. The request must be refused at the door.
+test('a functional check the canary binding cannot hold is rejected before any kernel call', async (t) => {
+  const { home, kernel, host, channel } = harness(t);
+  const taskId = mintTaskId();
+  const request = requestFor(taskId, contextPolicyPlan(nestedValue(24)));
+  await fsp.mkdir(channel.inbox, { recursive: true });
+  await fsp.writeFile(path.join(channel.inbox, `${taskId}.json`), `${JSON.stringify(request, null, 2)}\n`);
+  await host.start();
+  const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(state.error.code, 'E_DESKTOP_TASK_INVALID');
+  assert.match(state.error.message, /functionalCheck\.expected/);
+  assert.deepEqual(kernel.calls, [], 'nothing reaches the kernel for a plan whose obligation cannot be bound');
+});
+
+function nestedValue(depth) {
+  let value = 'leaf';
+  for (let index = 0; index < depth; index += 1) value = [value];
+  return value;
+}
+
+function contextPolicyPlan(expected) {
+  return {
+    proposal: {
+      why: 'A context policy that rewrites what enters the official read tool.',
+      target: 'plugin:ctx',
+      impactScope: ['runtime'],
+      successMetrics: ['the declared read result changes'],
+      improvement: 'context-policy',
+      benefitModel: { kind: 'workflow' },
+    },
+    composition: { name: 'ctx', purpose: 'context policy', code: { host: 'return { name: "ctx", inject: ["tools"], apply() {} };' } },
+    verification: {
+      observations: 2,
+      task: { id: 't1', prompt: 'do thing', expect: 'ok', runs: 3 },
+      functionalCheck: { tool: 'read', arguments: { path: '/tmp/x' }, expected },
+    },
+    requestedTargetProfiles: ['acp'],
+  };
+}
+
 test('Desktop workload mounts the official preset, executes baseline before Trial, and replays acceptance in Canary', async (t) => {
   const home = temporary(t);
   const plan = planFor(mintTaskId());
