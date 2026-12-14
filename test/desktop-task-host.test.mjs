@@ -20,6 +20,7 @@ import {
   taskChannelPaths,
   transitionTaskState,
   validateTaskRequest,
+  writeJson,
 } from '../lib/desktop-task-protocol.js';
 
 const GATES = Object.freeze({
@@ -1724,6 +1725,58 @@ test('a state document this build cannot read is neither re-run nor overwritten'
   assert.deepEqual(kernel.calls, [], 'a task whose state this build cannot read is not re-run');
   assert.equal(await fsp.readFile(path.join(channel.state, `${taskId}.json`), 'utf8'), unknown,
     'the unreadable record keeps its bytes instead of becoming a fresh accepted state');
+});
+
+// The warn dedup key has to include what the site *contains*. A document this
+// build cannot use raises no error, so the projection fell back to one fixed
+// sentence and the key was that sentence: the same taskId reported its first
+// useless document and nothing that was written there afterwards, which is the
+// opposite of "a changed document is a different fact". The key now carries the
+// site's `lstat` identity (size + nanosecond mtime) next to the reason, so a new
+// document is reported once more and an unchanged one still stays quiet.
+test('an unusable state site is reported once per document, not once per task', async (t) => {
+  const { home, ctx, host, channel } = harness(t, { scanIntervalMs: 10 });
+  const warnings = [];
+  ctx.logger.warn = (message) => { warnings.push(String(message)); };
+  const taskId = 'desktop-task-unknown-schema-warned';
+  await fsp.mkdir(channel.state, { recursive: true });
+  await fsp.mkdir(channel.inbox, { recursive: true });
+  const stateFile = path.join(channel.state, `${taskId}.json`);
+  const unusableWarnings = () => warnings.filter((line) => line.includes(`unusable task state ${taskId};`));
+  // Written atomically, like every channel write: a torn write is a *different*
+  // document, so a scan that catches one is reported as its own fact — correct,
+  // but it would make the count below an assertion about timing instead.
+  const writeDocument = (result) => writeJson(stateFile, {
+    schemaVersion: SCHEMA_VERSION + 1,
+    protocol: PROTOCOL_VERSION,
+    taskId,
+    phase: 'stable',
+    result,
+  });
+  await writeDocument({ summary: 'first document this build cannot read' });
+  // The scan only classifies a site whose request is queued, so the request has
+  // to be there; the site stays unusable and the request stays pending.
+  await fsp.writeFile(path.join(channel.inbox, `${taskId}.json`), `${JSON.stringify(requestFor(taskId, {}), null, 2)}\n`);
+  await host.start();
+  const deadline = Date.now() + 5000;
+  while (unusableWarnings().length === 0) {
+    assert.ok(Date.now() < deadline, 'the unusable site must be reported at least once');
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+  }
+  // Several scans later it is still one line for the same document.
+  await new Promise((resolve) => { setTimeout(resolve, 150); });
+  assert.equal(unusableWarnings().length, 1, 'the same document must not be reported on every scan');
+
+  // A different document at the same site is a different fact.
+  await writeDocument({ summary: 'a second, longer document this build cannot read either' });
+  const secondDeadline = Date.now() + 5000;
+  while (unusableWarnings().length < 2) {
+    assert.ok(Date.now() < secondDeadline, 'a changed document must be reported again');
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+  }
+  await new Promise((resolve) => { setTimeout(resolve, 150); });
+  assert.equal(unusableWarnings().length, 2, 'the new document is reported once, not on every scan');
+  assert.equal(warnings.filter((line) => line.includes(`unusable task state ${taskId};`)).length, 2);
 });
 
 // A state site can exist as a link rather than as a regular file, and a link
