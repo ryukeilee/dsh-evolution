@@ -289,6 +289,18 @@ test('the consumer decides eligibility without executing an ineligible plugin', 
   assert.equal(revalidation.status, SHARED_STATUS.REVALIDATION);
   assert.equal(revalidation.reason, 'host-version-mismatch');
 
+  // Nor may a record whose own `cordis` was never a version mount on a host that
+  // cannot prove its Cordis either: two unreadable facts are not an agreement.
+  // That record shape is what `shared-plugins revalidate --evidence` can write
+  // (it only checks `typeof === 'string'` for the evidence host), and
+  // `validateSharedRecord` accepts it, so its provenance is the record, not a
+  // consumer typo.
+  const unreadableRecord = { ...record, host: { ...record.host, cordis: 'unknown' } };
+  assert.equal(validateSharedRecord(unreadableRecord, env.paths).ok, true, 'record-level host validation is shape-only');
+  const unreadable = await evaluateSharedRecord({ ...base, profile: 'acp', record: unreadableRecord, host: { ...currentHost, cordis: null } });
+  assert.equal(unreadable.status, SHARED_STATUS.REVALIDATION);
+  assert.equal(unreadable.reason, 'host-facts-unparseable');
+
   // Tampered bytes are refused with the invalid status.
   await fs.writeFile(env.modulePath, 'tampered');
   const tampered = await evaluateSharedRecord({ ...base, profile: 'acp' });
@@ -312,6 +324,31 @@ test('host identity comparison is capability-friendly but never version-blind', 
   assert.equal(hostCompatible(base, { ...base, cordis: '4.2.0' }).reason, 'cordis-version-mismatch');
   assert.equal(hostCompatible(base, { ...base, include: '1.2.0' }).reason, 'include-version-mismatch');
   assert.equal(hostCompatible(null, base).reason, 'host-facts-missing');
+});
+
+test('two unreadable host facts are not evidence of agreement', () => {
+  const base = { dsh: '0.2.2-rc.1', cordis: '4.1.0', include: '1.1.0', node: 'v24.21.0' };
+  // `validateSharedRecord` only requires strings for `cordis` / `include`, and
+  // `shared-plugins revalidate --evidence` copies the evidence file's strings
+  // into the record verbatim, so a record can carry a value that is no version.
+  // When the live host cannot prove the same fact either, the two parsed values
+  // used to be `null` on both sides and compared equal. "Neither side readable"
+  // is an unproven fact, not a match, and it must stay distinguishable from a
+  // genuine version mismatch.
+  for (const [recorded, current] of [
+    [{ ...base, cordis: 'n/a' }, { ...base, cordis: 'n/a' }],
+    [{ ...base, cordis: 'unknown' }, { ...base, cordis: null }],
+    [{ ...base, include: '' }, { ...base, include: 'unknown' }],
+  ]) {
+    assert.deepEqual(hostCompatible(recorded, current), { ok: false, reason: 'host-facts-unparseable' });
+  }
+  // One readable side keeps the existing mismatch reasons: the verdict that could
+  // already be diagnosed is unchanged, only the value-blind `null === null` case
+  // moves. Patch drift inside a `major.minor` still passes.
+  assert.equal(hostCompatible(base, { ...base, cordis: null }).reason, 'cordis-version-mismatch');
+  assert.equal(hostCompatible({ ...base, include: 'unknown' }, base).reason, 'include-version-mismatch');
+  assert.equal(hostCompatible(base, { ...base, cordis: '4.2.0' }).reason, 'cordis-version-mismatch');
+  assert.equal(hostCompatible(base, { ...base, cordis: '4.1.9', include: '1.1.7', node: 'v22.19.0' }).ok, true);
 });
 
 test('a Desktop-published record stays compatible with CLI consumers on supported Node majors', () => {
