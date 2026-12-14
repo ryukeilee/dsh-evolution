@@ -28,10 +28,12 @@
  *   - no background work, no retries on model error (the caller decides).
  */
 import crypto from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 
 /** The provider/model the production ACP profile boots with. */
@@ -625,7 +627,23 @@ export function usageTotals(turns) {
   return totals;
 }
 
-if (process.argv[1] && process.argv[1].endsWith('model-bridge.mjs')) {
+// Compared by real path, not by path spelling, exactly as the release entry
+// points and `run-revalidation.mjs` do: an alias — a symbolic link to this
+// module, or a checkout reached through one — otherwise read as "imported, not
+// executed", the self-test never ran, and the process exited 0. A bridge that
+// reports success without checking anything is the one outcome this file must
+// not produce.
+const invokedDirectly = (() => {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const self = fileURLToPath(import.meta.url);
+  try {
+    return realpathSync(entry) === realpathSync(self);
+  } catch {
+    return path.resolve(entry) === path.resolve(self);
+  }
+})();
+if (invokedDirectly) {
   const request = process.argv[2];
   if (request !== '--self-test') throw new Error('usage: model-bridge.mjs --self-test');
   const sample = {
