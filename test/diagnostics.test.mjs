@@ -208,9 +208,10 @@ function stageCopy(stage, files) {
 
 async function captureReadsOf(target, action) {
   const readFileSync = fs.readFileSync;
+  const targets = new Set((Array.isArray(target) ? target : [target]).map((file) => path.resolve(file)));
   let reads = 0;
   fs.readFileSync = function (file, ...args) {
-    if (typeof file === 'string' && path.resolve(file) === path.resolve(target)) reads++;
+    if (typeof file === 'string' && targets.has(path.resolve(file))) reads++;
     return readFileSync.call(this, file, ...args);
   };
   try { return { value: await action(), reads: () => reads }; }
@@ -1045,6 +1046,74 @@ test('migration staging cleanup retains a stage whose manifest names an outside 
     stageExists: fs.existsSync(stage),
   }, { externalReads: 0, status: 'skipped', stageExists: true });
   assert.match(repairRun.value[0].detail, /retained 1 unproven stage/);
+});
+
+test('migration staging cleanup hashes large staged and published files without readFileSync', async () => {
+  const { home, paths } = freshHome('migration-large-stage-file');
+  const files = [{ target: 'large-import.bin', content: crypto.randomBytes(3 * 1024 * 1024) }];
+  validManifest(paths, files);
+  const stage = `${paths.dataRoot}.migration-12121212-2222-3333-4444-555555555555`;
+  stageCopy(stage, files);
+  const publishedFile = path.join(paths.dataRoot, 'large-import.bin');
+  const stagedFile = path.join(stage, 'large-import.bin');
+
+  const offered = await collectDiagnostics(baseOptions(home));
+  const repair = offered.repairs.find((entry) => entry.id === 'migration-staging-cleanup');
+  assert.equal(repair?.id, 'migration-staging-cleanup');
+  const repairRun = await captureReadsOf([publishedFile, stagedFile], () => applyRepairs([repair], { paths }));
+  assert.deepEqual({
+    reads: repairRun.reads(),
+    status: repairRun.value[0].status,
+    stageExists: fs.existsSync(stage),
+  }, { reads: 0, status: 'applied', stageExists: false });
+});
+
+test('migration staging cleanup retains a stage with an oversized manifest', async () => {
+  const { home, paths } = freshHome('migration-large-stage-manifest');
+  const files = [{ target: 'small-import.json', content: '{"ok":true}\n' }];
+  validManifest(paths, files);
+  const stage = `${paths.dataRoot}.migration-23232323-2222-3333-4444-555555555555`;
+  stageCopy(stage, files);
+  const stageManifestPath = path.join(stage, 'migration-manifest.json');
+  const stageManifest = JSON.parse(fs.readFileSync(stageManifestPath, 'utf8'));
+  stageManifest.padding = 'x'.repeat(9 * 1024 * 1024);
+  fs.writeFileSync(stageManifestPath, JSON.stringify(stageManifest));
+
+  const offered = await collectDiagnostics(baseOptions(home));
+  const repair = offered.repairs.find((entry) => entry.id === 'migration-staging-cleanup');
+  assert.equal(repair?.id, 'migration-staging-cleanup');
+  const result = await applyRepairs([repair], { paths });
+  assert.equal(result[0].status, 'skipped');
+  assert.equal(fs.existsSync(stage), true);
+  assert.match(result[0].detail, /exceeds the 4194304-byte validation limit/);
+});
+
+test('migration staging cleanup removes a small covered neighbor and keeps problems unchanged', async () => {
+  const { home, paths } = freshHome('migration-small-stage-neighbor');
+  const files = [{ target: 'small-import.json', content: '{"ok":true}\n' }];
+  validManifest(paths, files);
+  const goodStage = `${paths.dataRoot}.migration-34343434-2222-3333-4444-555555555555`;
+  stageCopy(goodStage, files);
+  const largeManifestStage = `${paths.dataRoot}.migration-45454545-2222-3333-4444-555555555555`;
+  stageCopy(largeManifestStage, files);
+  const largeManifestPath = path.join(largeManifestStage, 'migration-manifest.json');
+  const largeManifest = JSON.parse(fs.readFileSync(largeManifestPath, 'utf8'));
+  largeManifest.padding = 'x'.repeat(9 * 1024 * 1024);
+  fs.writeFileSync(largeManifestPath, JSON.stringify(largeManifest));
+
+  const offered = await collectDiagnostics(baseOptions(home));
+  assert.deepEqual(checkOf(offered, 'migration.manifest').evidence.problems, [
+    '2 staged import directorie(s) remain after the publish',
+  ]);
+  const repair = offered.repairs.find((entry) => entry.id === 'migration-staging-cleanup');
+  assert.equal(repair?.id, 'migration-staging-cleanup');
+  const result = await applyRepairs([repair], { paths });
+  assert.equal(result[0].status, 'applied');
+  assert.equal(fs.existsSync(goodStage), false, 'a normal covered stage is still removed');
+  assert.equal(fs.existsSync(largeManifestStage), true, 'an oversized neighbor remains in place');
+  assert.match(result[0].detail, /removed .*34343434/);
+  assert.match(result[0].detail, /retained 1 unproven stage/);
+  assert.match(result[0].detail, /exceeds the 4194304-byte validation limit/);
 });
 
 test('an interrupted import keeps its only copy; a published one is cleaned idempotently', async () => {
