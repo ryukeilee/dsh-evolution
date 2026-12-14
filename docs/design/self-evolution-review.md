@@ -98,7 +98,7 @@ remediation 说明重启无法修复并点名文件，后者给出重启建议�
 1. `operator-action` / `verify-host`（数据完整性或宿主身份不可证明）；
 2. `revalidate`（宿主升级，无需改源码）；
 3. `repair-stable`（当前宿主已证明不兼容）；
-4. `restart-consumer`（只是启动状态过期）；
+4. `restart-consumer`（重新读取索引、重试入口，或卸载仍在运行的旧挂载；宿主仍不可用时，重启只是重试，修不好宿主故障）；
 5. `review-retirement`（已安装、但可证明未被日常工作流调用且没有工作流收益的自我封闭能力；只给可逆建议）；
 6. `experience-candidate`（有证据的新机会；存在阻塞项时带 `blockedBy`）；
 7. `no-action`。
