@@ -4,9 +4,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { resolveHostCli, defaultRunDumpConfig, collectDiagnostics, resolveEvolutionPaths, observedHostFacts } from '../lib/diagnostics.js';
 
 function tmp(t, prefix) {
@@ -1940,4 +1942,198 @@ test('ELECTRON_RUN_AS_NODE alone does not make a binary an Electron host', (t) =
   fs.chmodSync(real, 0o755);
   assert.equal(withPath('', () => resolveHostCli({ cliPath: real })).selected?.version, '0.2.2-rc.5',
     'an Electron binary with the ASAR entry is still resolved');
+});
+
+// ---------------------------------------------------------------------------
+// promotion.sharing level and remediation
+//
+// These two doctor-only regressions live here because this is the leased test
+// file that drives collectDiagnostics() end to end. Both assert on doctor
+// output alone: consistency with the unified read-only review is checked after
+// the two branches merge, not by importing the review's classification here.
+// ---------------------------------------------------------------------------
+
+const SHARING_SCOPE = '@deepseek-ai';
+const SHARING_HEX = (value) => crypto.createHash('sha256').update(value).digest('hex');
+// A complete identity that does not depend on an installed host CLI: whether
+// this machine has one must not decide what these fixtures publish.
+const SHARING_HOST = Object.freeze({
+  dsh: '0.2.2-rc.5', cordis: '4.1.0', include: '1.1.0', node: process.version,
+  verifiedAt: '2026-01-02T00:00:00.000Z',
+});
+
+function sharingPlugin(home, leaf) {
+  const name = `dsh-evolution-promoted-${leaf}`;
+  const dir = path.join(resolveEvolutionPaths({ dshHome: home }).pluginRoot, name);
+  fs.mkdirSync(path.join(dir, 'lib'), { recursive: true });
+  const source = `export const name = "${leaf}";\nexport function apply() {}\n`;
+  const modulePath = path.join(dir, 'lib', 'index.js');
+  fs.writeFileSync(modulePath, source);
+  const manifest = `${JSON.stringify({ name, version: '0.1.0', type: 'module', main: 'lib/index.js' })}\n`;
+  fs.writeFileSync(path.join(dir, 'package.json'), manifest);
+  return { name, modulePath, sourceSha256: SHARING_HEX(source), manifestSha256: SHARING_HEX(manifest) };
+}
+
+function sharingRecord(plugin, leaf) {
+  return {
+    id: `evolution-promoted-${leaf}`, schemaVersion: 1, experimentId: `exp-${leaf}`,
+    pluginName: plugin.name, moduleUrl: pathToFileURL(plugin.modulePath).href, entry: 'lib/index.js',
+    sourceSha256: plugin.sourceSha256, manifestSha256: plugin.manifestSha256,
+    publisherProfile: 'desktop', approvedProfiles: ['acp'],
+    stable: {
+      committedAt: '2026-01-02T00:00:00.000Z', promotionTimestamp: '2026-01-01T00:00:00.000Z',
+      decision: 'benefit', canary: { healthObservationWindow: 2, observations: 2, startupVerified: true },
+    },
+    requiredServices: [], serviceMembers: {},
+    requiredCapabilities: ['fiberLifecycle', 'fiberAwait', 'include'],
+    hostOnly: true, host: SHARING_HOST, revalidation: [], publishedAt: '2026-01-02T00:00:00.000Z',
+  };
+}
+
+function writeSharingIndex(home, plugins) {
+  const shared = path.join(resolveEvolutionPaths({ dshHome: home }).dataRoot, 'shared-plugins');
+  fs.mkdirSync(path.join(shared, 'consumers'), { recursive: true });
+  const updatedAt = new Date().toISOString();
+  fs.writeFileSync(path.join(shared, 'published.json'), `${JSON.stringify({
+    schemaVersion: 1, kind: 'dsh-evolution-shared-plugins', updatedAt,
+    publisher: { profile: 'desktop' }, plugins,
+  }, null, 2)}\n`);
+  return { shared, updatedAt };
+}
+
+function writeAcpConsumerState(shared, { updatedAt, rows }) {
+  fs.writeFileSync(path.join(shared, 'consumers', 'acp.json'), `${JSON.stringify({
+    schemaVersion: 1, kind: 'dsh-evolution-promoted-consumer', profile: 'acp',
+    updatedAt: new Date().toISOString(), host: SHARING_HOST,
+    observedIndexUpdatedAt: updatedAt, compositionPath: 'acp.<session>.cordis.yml', plugins: rows,
+  }, null, 2)}\n`);
+}
+
+const SUPERSEDE_APPROVAL = SHARING_HEX('owner approved replacing the old plugin');
+
+test('a settled supersession is a kept fact, not a degraded doctor check', async (t) => {
+  const home = doctorHome(t);
+  const oldPlugin = sharingPlugin(home, 'aaaaaaaaaaaa');
+  const newPlugin = sharingPlugin(home, 'bbbbbbbbbbbb');
+  const oldRecord = sharingRecord(oldPlugin, 'aaaaaaaaaaaa');
+  const newRecord = sharingRecord(newPlugin, 'bbbbbbbbbbbb');
+  // The exact marker `dsh-evolution-shared supersede` writes; the consumer
+  // re-applies it on every start, so a restart reproduces the same row.
+  oldRecord.supersededBy = {
+    acp: {
+      recordId: newRecord.id, sourceSha256: newPlugin.sourceSha256,
+      approvalSha256: SUPERSEDE_APPROVAL, evidenceSha256: SHARING_HEX('index snapshot'),
+      at: '2026-01-03T00:00:00.000Z',
+    },
+  };
+  const { shared, updatedAt } = writeSharingIndex(home, [oldRecord, newRecord]);
+  writeAcpConsumerState(shared, {
+    updatedAt,
+    rows: [
+      { id: oldRecord.id, status: 'disabled', reason: 'superseded-by', sourceSha256: oldRecord.sourceSha256 },
+      { id: newRecord.id, status: 'active', reason: null, sourceSha256: newRecord.sourceSha256 },
+    ],
+  });
+
+  const report = await collectDiagnostics({ dshHome: home, home: true, probe: { skipComposition: true } });
+  const check = report.checks.find((row) => row.id === 'promotion.sharing');
+  assert.equal(check.level, 'ok', JSON.stringify(check.evidence));
+  // The row stays visible evidence with the replacement it points at.
+  assert.deepEqual(check.evidence.settledInactiveConsumers, [{
+    profile: 'acp', id: oldRecord.id, status: 'disabled', reason: 'superseded-by', supersededBy: newRecord.id,
+  }]);
+  assert.doesNotMatch(JSON.stringify(check.evidence.inactiveConsumers), /superseded-by/,
+    'a settled supersession is not an actionable inactive activation');
+  assert.match(check.summary, /settled supersession marker/);
+  assert.doesNotMatch(check.summary, /inactive consumer activation/);
+  assert.doesNotMatch(check.remediation ?? '', /restart the affected consumer/i);
+  // No weakened gate: this check never offers a repair, before or after.
+  assert.equal(check.recoverable, false);
+  assert.equal(report.repairs.some((repair) => repair.check === 'promotion.sharing'), false);
+});
+
+test('an unsupported superseded-by row stays an actionable degraded activation', async (t) => {
+  const home = doctorHome(t);
+  const plugin = sharingPlugin(home, 'cccccccccccc');
+  const record = sharingRecord(plugin, 'cccccccccccc');
+  // No supersede marker in the index: the row claims a settled state it cannot
+  // prove, which is exactly the case that must keep degrading.
+  const { shared, updatedAt } = writeSharingIndex(home, [record]);
+  writeAcpConsumerState(shared, {
+    updatedAt,
+    rows: [{ id: record.id, status: 'disabled', reason: 'superseded-by', sourceSha256: record.sourceSha256 }],
+  });
+
+  const report = await collectDiagnostics({ dshHome: home, home: true, probe: { skipComposition: true } });
+  const check = report.checks.find((row) => row.id === 'promotion.sharing');
+  assert.equal(check.level, 'degraded', JSON.stringify(check.evidence));
+  assert.deepEqual(check.evidence.settledInactiveConsumers, []);
+  assert.deepEqual(check.evidence.inactiveConsumers, [{
+    profile: 'acp', id: record.id, status: 'disabled', reason: 'superseded-by',
+  }]);
+});
+
+test('a damaged consumer state is an honest operator action, not a restart', async (t) => {
+  const home = doctorHome(t);
+  const plugin = sharingPlugin(home, 'dddddddddddd');
+  const record = sharingRecord(plugin, 'dddddddddddd');
+  const { shared } = writeSharingIndex(home, [record]);
+  // A state file the consumer can never rewrite: `claimConsumerSession()`
+  // refuses to overwrite an invalid state and `dsh-evolution-shared reset`
+  // refuses it too, so a restart provably cannot repair this profile.
+  const statePath = path.join(shared, 'consumers', 'acp.json');
+  fs.writeFileSync(statePath, '{ this is not json\n');
+
+  const report = await collectDiagnostics({ dshHome: home, home: true, probe: { skipComposition: true } });
+  const check = report.checks.find((row) => row.id === 'promotion.sharing');
+  assert.equal(check.level, 'degraded', JSON.stringify(check.evidence));
+  // The fact is kept: the profile is still reported as unverified.
+  assert.deepEqual(check.evidence.unverifiedConsumers, [{ profile: 'acp', status: 'invalid' }]);
+  // The remediation has to be executable by the operator: it names the exact
+  // file the doctor read and asks for a restore-or-decide, instead of the
+  // restart the consumer refuses to honour.
+  assert.ok(check.remediation.includes(statePath), check.remediation);
+  assert.match(check.remediation, /restore it from a valid backup/i);
+  assert.match(check.remediation, /decide explicitly how to dispose of it/i);
+  assert.match(check.remediation, /a restart cannot repair/i);
+  // The provably wrong instruction is gone from both summary and remediation.
+  assert.doesNotMatch(check.remediation, /restart the consumer\(s\) with unreadable state/i);
+  assert.doesNotMatch(check.remediation, /a fresh start is needed/i);
+  assert.match(check.summary, /no restart repairs it/i);
+  assert.doesNotMatch(check.summary, /restart the affected consumer\(s\)/i);
+  // The evidence names that exact path next to the unverified status.
+  assert.equal(check.evidence.consumers.acp.statePath, statePath);
+  // This report used to contradict itself: the generic degraded preamble said
+  // "a publish after the entry started needs a restart (HMR stays off)" even
+  // here, one sentence before "a restart cannot repair them". `pendingRestart`
+  // is empty, so no restart is being requested anywhere and the generic
+  // sentence (and its preamble) must stay silent.
+  assert.deepEqual(check.evidence.pendingRestart, []);
+  assert.doesNotMatch(check.remediation, /needs a restart/i);
+  assert.doesNotMatch(check.remediation, /Read the per-profile consumer state/i);
+  // No weakened gate: a damaged state still offers no repair.
+  assert.equal(check.recoverable, false);
+  assert.equal(report.repairs.some((repair) => repair.check === 'promotion.sharing'), false);
+});
+
+// The other half of the same rule: conditionalising the preamble must not
+// delete the restart guidance where a publish really did land after the entry
+// started. The state below observed an older index, so `pendingRestart` names
+// the profile and the report has to keep asking for the restart.
+test('a consumer that loaded an older index keeps the restart guidance', async (t) => {
+  const home = doctorHome(t);
+  const plugin = sharingPlugin(home, 'eeeeeeeeeeee');
+  const record = sharingRecord(plugin, 'eeeeeeeeeeee');
+  const { shared, updatedAt } = writeSharingIndex(home, [record]);
+  writeAcpConsumerState(shared, {
+    updatedAt: '2025-12-01T00:00:00.000Z',
+    rows: [{ id: record.id, status: 'active', reason: null, sourceSha256: record.sourceSha256 }],
+  });
+
+  const report = await collectDiagnostics({ dshHome: home, home: true, probe: { skipComposition: true } });
+  const check = report.checks.find((row) => row.id === 'promotion.sharing');
+  assert.equal(check.level, 'degraded', JSON.stringify(check.evidence));
+  assert.deepEqual(check.evidence.pendingRestart, ['acp']);
+  assert.match(check.remediation, /a publish after the entry started needs a restart \(HMR stays off\)/i);
+  assert.match(check.remediation, /Restart the consumer profile\(s\) acp/);
 });

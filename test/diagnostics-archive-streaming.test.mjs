@@ -24,6 +24,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -484,5 +485,108 @@ test('a rewritten file changes the next verdict (no cross-call cache)', async ()
     assert.deepEqual(jsonlEntry(second.actual, 'rewritten.jsonl'), { name: 'rewritten.jsonl', lines: 2, invalid: 1, truncatedTail: true });
     assert.deepEqual(second.actual.evidence.problems, ['rewritten.jsonl has 1 unparsable line(s)', 'rewritten.jsonl ends with a partial line (interrupted write)']);
     assert.notDeepEqual(first.actual, second.actual);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// migration immutable evidence: bounded digest and fail-closed read errors
+// ---------------------------------------------------------------------------
+//
+// `verifyMigrationManifest` is the single decision behind both
+// `migration.manifest` and the `migration-staging-cleanup` repair, and it
+// digests every recorded `legacy-source/` file. Two properties are pinned here,
+// because a doctor run must reach a verdict on both:
+//
+//  - the digest is the module's 1 MiB chunked reader (the same one the staged
+//    copy comparison already uses), so the doctor's memory does not grow with
+//    the size of the file it is diagnosing;
+//  - an immutable evidence file the doctor cannot open is named and blocked,
+//    exactly like a non-regular one, instead of aborting the whole report.
+
+function sha256Hex(bytes) {
+  return crypto.createHash('sha256').update(bytes).digest('hex');
+}
+
+/** Write a schema-1 migration manifest whose single immutable evidence file is
+ *  `legacy-source/evidence.bin`, with the importId the importer would record. */
+function writeMigrationFixture(paths, evidenceBytes) {
+  const evidencePath = path.join(paths.dataRoot, 'legacy-source', 'evidence.bin');
+  fs.mkdirSync(path.dirname(evidencePath), { recursive: true });
+  fs.writeFileSync(evidencePath, evidenceBytes);
+  const files = [{ target: 'legacy-source/evidence.bin', sha256: sha256Hex(evidenceBytes), bytes: evidenceBytes.length }];
+  const importId = sha256Hex(JSON.stringify(files
+    .map((file) => ({ target: file.target, sha256: file.sha256, bytes: file.bytes }))
+    .sort((left, right) => String(left.target).localeCompare(String(right.target)))));
+  fs.writeFileSync(paths.migrationManifestPath, JSON.stringify({ schema: 1, importId, files, importedAt: '2026-12-14T00:00:00.000Z' }, null, 2));
+  return { evidencePath, files };
+}
+
+function migrationCheck(report) {
+  const check = report.checks.find((entry) => entry.id === 'migration.manifest');
+  assert.ok(check, 'migration.manifest is present');
+  return check;
+}
+
+async function runMigrationCheck(home, paths) {
+  return migrationCheck(await collectDiagnostics({ dshHome: home, paths, home: true, probe: { skipComposition: true } }));
+}
+
+test('immutable migration evidence is digested through the chunked reader, never one whole read', async () => {
+  await withHome(async (home, paths) => {
+    const evidenceBytes = Buffer.alloc(2 * MiB + 4096, 0x61);
+    const { evidencePath } = writeMigrationFixture(paths, evidenceBytes);
+    const size = fs.statSync(evidencePath).size;
+    assert.ok(size > 2 * MiB, 'fixture spans several 1 MiB digest chunks');
+    const probe = instrumentFileReads(evidencePath);
+    let check;
+    try {
+      check = await runMigrationCheck(home, paths);
+    } finally {
+      probe.restore();
+    }
+    assert.equal(check.level, 'ok');
+    assert.deepEqual(probe.stats.readFileSyncCalls.filter((candidate) => candidate === evidencePath), [], 'the evidence file is never materialised as one buffer');
+    assert.equal(probe.stats.bytesRead, size, 'the chunked reader covered exactly the file bytes');
+    assert.ok(probe.stats.readSyncCalls > 1, 'the digest ran in multiple forward chunks');
+    assert.deepEqual(check.evidence.evidenceChanges, []);
+    assert.deepEqual(check.evidence.unreadableEvidence, []);
+  });
+});
+
+test('an unreadable immutable evidence file blocks the manifest check instead of aborting the report', async () => {
+  await withHome(async (home, paths) => {
+    const { evidencePath } = writeMigrationFixture(paths, Buffer.from('immutable evidence bytes'));
+    const original = { readFileSync: fs.readFileSync, openSync: fs.openSync };
+    const denial = Object.assign(new Error(`EACCES: permission denied, open '${evidencePath}'`), { code: 'EACCES' });
+    let attempts = 0;
+    const deny = (file) => {
+      if (String(file) !== evidencePath) return false;
+      attempts += 1;
+      throw denial;
+    };
+    fs.openSync = function (file, ...args) {
+      deny(file);
+      return original.openSync.call(this, file, ...args);
+    };
+    fs.readFileSync = function (file, ...args) {
+      deny(file);
+      return original.readFileSync.call(this, file, ...args);
+    };
+    let check;
+    try {
+      check = await runMigrationCheck(home, paths);
+    } finally {
+      fs.openSync = original.openSync;
+      fs.readFileSync = original.readFileSync;
+    }
+    assert.ok(attempts > 0, 'the evidence file was opened');
+    assert.equal(check.level, 'blocked');
+    assert.deepEqual(check.evidence.unreadableEvidence, ['legacy-source/evidence.bin']);
+    assert.deepEqual(check.evidence.evidenceChanges, []);
+    assert.deepEqual(check.evidence.missingTargets, []);
+    assert.ok(check.evidence.problems.includes('1 immutable import evidence file(s) could not be read'), check.evidence.problems.join('; '));
+    assert.equal(check.recoverable, false, 'an unproven import never offers the staging cleanup repair');
+    assert.equal(check.repair, undefined);
+    assert.equal(check.evidence.staging.length, 0);
   });
 });
