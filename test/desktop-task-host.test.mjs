@@ -1859,6 +1859,51 @@ test('a state site that links to a valid document is unusable', { skip: process.
   assert.equal(await fsp.readFile(target, 'utf8'), valid, 'the linked document keeps its bytes');
 });
 
+// The other state read (`readState()`, used by the failure and cleanup paths)
+// goes through the same order: classify, then read. A link there would supply a
+// document from outside the channel and be replaced by the caller's next write,
+// and a FIFO would block the cleanup path for as long as it existed.
+test('the failure-path state read does not follow a link or open a FIFO', { skip: process.platform === 'win32' }, async (t) => {
+  const { home, host, channel } = harness(t);
+  await fsp.mkdir(channel.state, { recursive: true });
+  const document = `${JSON.stringify({
+    schemaVersion: SCHEMA_VERSION,
+    protocol: PROTOCOL_VERSION,
+    taskId: 'desktop-task-read-state',
+    phase: 'stable',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  }, null, 2)}\n`;
+
+  const regularId = 'desktop-task-read-state';
+  await fsp.writeFile(path.join(channel.state, `${regularId}.json`), document);
+  const readable = await host.internals.readState(regularId);
+  assert.equal(readable?.phase, 'stable', 'a regular state document is still read');
+
+  const linkedId = 'desktop-task-read-state-linked';
+  const target = path.join(home, 'outside-the-channel', `${linkedId}.json`);
+  await fsp.mkdir(path.dirname(target), { recursive: true });
+  await fsp.writeFile(target, document.replace(regularId, linkedId));
+  const link = path.join(channel.state, `${linkedId}.json`);
+  await fsp.symlink(target, link);
+  assert.equal(await host.internals.readState(linkedId), null, 'a linked state document is not read through');
+
+  const fifoId = 'desktop-task-read-state-fifo';
+  const fifo = path.join(channel.state, `${fifoId}.json`);
+  execFileSync('mkfifo', [fifo]);
+  const settled = await Promise.race([
+    host.internals.readState(fifoId).then((value) => value ?? 'null', (error) => ({ error })),
+    new Promise((resolve) => { setTimeout(() => resolve('blocked'), 1000); }),
+  ]);
+  if (settled === 'blocked') {
+    const writer = await fsp.open(fifo, 'w');
+    await writer.writeFile('');
+    await writer.close();
+  }
+  assert.notEqual(settled, 'blocked', 'the failure-path state read must not open a FIFO');
+  assert.equal(settled, 'null');
+});
+
 // Reading a state site to find out what it is blocks forever on a FIFO: the
 // open waits for a writer, so one site stopped the queue scan and every other
 // queued task with it. `lstat` answers "not a regular file" without opening
