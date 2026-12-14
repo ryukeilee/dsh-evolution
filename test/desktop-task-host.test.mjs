@@ -1658,6 +1658,56 @@ test('a malformed request becomes a durable failed state without executing tools
   assert.equal(kernel.calls.length, 0);
 });
 
+// A state document that exists but cannot be read is still that task's site. It
+// is not "no state": folding the two together re-ran the task over an unknown
+// record, and letting the read failure escape aborted the whole scan, so a
+// single damaged document stopped every other queued task from ever running.
+test('an unreadable state document cannot starve the rest of the queue', async (t) => {
+  const { home, plan, host, channel } = harness(t);
+  const damagedId = 'desktop-task-000-damaged';
+  const damagedBytes = '{"schemaVersion":1,"protocol":1,"taskId":"desk';
+  await fsp.mkdir(channel.state, { recursive: true });
+  await fsp.mkdir(channel.inbox, { recursive: true });
+  await fsp.writeFile(path.join(channel.state, `${damagedId}.json`), damagedBytes);
+  // The damaged task's own request is still queued and sorts first, so every
+  // scan meets the damaged document before it can reach any other request.
+  await fsp.writeFile(path.join(channel.inbox, `${damagedId}.json`), `${JSON.stringify({
+    ...requestFor(damagedId, plan.plan),
+    createdAt: new Date(Date.now() - 1000).toISOString(),
+  }, null, 2)}\n`);
+  const taskId = await submit(home, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId);
+  const state = await waitForState(home, taskId, (value) => value.phase === 'stable');
+  assert.equal(state.phase, 'stable');
+  assert.equal(await fsp.readFile(path.join(channel.state, `${damagedId}.json`), 'utf8'), damagedBytes,
+    'the damaged site keeps its bytes instead of being re-run or overwritten');
+});
+
+test('a state document this build cannot read is neither re-run nor overwritten', async (t) => {
+  const { home, plan, kernel, host, channel } = harness(t);
+  const taskId = 'desktop-task-unknown-schema';
+  await fsp.mkdir(channel.state, { recursive: true });
+  // A durable record written by a build this one cannot read (for example after
+  // a downgrade). Its phase looks terminal, so treating it as "absent" proposed,
+  // trialed and re-ran the task and replaced the record with a fresh `accepted`.
+  const unknown = `${JSON.stringify({
+    schemaVersion: SCHEMA_VERSION + 1,
+    protocol: PROTOCOL_VERSION,
+    taskId,
+    phase: 'stable',
+    updatedAt: new Date().toISOString(),
+    result: { summary: 'committed by a build this one cannot read', stable: true },
+  }, null, 2)}\n`;
+  await fsp.writeFile(path.join(channel.state, `${taskId}.json`), unknown);
+  await submit(home, plan, taskId);
+  await host.start();
+  await new Promise((resolve) => { setTimeout(resolve, 150); });
+  assert.deepEqual(kernel.calls, [], 'a task whose state this build cannot read is not re-run');
+  assert.equal(await fsp.readFile(path.join(channel.state, `${taskId}.json`), 'utf8'), unknown,
+    'the unreadable record keeps its bytes instead of becoming a fresh accepted state');
+});
+
 test('Desktop workload mounts the official preset, executes baseline before Trial, and replays acceptance in Canary', async (t) => {
   const home = temporary(t);
   const plan = planFor(mintTaskId());
