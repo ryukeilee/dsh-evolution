@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -107,6 +108,52 @@ test('pending legacy promotion fails closed and preserves source', async () => {
   await fs.writeFile(path.join(f.source, '.evolution-promotion/journal.json'), JSON.stringify({ phase: 'canary-observing' }));
   await assert.rejects(importEvolutionData({ presetSnapshot: f.source, destination: f.destination }), /explicit recovery/);
   await assert.rejects(fs.access(f.destination), { code: 'ENOENT' });
+});
+
+test('a payload file is therefore hashed and copied in bounded chunks, never read whole', async () => {
+  // The importer used to read every source file into memory when it scanned the
+  // snapshot, and to read it again - the source and the staged copy - when it
+  // verified what it had written. Peak memory therefore scaled with the largest
+  // file in the snapshot, and a legacy knowledge file has no size limit. Nothing
+  // needs those bytes: the manifest records a payload's sha256 and its byte count
+  // only, so both the digest and the copy are streamed. A whole-file read of a
+  // payload path is refused here so the bounded behaviour cannot silently come
+  // back while the import still reports success.
+  const f = await fixture();
+  const payload = path.join(f.source, 'knowledge', 'large.bin');
+  const payloadBytes = Buffer.alloc(3 * 1024 * 1024, 0x41);
+  await fs.writeFile(payload, payloadBytes);
+  const stagedCopy = path.join(f.destination, 'legacy-source/preset/knowledge/large.bin');
+  const wholeFileReads = [];
+  const originalReadFile = fs.readFile;
+  fs.readFile = async function trackedReadFile(target, ...rest) {
+    wholeFileReads.push(String(target));
+    return originalReadFile.call(fs, target, ...rest);
+  };
+  let first;
+  let second;
+  try {
+    first = await importEvolutionData({ presetSnapshot: f.source, destination: f.destination });
+    // The repeat import re-verifies the immutable evidence it already published,
+    // which is the other place the whole file used to be read.
+    second = await importEvolutionData({ presetSnapshot: f.source, destination: f.destination });
+  } finally { fs.readFile = originalReadFile; }
+  assert.equal(first.status, 'imported');
+  assert.equal(second.status, 'already-imported');
+  // The reads that must keep happening are the small JSON metadata documents.
+  assert.ok(wholeFileReads.some((target) => target.endsWith('evolution-memory.json')),
+    'the metadata documents are still read as documents');
+  assert.deepEqual(wholeFileReads.filter((target) => target.endsWith('large.bin')), [],
+    'a payload file must be digested and copied in bounded chunks, never read whole');
+  // Bounded reading must not weaken the result: the staged bytes and the
+  // recorded identity are exactly the source's.
+  assert.deepEqual(await fs.readFile(stagedCopy), payloadBytes);
+  const manifest = JSON.parse(await fs.readFile(path.join(f.destination, 'migration-manifest.json'), 'utf8'));
+  const record = manifest.files.find((file) => file.target === 'legacy-source/preset/knowledge/large.bin');
+  assert.deepEqual({ sha256: record.sha256, bytes: record.bytes }, {
+    sha256: crypto.createHash('sha256').update(payloadBytes).digest('hex'),
+    bytes: payloadBytes.length,
+  });
 });
 
 test('a preset that never archived an experiment imports without an archive root', async () => {

@@ -4,6 +4,72 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+// A legacy snapshot is user data of unknown size: one knowledge file can be
+// arbitrarily large, so neither hashing nor copying may read a payload file
+// whole. The manifest records only a payload's sha256 and its byte count, so the
+// bytes themselves are never needed after they are digested.
+const CHUNK_BYTES = 1024 * 1024;
+
+/** Hash a regular file and count it, without retaining its contents. */
+async function digestFile(target) {
+  const handle = await fs.open(target, 'r');
+  const sha = crypto.createHash('sha256');
+  const buffer = Buffer.allocUnsafe(CHUNK_BYTES);
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, CHUNK_BYTES, null);
+      if (bytesRead === 0) break;
+      sha.update(buffer.subarray(0, bytesRead));
+      bytes += bytesRead;
+    }
+  } finally { await handle.close(); }
+  return { sha256: sha.digest('hex'), bytes };
+}
+
+/** Write every byte of `bytes`, so a short write cannot pass for a full copy. */
+async function writeFully(handle, bytes) {
+  let offset = 0;
+  while (offset < bytes.length) {
+    const { bytesWritten } = await handle.write(bytes, offset, bytes.length - offset, null);
+    if (!bytesWritten) throw new Error('Import write made no progress');
+    offset += bytesWritten;
+  }
+}
+
+/**
+ * Copy `source` to a new `output` while hashing the bytes actually read.
+ *
+ * The digest therefore describes the copy, not a separate earlier read: the
+ * source is opened once, its bytes are never held, and the caller still compares
+ * this digest and a read-back of `output` against the digest recorded when the
+ * source was scanned. `O_NOFOLLOW` keeps the scan's symlink refusal in force at
+ * copy time, so a source swapped for a link is refused instead of followed.
+ */
+async function copyWithDigest(source, output) {
+  let input;
+  try { input = await fs.open(source, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)); }
+  catch (error) {
+    if (error?.code === 'ELOOP') throw new Error(`Source symlink refused: ${source}`);
+    throw error;
+  }
+  let target;
+  try {
+    target = await fs.open(output, 'wx', 0o600);
+    const sha = crypto.createHash('sha256');
+    const buffer = Buffer.allocUnsafe(CHUNK_BYTES);
+    for (;;) {
+      const { bytesRead } = await input.read(buffer, 0, CHUNK_BYTES, null);
+      if (bytesRead === 0) break;
+      sha.update(buffer.subarray(0, bytesRead));
+      await writeFully(target, buffer.subarray(0, bytesRead));
+    }
+    return sha.digest('hex');
+  } finally {
+    if (target) await target.close();
+    await input.close();
+  }
+}
 const HELP = `Usage: node scripts/import-evolution-data.mjs <preset-snapshot> <destination> [dockyard-snapshot]
 
   <preset-snapshot>     read-only legacy preset snapshot directory
@@ -70,9 +136,14 @@ export async function importEvolutionData({ presetSnapshot, dockyardSnapshot, de
     if (stat.isDirectory()) {
       for (const name of (await fs.readdir(source)).sort()) await add(path.join(source, name), path.join(target, name));
     } else if (stat.isFile()) {
-      const bytes = await fs.readFile(source);
-      if (files.has(target) && !files.get(target).bytes.equals(bytes)) throw new Error(`Import target collision: ${target}`);
-      files.set(target, { source, bytes, sha256: hash(bytes) });
+      const digest = await digestFile(source);
+      // A collision is two sources claiming one target with different content.
+      // Content equality is decided by (sha256, size), which is the same
+      // identity the manifest records and `importId` is built from; the bytes
+      // used to be compared directly only because they were already in memory.
+      const prior = files.get(target);
+      if (prior && (prior.sha256 !== digest.sha256 || prior.bytes !== digest.bytes)) throw new Error(`Import target collision: ${target}`);
+      files.set(target, { source, sha256: digest.sha256, bytes: digest.bytes });
     } else throw new Error(`Unsupported source: ${source}`);
   }
   const memory = JSON.parse(await fs.readFile(path.join(presetSnapshot, 'knowledge/evolution-memory.json'), 'utf8'));
@@ -104,7 +175,7 @@ export async function importEvolutionData({ presetSnapshot, dockyardSnapshot, de
     if (!state.evolution || !state.desiredState || Object.keys(state).some(k => !['schema', 'evolution', 'desiredState'].includes(k))) throw new Error('Dockyard snapshot must contain only approved Evolution partitions');
     await add(path.resolve(dockyardSnapshot), 'dockyard');
   }
-  const manifestFiles = [...files.entries()].map(([target, value]) => ({ target, sha256: value.sha256, bytes: value.bytes.length })).sort((a, b) => a.target.localeCompare(b.target));
+  const manifestFiles = [...files.entries()].map(([target, value]) => ({ target, sha256: value.sha256, bytes: value.bytes })).sort((a, b) => a.target.localeCompare(b.target));
   const importId = hash(JSON.stringify(manifestFiles));
   const manifestPath = path.join(destination, 'migration-manifest.json');
   // The completion state of the destination, read as one decision: a matching
@@ -117,7 +188,7 @@ export async function importEvolutionData({ presetSnapshot, dockyardSnapshot, de
       // The active memory may legitimately evolve. Verify immutable source copies,
       // but do not overwrite current runtime data on an idempotent repeat.
       for (const file of existing.files.filter(file => file.target.startsWith('legacy-source/'))) {
-        if (hash(await fs.readFile(path.join(destination, file.target))) !== file.sha256) throw new Error(`Immutable import evidence changed: ${file.target}`);
+        if ((await digestFile(path.join(destination, file.target))).sha256 !== file.sha256) throw new Error(`Immutable import evidence changed: ${file.target}`);
       }
       return { status: 'already-imported', importId, files: existing.files.length };
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -158,8 +229,11 @@ export async function importEvolutionData({ presetSnapshot, dockyardSnapshot, de
     for (const [target, value] of files) {
       const output = path.join(stage, target);
       await fs.mkdir(path.dirname(output), { recursive: true, mode: 0o700 });
-      await fs.writeFile(output, value.bytes, { flag: 'wx', mode: 0o600 });
-      if (hash(await fs.readFile(output)) !== value.sha256 || hash(await fs.readFile(value.source)) !== value.sha256) throw new Error(`Import changed or failed verification: ${target}; staging preserved at ${stage}`);
+      // Both sides of the comparison are read in bounded chunks: the digest of
+      // the copy (`copied`) and a read-back of what actually landed (`written`).
+      const copied = await copyWithDigest(value.source, output);
+      const written = (await digestFile(output)).sha256;
+      if (copied !== value.sha256 || written !== value.sha256) throw new Error(`Import changed or failed verification: ${target}; staging preserved at ${stage}`);
     }
     await fs.writeFile(path.join(stage, 'migration-manifest.json'), JSON.stringify({ schema: 1, importId, importedAt: new Date().toISOString(), files: manifestFiles,
       boundaries: ['No legacy journal/ownership activation', 'No legacy promoted code execution', 'No old environment writes', 'Dockyard data preserved, engine integration pending'] }, null, 2), { flag: 'wx', mode: 0o600 });
