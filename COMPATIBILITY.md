@@ -57,18 +57,23 @@ clause, while `0.3.0-rc.2` changed the executor message to ``unknown tool
 optional rendered `Error: ` prefix, no other preface or trailing text), bound to
 the exact tool name and, when present, the same `ToolNotFoundError` / `UNKNOWN_TOOL`
 classification; an ordinary tool error that quotes either sentence keeps its own
-path. Both call sites also handle both official `run_code` result projections
-observed on verified hosts: older hosts return the program completion inside
-`{ logs, result? }`, while `0.3.0-rc.2` executes programs with
-`discardCompletion: true` and returns only `{ logs, outputTruncated?, sandbox? }`
-(no `result`). The wrapper programs still return their completion object for
-older hosts and also emit one tagged JSON record through the runtime's captured
-output (`inspect`, with `console.log` as the fallback); `ptcWrappedEnvelope`
-prefers a legacy `result` wrapper when present and otherwise reads the tagged
-record from `logs`. A missing or malformed projection surfaces as a failed task
-or a failed probe sample, never as a silent native fallback or a guessed value.
-The wrapper programs are TypeScript, matching the self-evolution preset; a
-Python PTC flavor is outside this fix.
+path. Both call sites accept the two official `run_code` runtime program formats
+observed on verified hosts: the function-body format and `0.3.0-rc.2`'s default
+`persistent-in-memory` scoped-REPL (whose runtime rejects a top-level `return`
+with `Return statement is not allowed here`). The wrapper programs are
+statement-only async IIFEs (`await (async () => { ... })();`) with no top-level
+`return` and no top-level lexical declarations, so they execute in both formats
+and repeated runs in one persistent scoped-REPL session do not redeclare
+bindings. The value travels through one tagged JSON record emitted via the
+official captured-output binding (`inspect`, with `console.log` as the fallback)
+and returned in `{ logs, outputTruncated?, sandbox? }`; the 0.3.3 programs do not
+rely on program completion. `ptcWrappedEnvelope` still prefers a legacy `result`
+wrapper when present and otherwise parses the tagged record from `logs` with the
+existing line-start marker, own-control-field and fail-closed rules. A missing or
+malformed projection surfaces as a failed task or a failed probe sample, never
+as a silent native fallback or a guessed value. The wrapper programs are
+TypeScript, matching the self-evolution preset; a Python PTC flavor is outside
+this fix.
 
 | Component | Range |
 | --- | --- |
@@ -117,7 +122,7 @@ bytes it installed. `npm run pack:check` and `test/release-pin.test.mjs` keep th
 two records apart instead of comparing every file to the pin: a host the pin
 verified must still describe the pinned artifact (content *and* bytes), while a
 host the pin never covered must describe the content this tree builds, because an
-older build's record proves nothing about this one. `0.3.2` pins all ten
+older build's record proves nothing about this one. `0.3.3` pins all ten
 declared hosts, so no host uses the second lane today; it exists for the next
 host a development tree adds, before the pin that covers it is cut.
 The split is `release/manifest.json#verifiedHosts`, so it moves only when a new
@@ -198,9 +203,9 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --cro
 ```
 The recorded run is `docs/evidence/cross-entry-0.3.0-rc.1.json`; the same
 scenario also has a `0.2.2-rc.5` record (`docs/evidence/cross-entry-0.2.2-rc.5.json`).
-Those cross-entry records belong to the `0.3.0` pinned artifact; `0.3.1` and
-`0.3.2` do not re-run `--cross-entry` and record only the ten base host
-acceptances.
+Those cross-entry records belong to the `0.3.0` pinned artifact; `0.3.1`,
+`0.3.2` and `0.3.3` do not re-run `--cross-entry` and record only the ten base
+host acceptances.
 
 ### Verified compatibility matrix
 
@@ -508,7 +513,7 @@ on the machine used for the `0.3.0` release is `0.2.2-rc.5`, so
 `docs/evidence/desktop-builtin-cli-0.2.2-rc.5-dsh-evolution-0.3.0.json` proves
 that the `0.3.0` release installs on that runtime with no exemption — it does
 **not** prove anything about a `0.3.0-rc.1` / `0.3.0-rc.2` Desktop build, and
-`0.3.1` and `0.3.2` do not add a new Desktop run. The Desktop CLI resolves host modules
+`0.3.1`, `0.3.2` and `0.3.3` do not add a new Desktop run. The Desktop CLI resolves host modules
 from its own asar-packed runtime, so on that path `host.modules` stays
 `not-evaluated` (`host-package-root-unavailable`) and `host.composition` stays
 `not-evaluated` (profile not fully initialized); the ten
