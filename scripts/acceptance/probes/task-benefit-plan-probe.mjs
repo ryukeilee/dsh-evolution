@@ -6,6 +6,8 @@
 // acceptance can prove the target came from real recorded losses rather than
 // from a fixture the harness chose in advance. It never proposes or promotes.
 import fs from 'node:fs';
+import { isPtcDirectCallRefusalText } from '../lib/ptc-refusal-match.js';
+import { PTC_WRAPPED_VALUE, ptcLogRecordProgram, ptcWrappedEnvelope } from '../../../lib/ptc-transport.js';
 
 export const inject = ['tools', 'agents', 'agentPresets'];
 
@@ -17,7 +19,7 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
  * transport the Desktop task host uses; the receipt still comes from the real
  * evolution_plan result and records which transport was used.
  */
-async function callPlan(ctx, agent) {
+export async function callPlan(ctx, agent) {
   const direct = await ctx.tools.execute({
     agent,
     signal: AbortSignal.timeout(120_000),
@@ -25,8 +27,14 @@ async function callPlan(ctx, agent) {
   });
   const result = direct.results?.find((row) => row.callId === 'plan')?.result;
   const message = String(result?.error?.message ?? result?.error?.info?.message ?? '');
-  if (result?.isError && /only `?run_code`? is callable directly/i.test(message)) {
-    const program = 'return { __plan: await tools["evolution_plan"]({ limit: 5 }) };';
+  if (result?.isError === true && isPtcDirectCallRefusalText('evolution_plan', message)) {
+    const argumentsJson = JSON.stringify({ limit: 5 });
+    const program = [
+      `const args = JSON.parse(${JSON.stringify(argumentsJson)});`,
+      'const __dshEvolutionPlan = await tools["evolution_plan"](args);',
+      ptcLogRecordProgram(`{ ${JSON.stringify(PTC_WRAPPED_VALUE)}: true, kind: "kernel", present: __dshEvolutionPlan !== undefined, value: __dshEvolutionPlan === undefined ? null : __dshEvolutionPlan }`),
+      `return { ${JSON.stringify(PTC_WRAPPED_VALUE)}: __dshEvolutionPlan };`,
+    ].join('\n');
     const wrapped = await ctx.tools.execute({
       agent,
       signal: AbortSignal.timeout(120_000),
@@ -36,7 +44,14 @@ async function callPlan(ctx, agent) {
     if (!wrappedResult || wrappedResult.isError) {
       throw new Error(`evolution_plan failed through run_code: ${JSON.stringify(wrappedResult?.error ?? null).slice(0, 400)}`);
     }
-    return { value: wrappedResult.value?.result?.__plan, transport: 'run_code' };
+    // Older hosts return the completion inside the result envelope; rc.2
+    // discards it and returns only captured logs, so read both through the
+    // shared transport wrapper.
+    const envelope = ptcWrappedEnvelope(wrappedResult.value);
+    if (envelope === null || !Object.hasOwn(envelope, PTC_WRAPPED_VALUE)) {
+      throw new Error('evolution_plan failed through run_code: the transport returned no wrapped plan');
+    }
+    return { value: envelope[PTC_WRAPPED_VALUE], transport: 'run_code' };
   }
   if (!result || result.isError) throw new Error(`evolution_plan failed: ${JSON.stringify(result?.error ?? null).slice(0, 400)}`);
   return { value: result.value, transport: 'direct' };

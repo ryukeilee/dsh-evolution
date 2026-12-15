@@ -39,6 +39,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { readToolCatalogue } from '../../../lib/cordis-compat.js';
+import { PTC_WRAPPED_VALUE, ptcLogRecordProgram, ptcWrappedEnvelope } from '../../../lib/ptc-transport.js';
+import { isPtcDirectCallRefusalText } from '../lib/ptc-refusal-match.js';
 
 export const inject = ['tools'];
 
@@ -164,6 +166,24 @@ export function apply(ctx) {
   // A file-receipt entry (Desktop, ACP) owns no IPC channel: `process.send` there
   // would inject a foreign message into the host's own parent/child protocol.
   if (!output) process.send?.({ ready: true });
+}
+
+/**
+ * The official `run_code` program used when a direct revalidation tool call is
+ * refused by a PTC root: re-issue the identical call through the SDK binding
+ * and carry the value home under the shared sentinel, both in the legacy
+ * completion object and in the tagged captured-output record for `0.3.0-rc.2`.
+ * Arguments are parsed inside the program so an own `__proto__` key reaches the
+ * tool as its own data property.
+ */
+export function revalidationRunCodeProgram(toolName, args) {
+  const argumentsJson = JSON.stringify(args ?? {});
+  return [
+    `const args = JSON.parse(${JSON.stringify(argumentsJson)});`,
+    `const __dshEvolutionRevalidationValue = await tools[${JSON.stringify(toolName)}](args);`,
+    ptcLogRecordProgram(`{ ${JSON.stringify(PTC_WRAPPED_VALUE)}: true, kind: "kernel", present: __dshEvolutionRevalidationValue !== undefined, value: __dshEvolutionRevalidationValue === undefined ? null : __dshEvolutionRevalidationValue }`),
+    `return { ${JSON.stringify(PTC_WRAPPED_VALUE)}: __dshEvolutionRevalidationValue };`,
+  ].join('\n');
 }
 
 export async function runConsumerProbe(ctx) {
@@ -336,6 +356,39 @@ export async function runConsumerProbe(ctx) {
       const value = await definition.execute(call.arguments ?? {}, { agent, signal });
       return { isError: false, text: JSON.stringify(value) };
     };
+    // A PTC root exposes only `run_code`; the refused direct call is re-issued
+    // inside a program through the same official pipeline, mirroring the
+    // production transport. The shared tagged record travels through captured
+    // output (`inspect`, with a `console.log` fallback when that binding is
+    // absent), so older result-envelope hosts and rc.2 logs-only hosts both
+    // recover the exact value. Arguments are parsed inside the program so an
+    // own `__proto__` key reaches the tool as its own data property.
+    const runCodeCall = async (call, id) => {
+      const program = revalidationRunCodeProgram(call.name, call.arguments);
+      const executed = await ctx.tools.execute({
+        agent,
+        signal,
+        calls: [{
+          type: 'tool_call',
+          id: `${id}:run_code`,
+          name: 'run_code',
+          arguments: JSON.stringify({ code: program, description: `revalidation ${call.name}` }),
+        }],
+      });
+      const row = Array.isArray(executed?.results) ? executed.results[0]?.result : null;
+      if (row?.isError === true) {
+        return {
+          isError: true,
+          text: textOf(row),
+          code: row?.code ?? row?.error?.info?.code ?? row?.error?.code ?? null,
+        };
+      }
+      const wrapped = ptcWrappedEnvelope(row?.value);
+      if (wrapped === null || !Object.hasOwn(wrapped, PTC_WRAPPED_VALUE)) {
+        return { isError: true, text: 'run_code fallback returned no wrapped value', code: 'E_REVALIDATION_RUN_CODE_ENVELOPE' };
+      }
+      return { isError: false, text: JSON.stringify(wrapped[PTC_WRAPPED_VALUE]) };
+    };
     const results = [];
     for (let index = 0; index < calls.length; index += 1) {
       const call = calls[index];
@@ -350,9 +403,9 @@ export async function runConsumerProbe(ctx) {
         });
         const row = Array.isArray(executed?.results) ? executed.results[0]?.result : null;
         const text = textOf(row);
-        if (row?.isError === true && /only `run_code` is callable directly/i.test(text)) {
-          path = 'registry-definition';
-          outcome = await registryCall(call);
+        if (row?.isError === true && isPtcDirectCallRefusalText(call.name, text)) {
+          path = 'run-code';
+          outcome = await runCodeCall(call, id);
         } else {
           outcome = { isError: row?.isError === true, text, code: row?.code ?? row?.error?.info?.code ?? row?.error?.code ?? null };
         }

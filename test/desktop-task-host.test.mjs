@@ -683,6 +683,61 @@ test('a PTC preset routes kernel calls through the official run_code transport',
   assert.ok(kernel.calls.some((call) => call.name === 'evolution_measure'), 'the kernel received the measurement through the wrapper');
 });
 
+test('a 0.3.0-rc.2 PTC refusal routes kernel calls through the official run_code transport', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  const ctx = fakeCtx(kernel, plan, {
+    run_code: { execute: async () => { throw new Error('run_code must be dispatched through the tools pipeline'); } },
+  });
+  const transportCalls = [];
+  ctx.tools.execute = async (input) => {
+    const results = [];
+    for (const call of input.calls) {
+      transportCalls.push(call.name);
+      if (call.name !== 'run_code') {
+        // Exact refusal projected by the 0.3.0-rc.2 PTC executor.
+        results.push({ callId: call.id, result: { isError: true, error: {
+          message: `Error: unknown tool "${call.name}"; tools you can call directly: run_code`,
+          info: { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' },
+        } } });
+        continue;
+      }
+      const parsed = JSON.parse(call.arguments);
+      const match = /const args = JSON\.parse\(("(?:[^"\\]|\\.)*")\);[\s\S]*?tools\[("(?:[^"\\]|\\.)*")\]\(args\)/.exec(parsed.code);
+      assert.ok(match, 'the wrapper prepares arguments as JSON text and calls through the SDK');
+      const name = JSON.parse(match[2]);
+      const args = JSON.parse(JSON.parse(match[1]));
+      const tool = ctx.tools.get(name);
+      assert.ok(tool, `the wrapper names a registered tool: ${name}`);
+      const logs = [];
+      const inspect = (text) => { logs.push(String(text) + '\n'); };
+      const tools = {
+        [name]: async (callArgs) => {
+          assert.equal(isVerificationCall({ agent: input.agent, rootCallId: call.id, callId: 'nested' }), true);
+          return tool.execute(callArgs, { agent: input.agent, signal: input.signal });
+        },
+      };
+      const run = new Function('tools', 'inspect', '"use strict"; return (async () => {\n' + parsed.code + '\n})()');
+      await run(tools, inspect);
+      // 0.3.0-rc.2 discards the completion and returns only { logs, sandbox }.
+      results.push({ callId: call.id, result: { isError: false, value: { logs, sandbox: { mode: 'workspace-write', denied: false, enforcement: 'full' } } } });
+    }
+    return { results, additionalContexts: [], concluded: false };
+  };
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId);
+  const state = await waitForState(home, taskId, (value) => value.phase === 'stable');
+  assert.equal(state.phase, 'stable');
+  assert.ok(transportCalls.includes('run_code'), 'the PTC transport was used');
+  assert.ok(kernel.calls.some((call) => call.name === 'evolution_propose'), 'the kernel received the proposal through the wrapper');
+  assert.ok(kernel.calls.some((call) => call.name === 'evolution_trial'), 'the kernel received the trial through the wrapper');
+  assert.ok(kernel.calls.some((call) => call.name === 'evolution_measure'), 'the kernel received the measurement through the wrapper');
+});
+
 test('a run_code transport failure is surfaced with the kernel error code', async (t) => {
   const home = temporary(t);
   const plan = planFor(mintTaskId());
@@ -704,6 +759,29 @@ test('a run_code transport failure is surfaced with the kernel error code', asyn
   await host.start();
   const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
   assert.equal(state.error.code, 'E_EVOLUTION_INNER');
+});
+
+test('a logs-only run_code result without a tagged record fails instead of being read as the tool value', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const kernel = fakeKernel();
+  const ctx = fakeCtx(kernel, plan, { run_code: { execute: async () => ({}) } });
+  ctx.tools.execute = async (input) => {
+    const call = input.calls[0];
+    if (call.name === 'run_code') {
+      return { results: [{ callId: call.id, result: { isError: false, value: { logs: ['unrelated output\n'], sandbox: { mode: 'workspace-write' } } } }] };
+    }
+    return { results: [{ callId: call.id, result: { isError: true, error: {
+      message: 'unknown tool "evolution_runtime_inspect"; tools you can call directly: run_code',
+      info: { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' },
+    } } }] };
+  };
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(state.error.code, 'E_DESKTOP_TOOL_RESULT');
 });
 
 test('a run_code result without the sentinel fails instead of being read as the tool value', async (t) => {
@@ -772,6 +850,29 @@ test('an ordinary tool error that quotes the refusal phrase keeps its own path',
   const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
   assert.equal(state.error.code, 'E_QUOTED_POLICY');
   assert.equal(runCodeCalls, 0);
+});
+
+test('an ordinary error quoting the complete refusal sentence for the same tool keeps its path', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const kernel = fakeKernel();
+  const ctx = fakeCtx(kernel, plan, { run_code: { execute: async () => ({}) } });
+  let runCodeCalls = 0;
+  ctx.tools.execute = async (input) => {
+    const call = input.calls[0];
+    if (call.name === 'run_code') runCodeCalls += 1;
+    return { results: [{ callId: call.id, result: { isError: true, error: {
+      code: 'E_QUOTED_POLICY',
+      message: `policy quoted refusal: unknown tool "${call.name}"; tools you can call directly: run_code`,
+    } } }] };
+  };
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(state.error.code, 'E_QUOTED_POLICY');
+  assert.equal(runCodeCalls, 0, 'a quoted sentence is never retried through run_code');
 });
 
 test('a proven-recovered promotion failure fails the task without wedging the queue', async (t) => {

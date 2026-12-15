@@ -126,7 +126,7 @@ async function createHarness(t, name, options = {}) {
   // A PTC preset refuses every direct call except run_code and exposes the rest
   // only as SDK bindings inside a program. The fake parses the same wrapper the
   // producer builds and maps a thrown inner call to the program's caught shape.
-  const runProgram = (call) => {
+  const runProgram = async (call, useLogTransport) => {
     const program = JSON.parse(call.arguments).code;
     const binding = /if \(typeof tools\[("(?:[^"\\]|\\.)*")\] !== "function"\)/.exec(program);
     const parsed = /const args = JSON\.parse\(("(?:[^"\\]|\\.)*")\);/.exec(program);
@@ -137,14 +137,42 @@ async function createHarness(t, name, options = {}) {
     const wrapped = inner.isError === true
       ? { [PTC_WRAPPED_VALUE]: true, ok: false }
       : { [PTC_WRAPPED_VALUE]: true, ok: true, value: inner.value };
-    return { logs: [], result: wrapped };
+    if (useLogTransport !== true) return { logs: [], result: wrapped };
+    // 0.3.0-rc.2 discards the completion and returns only the captured logs;
+    // execute the real generated program against the fake SDK binding.
+    const logs = [];
+    const tools = {
+      [name]: async () => {
+        if (inner.isError === true) throw new Error('tool failed');
+        return inner.value;
+      },
+    };
+    const inspect = (text) => { logs.push(String(text) + '\n'); };
+    const run = new Function('tools', 'inspect', '"use strict"; return (async () => {\n' + program + '\n})()');
+    await run(tools, inspect);
+    return { logs, sandbox: { mode: 'workspace-write', denied: false, enforcement: 'full' } };
   };
   const execute = async ({ calls: batch }) => {
     const call = batch[0];
     calls.push({ name: call.name, arguments: call.arguments, id: call.id });
     if (options.ptc === true && call.name !== 'run_code') {
+      if (options.ptcQuotedRefusal === true) {
+        return { results: [{ callId: call.id, result: { isError: true, error: {
+          code: 'E_QUOTED_POLICY',
+          message: 'policy quoted refusal: unknown tool "' + call.name + '"; tools you can call directly: run_code',
+        } } }] };
+      }
+      if (options.ptcOrdinaryFailure === true) {
+        return { results: [{ callId: call.id, result: { isError: true, error: {
+          code: 'E_TARGET_FAILED',
+          message: 'the tool executed and failed',
+        } } }] };
+      }
+      const message = options.ptcWording === 'rc2'
+        ? 'unknown tool "' + call.name + '"; tools you can call directly: run_code'
+        : 'unknown tool "' + call.name + '": only \u0060run_code\u0060 is callable directly \u2014 call \u0060' + call.name + '\u0060 from inside a \u0060run_code\u0060 program instead';
       return { results: [{ callId: call.id, result: { isError: true, error: {
-        message: 'unknown tool "' + call.name + '": only \u0060run_code\u0060 is callable directly \u2014 call \u0060' + call.name + '\u0060 from inside a \u0060run_code\u0060 program instead',
+        message,
         info: { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' },
       } } }] };
     }
@@ -154,7 +182,7 @@ async function createHarness(t, name, options = {}) {
     const result = options.ptc === true
       ? { isError: false, value: options.ptcBroken === true
         ? { logs: [], result: { unrelated: true } }
-        : runProgram(call) }
+        : await runProgram(call, options.ptcLogTransport === true) }
       : runStep(call);
     return { results: [{ callId: call.id, result }] };
   };
@@ -505,6 +533,42 @@ test('a PTC preset carries a measured workflow step through run_code and keeps t
   assert.equal(measurement.observation.probe.comparison.benefit, true);
   assert.ok(measurement.observation.probe.samples.baseline.every((row) => row.transport === 'run_code'));
   assert.ok(measurement.observation.probe.samples.candidate.every((row) => row.transport === 'run_code'));
+});
+
+test('a 0.3.0-rc.2 PTC refusal is re-issued through run_code and measured', async (t) => {
+  const h = await createHarness(t, 'ptc-rc2-refusal', { ptc: true, ptcWording: 'rc2', ptcLogTransport: true });
+  seedFailures(h.store, TARGET, 3);
+  const experimentId = await proposeExperiment(h, { benefitModel: { kind: 'workflow' } });
+  const scenario = workflowScenario(5);
+  h.state.targetWrongValue = true;
+  const baseline = await runBaseline(h, experimentId, scenario);
+  assert.equal(baseline.baseline.errors, 5);
+  assert.deepEqual(baseline.baseline.transports, { direct: 0, run_code: 10 });
+  assert.equal(baseline.baseline.transportFailed, false);
+  assert.equal(baseline.baseline.unmeasured, false);
+  const targetCodes = baseline.samples.filter((row) => row.role === 'target').map((row) => row.code);
+  assert.ok(targetCodes.every((code) => code === 'E_EVOLUTION_PROBE_INCORRECT'), `unexpected target codes: ${targetCodes.join(', ')}`);
+  assert.ok(!targetCodes.includes('UNKNOWN_TOOL'));
+});
+
+test('a non-refusal error quoting the complete refusal sentence for the same tool is not re-issued through run_code', async (t) => {
+  const h = await createHarness(t, 'ptc-quoted-refusal', { ptc: true, ptcQuotedRefusal: true });
+  seedFailures(h.store, TARGET, 3);
+  const experimentId = await proposeExperiment(h, { benefitModel: { kind: 'workflow' } });
+  const baseline = await runBaseline(h, experimentId, workflowScenario(5));
+  assert.equal(h.calls.some((call) => call.name === 'run_code'), false, 'a quoted policy sentence must never trigger run_code');
+  assert.ok(baseline.samples.every((row) => row.transport === 'direct'));
+  assert.ok(baseline.baseline.errors > 0);
+});
+
+test('an ordinary executed tool failure under PTC is never re-issued through run_code', async (t) => {
+  const h = await createHarness(t, 'ptc-ordinary-failure', { ptc: true, ptcOrdinaryFailure: true });
+  seedFailures(h.store, TARGET, 3);
+  const experimentId = await proposeExperiment(h, { benefitModel: { kind: 'workflow' } });
+  const baseline = await runBaseline(h, experimentId, workflowScenario(5));
+  assert.equal(h.calls.some((call) => call.name === 'run_code'), false, 'an executed failure must never be retried');
+  assert.ok(baseline.samples.every((row) => row.transport === 'direct'));
+  assert.ok(baseline.baseline.errors > 0);
 });
 
 test('a malformed PTC wrapper is reported as a transport failure, never as a successful step', async (t) => {
