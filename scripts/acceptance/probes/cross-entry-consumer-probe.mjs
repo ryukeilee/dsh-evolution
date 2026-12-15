@@ -339,13 +339,17 @@ export async function runConsumerProbe(ctx) {
     };
     // A PTC root exposes only `run_code`; the refused direct call is re-issued
     // inside a program through the same official pipeline, mirroring the
-    // production transport. Arguments are parsed inside the program so an own
+    // production transport. `0.3.0-rc.2` discards the program completion and
+    // returns only `{ logs, outputTruncated?, sandbox? }`, so the tool value is
+    // surfaced through the official `inspect(...)` projection: an unchanged
+    // tool result renders its declared text-only output (JSON for the promoted
+    // revalidation tools). Arguments are parsed inside the program so an own
     // `__proto__` key reaches the tool as its own data property.
     const runCodeCall = async (call, id) => {
       const argumentsJson = JSON.stringify(call.arguments ?? {});
       const program = [
         `const args = JSON.parse(${JSON.stringify(argumentsJson)});`,
-        `return { __dshEvolutionRevalidationValue: await tools[${JSON.stringify(call.name)}](args) };`,
+        `inspect(await tools[${JSON.stringify(call.name)}](args));`,
       ].join('\n');
       const executed = await ctx.tools.execute({
         agent,
@@ -365,11 +369,14 @@ export async function runConsumerProbe(ctx) {
           code: row?.code ?? row?.error?.info?.code ?? row?.error?.code ?? null,
         };
       }
-      const wrapped = row?.value && typeof row.value === 'object' ? row.value.result : undefined;
-      if (!wrapped || typeof wrapped !== 'object' || !Object.hasOwn(wrapped, '__dshEvolutionRevalidationValue')) {
-        return { isError: true, text: 'run_code fallback returned no wrapped value envelope', code: 'E_REVALIDATION_RUN_CODE_ENVELOPE' };
+      const logs = Array.isArray(row?.value?.logs)
+        ? row.value.logs.filter((entry) => typeof entry === 'string')
+        : [];
+      const text = logs.length > 0 ? logs.join('') : textOf(row);
+      if (text.trim() === '') {
+        return { isError: true, text: 'run_code fallback returned no captured output', code: 'E_REVALIDATION_RUN_CODE_OUTPUT' };
       }
-      return { isError: false, text: JSON.stringify(wrapped.__dshEvolutionRevalidationValue) };
+      return { isError: false, text };
     };
     const results = [];
     for (let index = 0; index < calls.length; index += 1) {
