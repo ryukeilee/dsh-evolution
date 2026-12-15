@@ -146,10 +146,10 @@ test('the shared transport reads rc.2 probe records and rejects malformed tagged
     { [PTC_WRAPPED_VALUE]: true, ok: true, value: { ok: true } },
   );
   assert.deepEqual(
-    ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true, kind: 'probe', ok: false })),
+    ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true, kind: 'probe', ok: false, present: false, value: null })),
     { [PTC_WRAPPED_VALUE]: true, ok: false },
   );
-  const failed = ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true, kind: 'probe', ok: true, present: false }));
+  const failed = ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true, kind: 'probe', ok: true, present: false, value: null }));
   assert.equal(Object.hasOwn(failed, 'value'), true);
   assert.equal(failed.value, undefined);
   // Legacy `result` envelope still takes precedence when both are present.
@@ -163,6 +163,16 @@ test('the shared transport reads rc.2 probe records and rejects malformed tagged
   assert.equal(ptcWrappedEnvelope(probe({ kind: 'kernel', present: true, value: 1 })), null);
   assert.equal(ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true, kind: 'unknown', present: true, value: 1 })), null);
   assert.equal(ptcWrappedEnvelope({ logs: [PTC_LOG_RECORD_PREFIX + JSON.stringify({ [PTC_WRAPPED_VALUE]: true, kind: 'kernel', present: true, value: 1 })] })[PTC_WRAPPED_VALUE], 1);
+  // `present` must be boolean and `value` must be present; a false presence
+  // must carry null, and malformed records fail closed.
+  assert.equal(ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true, kind: 'kernel', value: 1 })), null);
+  assert.equal(ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true, kind: 'kernel', present: 'true', value: 1 })), null);
+  assert.equal(ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true, kind: 'kernel', present: true })), null);
+  assert.equal(ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true, kind: 'probe', ok: true, value: 1 })), null);
+  assert.equal(ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true, kind: 'kernel', present: false, value: 1 })), null);
+  // A malformed later marker is not skipped in favour of an earlier valid one.
+  const validLine = PTC_LOG_RECORD_PREFIX + JSON.stringify({ [PTC_WRAPPED_VALUE]: true, kind: 'kernel', present: true, value: 1 });
+  assert.equal(ptcWrappedEnvelope({ logs: [validLine + '\n', PTC_LOG_RECORD_PREFIX + '{broken\n'] }), null);
 });
 
 test('the wrapper envelope is unwrapped only through its sentinel', () => {
