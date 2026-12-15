@@ -173,6 +173,31 @@ test('the shared transport reads rc.2 probe records and rejects malformed tagged
   // A malformed later marker is not skipped in favour of an earlier valid one.
   const validLine = PTC_LOG_RECORD_PREFIX + JSON.stringify({ [PTC_WRAPPED_VALUE]: true, kind: 'kernel', present: true, value: 1 });
   assert.equal(ptcWrappedEnvelope({ logs: [validLine + '\n', PTC_LOG_RECORD_PREFIX + '{broken\n'] }), null);
+  // A legitimate tool value containing the marker text still parses: the
+  // marker is recognized only at the start of the tagged line.
+  const markerInValue = { text: `prefix ${PTC_LOG_RECORD_PREFIX}{"fake":true}` };
+  assert.deepEqual(
+    ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true, kind: 'kernel', present: true, value: markerInValue })),
+    { [PTC_WRAPPED_VALUE]: markerInValue },
+  );
+  // Control fields inherited through a polluted Object.prototype never count.
+  const previous = Object.getOwnPropertyDescriptor(Object.prototype, PTC_WRAPPED_VALUE);
+  Object.defineProperty(Object.prototype, PTC_WRAPPED_VALUE, { value: true, configurable: true });
+  try {
+    const empty = { logs: [PTC_LOG_RECORD_PREFIX + '{}\n'] };
+    assert.equal(ptcWrappedEnvelope(empty), null);
+    Object.defineProperty(Object.prototype, 'kind', { value: 'kernel', configurable: true });
+    Object.defineProperty(Object.prototype, 'present', { value: true, configurable: true });
+    Object.defineProperty(Object.prototype, 'value', { value: { polluted: true }, configurable: true });
+    assert.equal(ptcWrappedEnvelope(empty), null);
+    assert.equal(ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true })), null);
+  } finally {
+    for (const key of ['kind', 'present', 'value']) {
+      if (key !== PTC_WRAPPED_VALUE) delete Object.prototype[key];
+    }
+    if (previous === undefined) delete Object.prototype[PTC_WRAPPED_VALUE];
+    else Object.defineProperty(Object.prototype, PTC_WRAPPED_VALUE, previous);
+  }
 });
 
 test('the wrapper envelope is unwrapped only through its sentinel', () => {
