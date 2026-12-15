@@ -183,6 +183,8 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --cro
 ```
 The recorded run is `docs/evidence/cross-entry-0.3.0-rc.1.json`; the same
 scenario also has a `0.2.2-rc.5` record (`docs/evidence/cross-entry-0.2.2-rc.5.json`).
+Those cross-entry records belong to the `0.3.0` pinned artifact; `0.3.1` does not
+re-run `--cross-entry` and records only the ten base host acceptances.
 
 ### Verified compatibility matrix
 
@@ -284,9 +286,9 @@ patch releases were published npm resolved them. This package's own
 the include alternatives list `1.0.10`, `^4.2.0` covers `4.3.2`) and the doctor
 reports them in range. Every re-pin regenerates the committed
 `docs/evidence/dsh-<host>.json` files, so what they record moves with the pin:
-for the current pin all three record `4.0.5` / `1.0.10` / `1.0.6` / `4.3.2`
-themselves, the same values the doctor reports above. A statement about what
-they record therefore only holds for the pin it names.
+for the current pin all three record `4.0.5` / `1.0.10` / `1.0.6` / `4.3.3`
+themselves. A statement about what they record therefore only holds for the pin
+it names.
 
 `0.2.1-rc.2` is likewise an exact declared version. The date here is the
 `startedAt` of the 2026-10-17 run described above, not of a committed evidence
@@ -466,6 +468,13 @@ The catalogue reader has one test per call site plus the failure shapes
 (`test/cordis-compat.test.mjs`, `test/diagnostics.test.mjs`,
 `test/promoted-consumer.test.mjs`,
 `test/promoted-consumer-real-tree-boundary.test.mjs`).
+
+The `0.3.0-rc.1` -> `0.3.0-rc.2` delta needs no adapter either: the acceptance
+run records the same module generation on `0.3.0-rc.2` (Cordis `4.2.0`, Include
+`1.2.0`, loader `1.2.0`, `js-yaml` `4.3.3`), and the full 25-step acceptance
+including the four experience phases passes with `doctor-final` `healthy`
+(`docs/evidence/dsh-0.3.0-rc.2.json`). The delta was accepted by the real
+install run, not by a version string.
 
 On the host itself, `docs/evidence/host-probe-0.3.0-rc.1-tool-surface.json` is a
 bounded extract of a read-only probe that ran inside a real `0.3.0-rc.1` boot:

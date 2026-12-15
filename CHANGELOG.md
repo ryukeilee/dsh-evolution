@@ -32,6 +32,7 @@ format, tool-surface shape or authorization source changes.
 - **纯领域脱敏（#153）。** redactor 不再丢弃 payload，认证 token 键被覆盖但不丢 usage 指标，敏感键的拼写归一化在脱敏边界上完成。
 - **桌面任务。** `evolution_desktop` 的只读 `audit` 投影把计划声明的 `repair` 模式暴露给模型，与任务耦合证据的声明保持一致。
 - **文档一致性。** 更正 Node 版本不门控宿主兼容、重验证证据的生产者、probe 目录、`restart-consumer` 的适用范围与 planner `now` 必填的措辞。
+- **验证。** 全量测试 2,836 项 / 2,834 通过 / 0 失败 / 2 跳过（`NODE_OPTIONS=--max-old-space-size=4096 EVOLUTION_INCLUDE_FIXTURES=required npm test`；后一个变量让 Include 1.1.0 / 1.2.0 真实包用例在缺夹具时失败而不是静默 skip）。十个官方宿主针对 0.3.1 固定 tarball 重新验收：三个旧宿主各 21/21，`0.2.2-rc.1` 至 `0.2.2-rc.5`、`0.3.0-rc.1` 与 `0.3.0-rc.2` 以 `--no-hmr --experience-evolution` 各 25/25，十份记录零失败步骤、`doctor-final` 均为 `healthy`；`0.3.0-rc.2` 的记录显示它解析出与 `0.3.0-rc.1` 相同的模块代际（Cordis `4.2.0`、Include `1.2.0`、loader `1.2.0`、`js-yaml` `4.3.3`）。逐宿主记录见 `release/manifest.json#evidence` 列出的十份 `docs/evidence/dsh-<host>.json`。`0.3.1` 没有重跑 `--cross-entry`（既有跨入口记录属于 `0.3.0` 固定产物）。
 
 ## 0.3.0 — 稳定版
 
