@@ -337,6 +337,40 @@ export async function runConsumerProbe(ctx) {
       const value = await definition.execute(call.arguments ?? {}, { agent, signal });
       return { isError: false, text: JSON.stringify(value) };
     };
+    // A PTC root exposes only `run_code`; the refused direct call is re-issued
+    // inside a program through the same official pipeline, mirroring the
+    // production transport. Arguments are parsed inside the program so an own
+    // `__proto__` key reaches the tool as its own data property.
+    const runCodeCall = async (call, id) => {
+      const argumentsJson = JSON.stringify(call.arguments ?? {});
+      const program = [
+        `const args = JSON.parse(${JSON.stringify(argumentsJson)});`,
+        `return { __dshEvolutionRevalidationValue: await tools[${JSON.stringify(call.name)}](args) };`,
+      ].join('\n');
+      const executed = await ctx.tools.execute({
+        agent,
+        signal,
+        calls: [{
+          type: 'tool_call',
+          id: `${id}:run_code`,
+          name: 'run_code',
+          arguments: JSON.stringify({ code: program, description: `revalidation ${call.name}` }),
+        }],
+      });
+      const row = Array.isArray(executed?.results) ? executed.results[0]?.result : null;
+      if (row?.isError === true) {
+        return {
+          isError: true,
+          text: textOf(row),
+          code: row?.code ?? row?.error?.info?.code ?? row?.error?.code ?? null,
+        };
+      }
+      const wrapped = row?.value && typeof row.value === 'object' ? row.value.result : undefined;
+      if (!wrapped || typeof wrapped !== 'object' || !Object.hasOwn(wrapped, '__dshEvolutionRevalidationValue')) {
+        return { isError: true, text: 'run_code fallback returned no wrapped value envelope', code: 'E_REVALIDATION_RUN_CODE_ENVELOPE' };
+      }
+      return { isError: false, text: JSON.stringify(wrapped.__dshEvolutionRevalidationValue) };
+    };
     const results = [];
     for (let index = 0; index < calls.length; index += 1) {
       const call = calls[index];
@@ -352,8 +386,8 @@ export async function runConsumerProbe(ctx) {
         const row = Array.isArray(executed?.results) ? executed.results[0]?.result : null;
         const text = textOf(row);
         if (row?.isError === true && isPtcDirectCallRefusalText(call.name, text)) {
-          path = 'registry-definition';
-          outcome = await registryCall(call);
+          path = 'run-code';
+          outcome = await runCodeCall(call, id);
         } else {
           outcome = { isError: row?.isError === true, text, code: row?.code ?? row?.error?.info?.code ?? row?.error?.code ?? null };
         }
