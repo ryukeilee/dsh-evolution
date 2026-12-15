@@ -12,6 +12,7 @@ import {
   ptcKernelCallProgram,
   ptcWrappedEnvelope,
 } from '../lib/ptc-transport.js';
+import { isPtcDirectCallRefusalText } from '../scripts/acceptance/lib/ptc-refusal-match.js';
 
 const refusal = (
   toolName,
@@ -78,6 +79,27 @@ test('the kernel wrapper parses arguments as JSON, preserving own __proto__ keys
   assert.deepEqual(Object.keys(delivered), ['label', '__proto__']);
   assert.equal(delivered.polluted, undefined, 'the prototype was not polluted');
   assert.equal(program.includes('await tools["evolution_propose"](args)'), true);
+});
+
+test('the acceptance probe refusal matcher stays bound to the requested tool and wording', () => {
+  // Both host wordings are recognized for the exact requested tool, including
+  // the rendered `Error: ` prefix a probe receives.
+  assert.equal(isPtcDirectCallRefusalText('readonly_git_file', 'Error: unknown tool "readonly_git_file"; tools you can call directly: run_code'), true);
+  assert.equal(isPtcDirectCallRefusalText(
+    'evolution_plan',
+    'unknown tool "evolution_plan": only `run_code` is callable directly — call `evolution_plan` from inside a `run_code` program instead',
+  ), true);
+  // A policy or unrelated error that only quotes the sentence must not trigger
+  // the registry-definition fallback.
+  assert.equal(isPtcDirectCallRefusalText('readonly_git_file', 'policy denied: tools you can call directly: run_code'), false);
+  assert.equal(isPtcDirectCallRefusalText('readonly_git_file', 'policy: only `run_code` is callable directly'), false);
+  assert.equal(isPtcDirectCallRefusalText('readonly_git_file', 'Error: unknown tool "other"; tools you can call directly: run_code'), false);
+  assert.equal(isPtcDirectCallRefusalText('readonly_git_file', 'Error: unknown tool "other": only `run_code` is callable directly'), false);
+  // The tool name is matched literally, not as a regular expression.
+  assert.equal(isPtcDirectCallRefusalText('a.b', 'Error: unknown tool "axb"; tools you can call directly: run_code'), false);
+  assert.equal(isPtcDirectCallRefusalText('a.b', 'Error: unknown tool "a.b"; tools you can call directly: run_code'), true);
+  assert.equal(isPtcDirectCallRefusalText('', 'unknown tool ""; tools you can call directly: run_code'), false);
+  assert.equal(isPtcDirectCallRefusalText('read', undefined), false);
 });
 
 test('the wrapper envelope is unwrapped only through its sentinel', () => {

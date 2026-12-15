@@ -6,6 +6,7 @@
 // acceptance can prove the target came from real recorded losses rather than
 // from a fixture the harness chose in advance. It never proposes or promotes.
 import fs from 'node:fs';
+import { isPtcDirectCallRefusalText } from '../lib/ptc-refusal-match.js';
 
 export const inject = ['tools', 'agents', 'agentPresets'];
 
@@ -25,7 +26,7 @@ async function callPlan(ctx, agent) {
   });
   const result = direct.results?.find((row) => row.callId === 'plan')?.result;
   const message = String(result?.error?.message ?? result?.error?.info?.message ?? '');
-  if (result?.isError && /only `?run_code`? is callable directly|tools you can call directly: `?run_code`?/i.test(message)) {
+  if (result?.isError && isPtcDirectCallRefusalText('evolution_plan', message)) {
     const program = 'return { __plan: await tools["evolution_plan"]({ limit: 5 }) };';
     const wrapped = await ctx.tools.execute({
       agent,

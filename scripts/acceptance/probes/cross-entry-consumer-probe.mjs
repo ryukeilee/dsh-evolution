@@ -39,6 +39,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { readToolCatalogue } from '../../../lib/cordis-compat.js';
+import { isPtcDirectCallRefusalText } from '../lib/ptc-refusal-match.js';
 
 export const inject = ['tools'];
 
@@ -350,7 +351,7 @@ export async function runConsumerProbe(ctx) {
         });
         const row = Array.isArray(executed?.results) ? executed.results[0]?.result : null;
         const text = textOf(row);
-        if (row?.isError === true && /only `run_code` is callable directly|tools you can call directly: `?run_code`?/i.test(text)) {
+        if (row?.isError === true && isPtcDirectCallRefusalText(call.name, text)) {
           path = 'registry-definition';
           outcome = await registryCall(call);
         } else {
