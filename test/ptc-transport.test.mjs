@@ -14,6 +14,8 @@ import {
   ptcWrappedEnvelope,
 } from '../lib/ptc-transport.js';
 import { isPtcDirectCallRefusalText } from '../scripts/acceptance/lib/ptc-refusal-match.js';
+import { callPlan } from '../scripts/acceptance/probes/task-benefit-plan-probe.mjs';
+import { revalidationRunCodeProgram } from '../scripts/acceptance/probes/cross-entry-consumer-probe.mjs';
 
 const refusal = (
   toolName,
@@ -219,6 +221,89 @@ test('the shared transport reads rc.2 probe records and rejects malformed tagged
     if (previous === undefined) delete Object.prototype[PTC_WRAPPED_VALUE];
     else Object.defineProperty(Object.prototype, PTC_WRAPPED_VALUE, previous);
   }
+});
+
+test('the task-benefit plan probe reads rc.2 logs and falls back to console without inspect', async () => {
+  const plan = { ok: true, candidates: [{ id: 'candidate-1' }], selected: 'candidate-1' };
+  const calls = [];
+  const ctx = {
+    tools: {
+      execute: async ({ calls: batch }) => {
+        const call = batch[0];
+        calls.push(call);
+        if (call.name !== 'run_code') {
+          return { results: [{ callId: call.id, result: { isError: true, error: {
+            message: 'unknown tool "evolution_plan"; tools you can call directly: run_code',
+            info: { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' },
+          } } }] };
+        }
+        const parsed = JSON.parse(call.arguments);
+        const logs = [];
+        const tools = {
+          evolution_plan: async (received) => {
+            assert.deepEqual(received, { limit: 5 });
+            return plan;
+          },
+        };
+        // No `inspect` binding in this execution: the generated probe program
+        // must fall back to `console.log` and still return the wrapped plan.
+        const consoleProxy = { log: (...parts) => { logs.push(parts.map(String).join(' ') + '\n'); } };
+        const run = new Function('tools', 'console', '"use strict"; return (async () => {\n' + parsed.code + '\n})()');
+        await run(tools, consoleProxy);
+        return { results: [{ callId: call.id, result: { isError: false, value: { logs, sandbox: { mode: 'workspace-write', denied: false, enforcement: 'full' } } } }] };
+      },
+    },
+  };
+  const outcome = await callPlan(ctx, {});
+  assert.equal(outcome.transport, 'run_code');
+  assert.deepEqual(outcome.value, plan);
+  assert.equal(calls.filter((call) => call.name === 'run_code').length, 1);
+  // Older hosts still return the completion inside the legacy result envelope.
+  const legacyCtx = {
+    tools: {
+      execute: async ({ calls: batch }) => {
+        const call = batch[0];
+        if (call.name !== 'run_code') {
+          return { results: [{ callId: call.id, result: { isError: true, error: {
+            message: 'unknown tool "evolution_plan": only `run_code` is callable directly — call `evolution_plan` from inside a `run_code` program instead',
+            info: { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' },
+          } } }] };
+        }
+        return { results: [{ callId: call.id, result: { isError: false, value: { logs: [], result: { [PTC_WRAPPED_VALUE]: plan } } } }] };
+      },
+    },
+  };
+  assert.deepEqual(await callPlan(legacyCtx, {}), { value: plan, transport: 'run_code' });
+  // A malformed wrapper throws instead of reporting an empty/undefined plan.
+  const brokenCtx = {
+    tools: {
+      execute: async ({ calls: batch }) => {
+        const call = batch[0];
+        if (call.name !== 'run_code') {
+          return { results: [{ callId: call.id, result: { isError: true, error: {
+            message: 'unknown tool "evolution_plan"; tools you can call directly: run_code',
+            info: { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' },
+          } } }] };
+        }
+        return { results: [{ callId: call.id, result: { isError: false, value: { logs: ['unrelated output\n'] } } }] };
+      },
+    },
+  };
+  await assert.rejects(callPlan(brokenCtx, {}), /transport returned no wrapped plan/);
+});
+
+test('the revalidation probe run_code fallback works with console when inspect is unavailable', async () => {
+  const program = revalidationRunCodeProgram('run_code_diagnose', { occurrences: 73, failures: 5 });
+  const logs = [];
+  const tools = { run_code_diagnose: async (args) => ({ ok: true, ...args }) };
+  const consoleProxy = { log: (...parts) => { logs.push(parts.map(String).join(' ') + '\n'); } };
+  const run = new Function('tools', 'console', '"use strict"; return (async () => {\n' + program + '\n})()');
+  const completion = await run(tools, consoleProxy);
+  assert.deepEqual(completion, { [PTC_WRAPPED_VALUE]: { ok: true, occurrences: 73, failures: 5 } });
+  assert.deepEqual(
+    ptcWrappedEnvelope({ logs, sandbox: { mode: 'workspace-write' } }),
+    { [PTC_WRAPPED_VALUE]: { ok: true, occurrences: 73, failures: 5 } },
+  );
 });
 
 test('the wrapper envelope is unwrapped only through its sentinel', () => {
