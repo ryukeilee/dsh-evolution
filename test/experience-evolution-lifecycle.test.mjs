@@ -156,6 +156,12 @@ async function createHarness(t, name, options = {}) {
     const call = batch[0];
     calls.push({ name: call.name, arguments: call.arguments, id: call.id });
     if (options.ptc === true && call.name !== 'run_code') {
+      if (options.ptcQuotedRefusal === true) {
+        return { results: [{ callId: call.id, result: { isError: true, error: {
+          code: 'E_QUOTED_POLICY',
+          message: 'policy quoted refusal: unknown tool "' + call.name + '"; tools you can call directly: run_code',
+        } } }] };
+      }
       const message = options.ptcWording === 'rc2'
         ? 'unknown tool "' + call.name + '"; tools you can call directly: run_code'
         : 'unknown tool "' + call.name + '": only \u0060run_code\u0060 is callable directly \u2014 call \u0060' + call.name + '\u0060 from inside a \u0060run_code\u0060 program instead';
@@ -537,6 +543,16 @@ test('a 0.3.0-rc.2 PTC refusal is re-issued through run_code and measured', asyn
   const targetCodes = baseline.samples.filter((row) => row.role === 'target').map((row) => row.code);
   assert.ok(targetCodes.every((code) => code === 'E_EVOLUTION_PROBE_INCORRECT'), `unexpected target codes: ${targetCodes.join(', ')}`);
   assert.ok(!targetCodes.includes('UNKNOWN_TOOL'));
+});
+
+test('a non-refusal error quoting the complete refusal sentence for the same tool is not re-issued through run_code', async (t) => {
+  const h = await createHarness(t, 'ptc-quoted-refusal', { ptc: true, ptcQuotedRefusal: true });
+  seedFailures(h.store, TARGET, 3);
+  const experimentId = await proposeExperiment(h, { benefitModel: { kind: 'workflow' } });
+  const baseline = await runBaseline(h, experimentId, workflowScenario(5));
+  assert.equal(h.calls.some((call) => call.name === 'run_code'), false, 'a quoted policy sentence must never trigger run_code');
+  assert.ok(baseline.samples.every((row) => row.transport === 'direct'));
+  assert.ok(baseline.baseline.errors > 0);
 });
 
 test('a malformed PTC wrapper is reported as a transport failure, never as a successful step', async (t) => {

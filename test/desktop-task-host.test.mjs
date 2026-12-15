@@ -852,6 +852,29 @@ test('an ordinary tool error that quotes the refusal phrase keeps its own path',
   assert.equal(runCodeCalls, 0);
 });
 
+test('an ordinary error quoting the complete refusal sentence for the same tool keeps its path', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const kernel = fakeKernel();
+  const ctx = fakeCtx(kernel, plan, { run_code: { execute: async () => ({}) } });
+  let runCodeCalls = 0;
+  ctx.tools.execute = async (input) => {
+    const call = input.calls[0];
+    if (call.name === 'run_code') runCodeCalls += 1;
+    return { results: [{ callId: call.id, result: { isError: true, error: {
+      code: 'E_QUOTED_POLICY',
+      message: `policy quoted refusal: unknown tool "${call.name}"; tools you can call directly: run_code`,
+    } } }] };
+  };
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(state.error.code, 'E_QUOTED_POLICY');
+  assert.equal(runCodeCalls, 0, 'a quoted sentence is never retried through run_code');
+});
+
 test('a proven-recovered promotion failure fails the task without wedging the queue', async (t) => {
   const home = temporary(t);
   const plan = planFor(mintTaskId());

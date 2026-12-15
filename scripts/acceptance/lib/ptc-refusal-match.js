@@ -19,11 +19,11 @@ export function isPtcDirectCallRefusalText(toolName, text) {
   if (typeof toolName !== 'string' || toolName === '' || typeof text !== 'string') return false;
   const quoted = toolName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const legacy = new RegExp(
-    '^(?:Error: )?unknown tool "' + quoted + '": only `?run_code`? is callable directly'
-      + '(?: — call `?' + quoted + '`? from inside a `?run_code`? program instead)?$',
+    '^(?:Error: )?unknown tool "' + quoted + '": only `run_code` is callable directly'
+      + '(?: — call `' + quoted + '` from inside a `run_code` program instead)?$',
   );
   const rc2 = new RegExp(
-    '^(?:Error: )?unknown tool "' + quoted + '"; tools you can call directly: `?run_code`?$',
+    '^(?:Error: )?unknown tool "' + quoted + '"; tools you can call directly: run_code$',
   );
   return legacy.test(text) || rc2.test(text);
 }

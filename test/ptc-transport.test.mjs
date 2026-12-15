@@ -30,8 +30,11 @@ const refusal = (
 
 test('the official PTC direct-call refusal is recognized for the exact tool', () => {
   assert.notEqual(ptcDirectCallRefusal(refusal('read'), 'read'), null);
-  // A host that prefixes the pipeline context still carries the same shape.
-  assert.notEqual(ptcDirectCallRefusal(refusal('read', { prefix: 'runtime refused: ' }), 'read'), null);
+  // A one-letter rendered error prefix stays part of the confirmed shape; any
+  // other preface makes it an ordinary message, not the executor's refusal.
+  assert.notEqual(ptcDirectCallRefusal(refusal('read', { prefix: 'Error: ' }), 'read'), null);
+  assert.equal(ptcDirectCallRefusal(refusal('read', { prefix: 'runtime refused: ' }), 'read'), null);
+  assert.equal(ptcDirectCallRefusal(refusal('read', { prefix: 'policy quoted refusal: ' }), 'read'), null);
   // Older hosts may project only the message; the name-bound shape still holds.
   assert.notEqual(ptcDirectCallRefusal(refusal('read', { info: undefined }), 'read'), null);
   // `0.3.0-rc.2` changed the executor wording; both shapes stay recognized.
@@ -56,6 +59,24 @@ test('the 0.3.0-rc.2 refusal wording stays bound to the exact tool and classific
     isError: true,
     error: { message: 'policy: tools you can call directly: run_code' },
   }, 'read'), null);
+  // An ordinary error quoting the complete refusal sentence for the same tool
+  // (even without structured info) is not the executor's refusal.
+  assert.equal(ptcDirectCallRefusal({
+    isError: true,
+    error: { message: 'policy quoted refusal: unknown tool "read"; tools you can call directly: run_code' },
+  }, 'read'), null);
+  assert.equal(ptcDirectCallRefusal({
+    isError: true,
+    error: { message: 'policy quoted refusal: unknown tool "read": only `run_code` is callable directly' },
+  }, 'read'), null);
+  assert.equal(ptcDirectCallRefusal({
+    isError: true,
+    error: { message: 'unknown tool "read"; tools you can call directly: run_code (extra)' },
+  }, 'read'), null);
+  // Same negative for the acceptance probe matcher: quoted full sentence stays
+  // on the batch-executor path.
+  assert.equal(isPtcDirectCallRefusalText('read', 'policy quoted refusal: unknown tool "read"; tools you can call directly: run_code'), false);
+  assert.equal(isPtcDirectCallRefusalText('read', 'unknown tool "read"; tools you can call directly: run_code (extra)'), false);
 });
 
 test('an ordinary error quoting the refusal phrase is not recognized', () => {

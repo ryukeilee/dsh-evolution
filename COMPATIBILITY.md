@@ -53,8 +53,9 @@ wordings observed on verified hosts: older hosts (through `0.3.0-rc.1` /
 with an optional `` — call `<name>` from inside a `run_code` program instead``
 clause, while `0.3.0-rc.2` changed the executor message to ``unknown tool
 "<name>"; tools you can call directly: run_code`` (also observed with an
-`Error: ` prefix). The shared predicate accepts either wording bound to the
-exact tool name and, when present, the same `ToolNotFoundError` / `UNKNOWN_TOOL`
+`Error: ` prefix). The shared predicate accepts either wording only as the whole message (one
+optional rendered `Error: ` prefix, no other preface or trailing text), bound to
+the exact tool name and, when present, the same `ToolNotFoundError` / `UNKNOWN_TOOL`
 classification; an ordinary tool error that quotes either sentence keeps its own
 path. Both call sites also handle both official `run_code` result projections
 observed on verified hosts: older hosts return the program completion inside
