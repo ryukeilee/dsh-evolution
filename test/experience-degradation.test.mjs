@@ -14,6 +14,7 @@ import { Context } from '@deepseek-ai/cordis';
 
 import { openSharedExperience, experienceEventId } from '../lib/shared-experience.js';
 import { apply as applyCollector, detectDegradation } from '../lib/experience-collector.js';
+import { finalizeExperienceRecall } from '../lib/experience-recall.js';
 import { planEvolutionCandidates } from '../lib/experience-plan.js';
 import { withVerificationCall } from '../lib/verification-call.js';
 
@@ -130,6 +131,49 @@ test('a degradation is a neutral fact with a measured recovery call', (t) => {
   const after = store.discover();
   const errorRow = after.records.find((record) => record.failureCount > 0);
   assert.ok(errorRow, 'the error fact must survive next to the degradation');
+});
+
+test('finalizeExperienceRecall keeps degradation recovery evidence and failure window metrics', (t) => {
+  const root = temporary(t);
+  const store = openSharedExperience(root);
+  t.after(() => store.close());
+  store.recordDegradation({
+    id: experienceEventId('degradation-finalize', 0),
+    target: 'tool:read',
+    kind: 'line-truncated',
+    recoveryTool: 'bash',
+    recoveryCalls: 1,
+  });
+  store.recordFailure({
+    id: experienceEventId('failure-finalize', 0),
+    type: 'tool/error',
+    code: 'FS_NOT_FOUND',
+    target: 'tool:read',
+    metrics: { attemptsSinceFailure: 3, successesSinceFailure: 1 },
+  });
+  const input = { target: 'tool:read' };
+  const discovered = store.discover();
+  const recalled = store.recall(input);
+  const final = finalizeExperienceRecall(input, [recalled]);
+  const lossSource = discovered.records.find((record) => record.issueType === 'tool degradation');
+  const lossRecall = recalled.records.find((record) => record.issueType === 'tool degradation');
+  const loss = final.failures.find((record) => record.issueType === 'tool degradation');
+  assert.ok(lossSource && lossRecall && loss);
+  assert.equal(loss.recoveryStatus, lossSource.recoveryStatus);
+  assert.equal(loss.recoveryTool, lossSource.recoveryTool);
+  assert.deepEqual(loss.metrics, lossSource.metrics);
+  assert.equal(loss.recoveryStatus, lossRecall.recoveryStatus);
+  assert.equal(loss.recoveryTool, lossRecall.recoveryTool);
+  assert.deepEqual(loss.metrics, lossRecall.metrics);
+  assert.equal(loss.recoveryTool, 'tool:bash');
+  assert.equal(loss.metrics.recoverycalls.sum, 1);
+
+  const failureSource = discovered.records.find((record) => record.failureCount > 0);
+  const failure = final.failures.find((record) => record.failureCount > 0);
+  assert.ok(failureSource && failure);
+  assert.deepEqual(failure.metrics, failureSource.metrics);
+  assert.equal(failure.metrics.attemptssincefailure.sum, 3);
+  assert.equal(failure.metrics.successessincefailure.sum, 1);
 });
 
 test('the planner ranks a degradation by frequency, recovery cost and recoverability', (t) => {

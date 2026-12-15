@@ -1323,3 +1323,168 @@ test('recall: a tool degradation is a loss, and a tool recovery is not reuse', (
   assert.deepEqual(lossOnly.resolved, []);
   assert.equal(lossOnly.truncated, false);
 });
+
+test('recall: recovery fields and metrics survive bounded finalization', () => {
+  const record = {
+    source: 'knowledge', key: 'knowledge:recovery-fields', problem: 'edge cache warmup latency',
+    scope: TARGET, strategy: '', failureMode: 'line-truncated', rootCause: '', prevention: '',
+    state: 'LEARNING', lastOutcome: 'failure', decision: 'failed', issueType: 'tool degradation',
+    successCount: 0, failureCount: 0, successRate: 0, fitnessMean: null, regressionCount: 0,
+    occurrences: 2, firstSeen: null, lastSeen: '2026-01-01T00:00:00.000Z', evidenceRefs: [],
+    recoveryStatus: 'observed', recoveryTool: 'tool:bash',
+    metrics: { recoverycalls: { sum: 2, count: 2, last: 2 } },
+  };
+  const result = finalizeExperienceRecall(INPUT, [{ source: 'knowledge', considered: 1, scanned: 1, records: [record] }], {});
+  assert.equal(result.failures.length, 1);
+  assert.equal(result.failures[0].recoveryStatus, 'observed');
+  assert.equal(result.failures[0].recoveryTool, 'tool:bash');
+  assert.deepEqual(result.failures[0].metrics, { recoverycalls: { sum: 2, count: 2, last: 2 } });
+});
+
+test('recall: hostile metrics and oversized recovery text use the same bounded projection', () => {
+  const hugeKey = 'k'.repeat(5000);
+  const metrics = Object.fromEntries([
+    [hugeKey, { sum: 1, count: 2, last: 3, extra: 'x'.repeat(100_000) }],
+    ['__proto__', { sum: 4, count: 5, last: 6 }],
+    ['inherited', Object.create({ sum: 9 })],
+    ['arrayStat', [1, 2, 3]],
+    ['badScalar', { sum: Symbol('x'), count: 7, last: 8 }],
+  ]);
+  const base = {
+    source: 'knowledge', key: 'knowledge:hostile-metrics', problem: 'edge cache warmup latency',
+    scope: TARGET, strategy: '', failureMode: 'line-truncated', rootCause: '', prevention: '',
+    state: 'LEARNING', lastOutcome: 'failure', decision: 'failed', issueType: 'tool degradation',
+    successCount: 0, failureCount: 0, successRate: 0, fitnessMean: null, regressionCount: 0,
+    occurrences: 2, firstSeen: null, lastSeen: '2026-01-01T00:00:00.000Z', evidenceRefs: [],
+    recoveryStatus: 's'.repeat(500), recoveryTool: `tool:${'t'.repeat(500)}`, metrics,
+  };
+  const result = finalizeExperienceRecall(INPUT, [{ source: 'knowledge', considered: 1, scanned: 1, records: [base] }], {});
+  const record = result.failures[0];
+  assert.ok(record, 'the bounded record still matches');
+  assert.ok(record.recoveryStatus.length <= 40, 'recoveryStatus uses the 40-character bound');
+  assert.ok(record.recoveryTool.length <= 120, 'recoveryTool uses the 120-character bound');
+  assert.ok(Object.keys(record.metrics).every((key) => key.length <= 64), 'metric names are bounded');
+  assert.equal(Object.hasOwn(record.metrics, hugeKey), false, 'the oversized metric name is not carried raw');
+  assert.equal(Object.hasOwn(record.metrics, 'inherited'), false, 'non-plain metric stats are dropped');
+  assert.equal(Object.hasOwn(record.metrics, 'arrayStat'), false, 'array metric stats are dropped');
+  assert.equal(Object.hasOwn(record.metrics, '__proto__'), true, 'an own __proto__ metric remains own data');
+  assert.deepEqual(record.metrics['__proto__'], { sum: 4, count: 5, last: 6 });
+  assert.deepEqual(record.metrics.badScalar, { count: 7, last: 8 });
+  assert.equal({}.polluted, undefined);
+  assert.ok(JSON.stringify(result).length < 12_000, 'hostile metrics cannot widen the recall bound');
+
+  const nonPlainContainer = { ...base, key: 'knowledge:non-plain-metrics', metrics: Object.assign(
+    Object.create({ inheritedMetric: { sum: 1, count: 1 } }),
+    { valid: { sum: 2, count: 1, last: 2 } },
+  ) };
+  const nonPlainResult = finalizeExperienceRecall(INPUT, [{ source: 'knowledge', considered: 1, scanned: 1, records: [nonPlainContainer] }], {});
+  assert.equal(Object.hasOwn(nonPlainResult.failures[0].metrics ?? {}, 'valid'), false, 'a non-plain metrics container is projected empty');
+  assert.equal(Object.hasOwn(nonPlainResult.failures[0], 'metrics'), false, 'an empty projection is omitted');
+});
+
+test('recall: metric getters cannot escape the projection and the cap is key-order independent', () => {
+  const base = {
+    source: 'knowledge', key: 'knowledge:metric-getter', problem: 'edge cache warmup latency',
+    scope: TARGET, strategy: '', failureMode: 'line-truncated', rootCause: '', prevention: '',
+    state: 'LEARNING', lastOutcome: 'failure', decision: 'failed', issueType: 'tool degradation',
+    successCount: 0, failureCount: 0, successRate: 0, fitnessMean: null, regressionCount: 0,
+    occurrences: 2, firstSeen: null, lastSeen: '2026-01-01T00:00:00.000Z', evidenceRefs: [],
+    recoveryStatus: 'observed', recoveryTool: 'tool:bash',
+  };
+  const metrics = { valid: { sum: 1, count: 2, last: 3 } };
+  Object.defineProperty(metrics, 'evil', { enumerable: true, get() { throw new Error('getter must not run'); } });
+  const accessorRecord = { ...base, metrics };
+  const result = finalizeExperienceRecall(INPUT, [{
+    source: 'knowledge', considered: 1, scanned: 1, records: [accessorRecord],
+  }], {});
+  assert.equal(result.failures.length, 1);
+  assert.deepEqual(result.failures[0].metrics, { valid: { sum: 1, count: 2, last: 3 } });
+
+  const recordAccessor = { ...base, key: 'knowledge:metric-container-getter' };
+  Object.defineProperty(recordAccessor, 'metrics', { enumerable: true, get() { throw new Error('container getter must not run'); } });
+  const accessorResult = finalizeExperienceRecall(INPUT, [{
+    source: 'knowledge', considered: 1, scanned: 1, records: [recordAccessor],
+  }], {});
+  assert.equal(Object.hasOwn(accessorResult.failures[0], 'metrics'), false, 'an unreadable metrics field projects empty');
+
+  const keys = Array.from({ length: 10 }, (_, index) => `m${index}`);
+  const manyMetrics = (order) => Object.fromEntries(order.map((key) => [key, { sum: Number(key.slice(1)), count: 1 }]));
+  const forward = finalizeExperienceRecall(INPUT, [{
+    source: 'knowledge', considered: 1, scanned: 1, records: [{ ...base, key: 'knowledge:many-forward', metrics: manyMetrics(keys) }],
+  }], {});
+  const reverse = finalizeExperienceRecall(INPUT, [{
+    source: 'knowledge', considered: 1, scanned: 1, records: [{ ...base, key: 'knowledge:many-reverse', metrics: manyMetrics([...keys].reverse()) }],
+  }], {});
+  assert.deepEqual(Object.keys(forward.failures[0].metrics), ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6']);
+  assert.deepEqual(forward.failures[0].metrics, reverse.failures[0].metrics);
+});
+
+test('recall: recovery evidence and metrics are part of fact identity and deterministic order', () => {
+  const base = {
+    source: 'knowledge', key: 'knowledge:recovery-identity', problem: 'edge cache warmup latency',
+    scope: TARGET, strategy: '', failureMode: 'line-truncated', rootCause: '', prevention: '',
+    state: 'LEARNING', lastOutcome: 'failure', decision: 'failed', issueType: 'tool degradation',
+    successCount: 0, failureCount: 0, successRate: 0, fitnessMean: null, regressionCount: 0,
+    occurrences: 2, firstSeen: null, lastSeen: '2026-01-01T00:00:00.000Z', evidenceRefs: [],
+    recoveryStatus: 'observed',
+  };
+  const record = (overrides) => ({ ...base, ...overrides });
+  const bash = record({ recoveryTool: 'tool:bash', metrics: { recoverycalls: { sum: 2, count: 2 } } });
+  const grep = record({ recoveryTool: 'tool:grep', metrics: { recoverycalls: { sum: 2, count: 2 } } });
+  const costly = record({ recoveryTool: 'tool:bash', metrics: { recoverycalls: { sum: 5, count: 2 } } });
+  const forward = finalizeExperienceRecall(INPUT, [{
+    source: 'knowledge', considered: 3, scanned: 3, records: [bash, grep, costly].map((item) => ({ ...item })),
+  }], {});
+  const reverse = finalizeExperienceRecall(INPUT, [{
+    source: 'knowledge', considered: 3, scanned: 3, records: [costly, grep, bash].map((item) => ({ ...item })),
+  }], {});
+  assert.equal(forward.counts.duplicates, 0, 'different recovery tools or costs are different facts');
+  assert.equal(forward.failures.length, 3);
+  assert.deepEqual(forward.failures, reverse.failures, 'the order cannot depend on record arrival order');
+  assert.equal(new Set(forward.failures.map((item) => `${item.recoveryTool}|${item.metrics.recoverycalls.sum}`)).size, 3);
+
+  const ordered = record({
+    recoveryTool: 'tool:bash',
+    metrics: Object.fromEntries([['recoverycalls', { sum: 2, count: 2 }], ['other', { sum: 1, count: 1 }]]),
+  });
+  const reordered = record({
+    recoveryTool: 'tool:bash',
+    metrics: Object.fromEntries([['other', { sum: 1, count: 1 }], ['recoverycalls', { sum: 2, count: 2 }]]),
+  });
+  const collapsed = finalizeExperienceRecall(INPUT, [{
+    source: 'knowledge', considered: 2, scanned: 2, records: [ordered, reordered],
+  }], {});
+  assert.equal(collapsed.counts.duplicates, 1, 'metric key order is not part of the fact identity');
+  assert.equal(collapsed.failures.length, 1);
+});
+
+test('recall: records without recovery or metric fields keep their previous output shape', () => {
+  const base = {
+    source: 'knowledge', key: 'knowledge:legacy-shape', problem: 'edge cache warmup latency',
+    scope: TARGET, strategy: '', failureMode: 'runtime-trial', rootCause: 'warmup race', prevention: '',
+    state: 'LEARNING', lastOutcome: 'failure', decision: 'failed',
+    successCount: 0, failureCount: 1, successRate: 0, fitnessMean: null, regressionCount: 0,
+    occurrences: 1, firstSeen: null, lastSeen: '2026-01-01T00:00:00.000Z', evidenceRefs: [],
+  };
+  const result = finalizeExperienceRecall(INPUT, [{
+    source: 'knowledge', considered: 1, scanned: 1, records: [{ ...base }],
+  }], {});
+  const record = result.failures[0];
+  assert.equal(Object.hasOwn(record, 'metrics'), false, 'a record without metrics keeps no metrics field');
+  assert.equal(Object.hasOwn(record, 'recoveryStatus'), true, 'the existing empty recoveryStatus field is unchanged');
+  assert.equal(record.recoveryStatus, '');
+  assert.equal(record.recoveryTool, '');
+  assert.equal(record.successRate, 0);
+  assert.equal(record.failureCount, 1);
+
+  const withEmpty = { ...base, key: 'knowledge:empty-metrics-shape', metrics: {} };
+  const forward = finalizeExperienceRecall(INPUT, [{
+    source: 'knowledge', considered: 2, scanned: 2, records: [{ ...base }, withEmpty],
+  }], {});
+  const reverse = finalizeExperienceRecall(INPUT, [{
+    source: 'knowledge', considered: 2, scanned: 2, records: [withEmpty, { ...base }],
+  }], {});
+  assert.equal(forward.counts.duplicates, 1, 'absent and empty metrics are the same fact');
+  assert.equal(Object.hasOwn(forward.failures[0], 'metrics'), false);
+  assert.deepEqual(forward.failures, reverse.failures, 'output shape cannot depend on record order');
+});
