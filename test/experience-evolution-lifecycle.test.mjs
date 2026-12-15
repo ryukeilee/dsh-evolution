@@ -126,7 +126,7 @@ async function createHarness(t, name, options = {}) {
   // A PTC preset refuses every direct call except run_code and exposes the rest
   // only as SDK bindings inside a program. The fake parses the same wrapper the
   // producer builds and maps a thrown inner call to the program's caught shape.
-  const runProgram = (call) => {
+  const runProgram = async (call, useLogTransport) => {
     const program = JSON.parse(call.arguments).code;
     const binding = /if \(typeof tools\[("(?:[^"\\]|\\.)*")\] !== "function"\)/.exec(program);
     const parsed = /const args = JSON\.parse\(("(?:[^"\\]|\\.)*")\);/.exec(program);
@@ -137,7 +137,20 @@ async function createHarness(t, name, options = {}) {
     const wrapped = inner.isError === true
       ? { [PTC_WRAPPED_VALUE]: true, ok: false }
       : { [PTC_WRAPPED_VALUE]: true, ok: true, value: inner.value };
-    return { logs: [], result: wrapped };
+    if (useLogTransport !== true) return { logs: [], result: wrapped };
+    // 0.3.0-rc.2 discards the completion and returns only the captured logs;
+    // execute the real generated program against the fake SDK binding.
+    const logs = [];
+    const tools = {
+      [name]: async () => {
+        if (inner.isError === true) throw new Error('tool failed');
+        return inner.value;
+      },
+    };
+    const inspect = (text) => { logs.push(String(text) + '\n'); };
+    const run = new Function('tools', 'inspect', '"use strict"; return (async () => {\n' + program + '\n})()');
+    await run(tools, inspect);
+    return { logs, sandbox: { mode: 'workspace-write', denied: false, enforcement: 'full' } };
   };
   const execute = async ({ calls: batch }) => {
     const call = batch[0];
@@ -157,7 +170,7 @@ async function createHarness(t, name, options = {}) {
     const result = options.ptc === true
       ? { isError: false, value: options.ptcBroken === true
         ? { logs: [], result: { unrelated: true } }
-        : runProgram(call) }
+        : await runProgram(call, options.ptcLogTransport === true) }
       : runStep(call);
     return { results: [{ callId: call.id, result }] };
   };
@@ -511,7 +524,7 @@ test('a PTC preset carries a measured workflow step through run_code and keeps t
 });
 
 test('a 0.3.0-rc.2 PTC refusal is re-issued through run_code and measured', async (t) => {
-  const h = await createHarness(t, 'ptc-rc2-refusal', { ptc: true, ptcWording: 'rc2' });
+  const h = await createHarness(t, 'ptc-rc2-refusal', { ptc: true, ptcWording: 'rc2', ptcLogTransport: true });
   seedFailures(h.store, TARGET, 3);
   const experimentId = await proposeExperiment(h, { benefitModel: { kind: 'workflow' } });
   const scenario = workflowScenario(5);

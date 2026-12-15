@@ -7,6 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  PTC_LOG_RECORD_PREFIX,
   PTC_WRAPPED_VALUE,
   ptcDirectCallRefusal,
   ptcKernelCallProgram,
@@ -106,6 +107,62 @@ test('the acceptance probe refusal matcher stays bound to the requested tool and
   assert.equal(isPtcDirectCallRefusalText('a.b', 'Error: unknown tool "a.b"; tools you can call directly: run_code'), true);
   assert.equal(isPtcDirectCallRefusalText('', 'unknown tool ""; tools you can call directly: run_code'), false);
   assert.equal(isPtcDirectCallRefusalText('read', undefined), false);
+});
+
+test('the rc.2 logs-only run_code projection carries the kernel value through a tagged record', async () => {
+  const args = JSON.parse('{"label":"x","__proto__":{"polluted":true}}');
+  const program = ptcKernelCallProgram('evolution_propose', args);
+  const emitted = [];
+  const inspect = (text) => { emitted.push(String(text) + '\n'); };
+  const tools = {
+    evolution_propose: async (received) => {
+      assert.deepEqual(Object.keys(received), ['label', '__proto__']);
+      return { ok: true, label: received.label };
+    },
+  };
+  const run = new Function('tools', 'inspect', '"use strict"; return (async () => {\n' + program + '\n})()');
+  const completion = await run(tools, inspect);
+  // Older hosts still receive the completion wrapper unchanged.
+  assert.deepEqual(completion, { [PTC_WRAPPED_VALUE]: { ok: true, label: 'x' } });
+  // `0.3.0-rc.2` discards the completion and returns only `{ logs, sandbox }`.
+  assert.equal(emitted.length, 1);
+  assert.ok(emitted[0].startsWith(PTC_LOG_RECORD_PREFIX));
+  const envelope = { logs: emitted, sandbox: { mode: 'workspace-write', denied: false, enforcement: 'full' } };
+  assert.deepEqual(ptcWrappedEnvelope(envelope), { [PTC_WRAPPED_VALUE]: { ok: true, label: 'x' } });
+  // A missing/undefined tool value keeps its presence bit.
+  const undefinedProgram = ptcKernelCallProgram('evolution_propose', {});
+  const undefinedLogs = [];
+  const runUndefined = new Function('tools', 'inspect', '"use strict"; return (async () => {\n' + undefinedProgram + '\n})()');
+  await runUndefined({ evolution_propose: async () => undefined }, (text) => { undefinedLogs.push(String(text) + '\n'); });
+  const undefinedWrapped = ptcWrappedEnvelope({ logs: undefinedLogs });
+  assert.equal(Object.hasOwn(undefinedWrapped, PTC_WRAPPED_VALUE), true);
+  assert.equal(undefinedWrapped[PTC_WRAPPED_VALUE], undefined);
+});
+
+test('the shared transport reads rc.2 probe records and rejects malformed tagged records', () => {
+  const probe = (record) => ({ logs: [PTC_LOG_RECORD_PREFIX + JSON.stringify(record) + '\n'] });
+  assert.deepEqual(
+    ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true, kind: 'probe', ok: true, present: true, value: { ok: true } })),
+    { [PTC_WRAPPED_VALUE]: true, ok: true, value: { ok: true } },
+  );
+  assert.deepEqual(
+    ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true, kind: 'probe', ok: false })),
+    { [PTC_WRAPPED_VALUE]: true, ok: false },
+  );
+  const failed = ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true, kind: 'probe', ok: true, present: false }));
+  assert.equal(Object.hasOwn(failed, 'value'), true);
+  assert.equal(failed.value, undefined);
+  // Legacy `result` envelope still takes precedence when both are present.
+  assert.deepEqual(
+    ptcWrappedEnvelope({ logs: ['noise\n'], result: { [PTC_WRAPPED_VALUE]: 'legacy' } }),
+    { [PTC_WRAPPED_VALUE]: 'legacy' },
+  );
+  // Missing, invalid, unrelated or incomplete records are not guessed.
+  assert.equal(ptcWrappedEnvelope({ logs: ['unrelated output\n'] }), null);
+  assert.equal(ptcWrappedEnvelope({ logs: [PTC_LOG_RECORD_PREFIX + '{broken\n'] }), null);
+  assert.equal(ptcWrappedEnvelope(probe({ kind: 'kernel', present: true, value: 1 })), null);
+  assert.equal(ptcWrappedEnvelope(probe({ [PTC_WRAPPED_VALUE]: true, kind: 'unknown', present: true, value: 1 })), null);
+  assert.equal(ptcWrappedEnvelope({ logs: [PTC_LOG_RECORD_PREFIX + JSON.stringify({ [PTC_WRAPPED_VALUE]: true, kind: 'kernel', present: true, value: 1 })] })[PTC_WRAPPED_VALUE], 1);
 });
 
 test('the wrapper envelope is unwrapped only through its sentinel', () => {

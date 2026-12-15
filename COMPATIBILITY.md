@@ -56,10 +56,18 @@ clause, while `0.3.0-rc.2` changed the executor message to ``unknown tool
 `Error: ` prefix). The shared predicate accepts either wording bound to the
 exact tool name and, when present, the same `ToolNotFoundError` / `UNKNOWN_TOOL`
 classification; an ordinary tool error that quotes either sentence keeps its own
-path. Both call sites also depend on the `run_code` `{ logs, result? }` envelope
-shape; a host change to it surfaces as a failed task or a failed probe sample,
-not a silent native fallback. The wrapper programs are TypeScript, matching the
-self-evolution preset; a Python PTC flavor is outside this fix.
+path. Both call sites also handle both official `run_code` result projections
+observed on verified hosts: older hosts return the program completion inside
+`{ logs, result? }`, while `0.3.0-rc.2` executes programs with
+`discardCompletion: true` and returns only `{ logs, outputTruncated?, sandbox? }`
+(no `result`). The wrapper programs still return their completion object for
+older hosts and also emit one tagged JSON record through the runtime's captured
+output (`inspect`, with `console.log` as the fallback); `ptcWrappedEnvelope`
+prefers a legacy `result` wrapper when present and otherwise reads the tagged
+record from `logs`. A missing or malformed projection surfaces as a failed task
+or a failed probe sample, never as a silent native fallback or a guessed value.
+The wrapper programs are TypeScript, matching the self-evolution preset; a
+Python PTC flavor is outside this fix.
 
 | Component | Range |
 | --- | --- |

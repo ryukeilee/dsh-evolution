@@ -710,8 +710,18 @@ test('a 0.3.0-rc.2 PTC refusal routes kernel calls through the official run_code
       const args = JSON.parse(JSON.parse(match[1]));
       const tool = ctx.tools.get(name);
       assert.ok(tool, `the wrapper names a registered tool: ${name}`);
-      const value = await tool.execute(args, { agent: input.agent, signal: input.signal });
-      results.push({ callId: call.id, result: { isError: false, value: { logs: [], result: { __dshEvolutionKernelValue: value } } } });
+      const logs = [];
+      const inspect = (text) => { logs.push(String(text) + '\n'); };
+      const tools = {
+        [name]: async (callArgs) => {
+          assert.equal(isVerificationCall({ agent: input.agent, rootCallId: call.id, callId: 'nested' }), true);
+          return tool.execute(callArgs, { agent: input.agent, signal: input.signal });
+        },
+      };
+      const run = new Function('tools', 'inspect', '"use strict"; return (async () => {\n' + parsed.code + '\n})()');
+      await run(tools, inspect);
+      // 0.3.0-rc.2 discards the completion and returns only { logs, sandbox }.
+      results.push({ callId: call.id, result: { isError: false, value: { logs, sandbox: { mode: 'workspace-write', denied: false, enforcement: 'full' } } } });
     }
     return { results, additionalContexts: [], concluded: false };
   };
@@ -749,6 +759,29 @@ test('a run_code transport failure is surfaced with the kernel error code', asyn
   await host.start();
   const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
   assert.equal(state.error.code, 'E_EVOLUTION_INNER');
+});
+
+test('a logs-only run_code result without a tagged record fails instead of being read as the tool value', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const kernel = fakeKernel();
+  const ctx = fakeCtx(kernel, plan, { run_code: { execute: async () => ({}) } });
+  ctx.tools.execute = async (input) => {
+    const call = input.calls[0];
+    if (call.name === 'run_code') {
+      return { results: [{ callId: call.id, result: { isError: false, value: { logs: ['unrelated output\n'], sandbox: { mode: 'workspace-write' } } } }] };
+    }
+    return { results: [{ callId: call.id, result: { isError: true, error: {
+      message: 'unknown tool "evolution_runtime_inspect"; tools you can call directly: run_code',
+      info: { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' },
+    } } }] };
+  };
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(state.error.code, 'E_DESKTOP_TOOL_RESULT');
 });
 
 test('a run_code result without the sentinel fails instead of being read as the tool value', async (t) => {
