@@ -29,11 +29,15 @@ export async function callPlan(ctx, agent) {
   const message = String(result?.error?.message ?? result?.error?.info?.message ?? '');
   if (result?.isError === true && isPtcDirectCallRefusalText('evolution_plan', message)) {
     const argumentsJson = JSON.stringify({ limit: 5 });
-    const program = [
+    const body = [
       `const args = JSON.parse(${JSON.stringify(argumentsJson)});`,
       'const __dshEvolutionPlan = await tools["evolution_plan"](args);',
       ptcLogRecordProgram(`{ ${JSON.stringify(PTC_WRAPPED_VALUE)}: true, kind: "kernel", present: __dshEvolutionPlan !== undefined, value: __dshEvolutionPlan === undefined ? null : __dshEvolutionPlan }`),
-      `return { ${JSON.stringify(PTC_WRAPPED_VALUE)}: __dshEvolutionPlan };`,
+    ].join('\n');
+    const program = [
+      'await (async () => {',
+      ...body.split('\n').map((line) => `  ${line}`),
+      '})();',
     ].join('\n');
     const wrapped = await ctx.tools.execute({
       agent,

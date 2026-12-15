@@ -178,11 +178,17 @@ export function apply(ctx) {
  */
 export function revalidationRunCodeProgram(toolName, args) {
   const argumentsJson = JSON.stringify(args ?? {});
-  return [
+  const body = [
     `const args = JSON.parse(${JSON.stringify(argumentsJson)});`,
     `const __dshEvolutionRevalidationValue = await tools[${JSON.stringify(toolName)}](args);`,
     ptcLogRecordProgram(`{ ${JSON.stringify(PTC_WRAPPED_VALUE)}: true, kind: "kernel", present: __dshEvolutionRevalidationValue !== undefined, value: __dshEvolutionRevalidationValue === undefined ? null : __dshEvolutionRevalidationValue }`),
-    `return { ${JSON.stringify(PTC_WRAPPED_VALUE)}: __dshEvolutionRevalidationValue };`,
+  ].join('\n');
+  // Statement-only async IIFE: valid in both function-body and persistent
+  // scoped-REPL runtimes, with fresh declarations on every run.
+  return [
+    'await (async () => {',
+    ...body.split('\n').map((line) => `  ${line}`),
+    '})();',
   ].join('\n');
 }
 
