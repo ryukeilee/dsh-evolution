@@ -80,7 +80,7 @@
 | `scripts/shared-plugins.mjs` | 跨入口发布记录操作（bin `dsh-evolution-shared`）：只读 `list`、逐 profile `disable` / `enable`、清除 sticky 失败的 `reset`，以及宿主升级后采纳隔离验收证据的 `revalidate --evidence <json>`（只采纳已与撤销快照一起审阅的证据；`--apply` 不用于该流程） |
 | `scripts/import-evolution-data.mjs` | 旧 preset / Dockyard 快照迁移 |
 | `scripts/migrate-experience-store.mjs` | 共享经验库一次性离线迁移 CLI（bin `dsh-evolution-experience-migrate`）：`--dry-run` / `--json` / `--backup` / `--no-backup` / `--no-vacuum`，以及独立的 `--install-conclusion-index`（schema 1/2 上幂等安装结论部分索引，可与 `--dry-run`/`--json` 配合）；退出码 0 成功或无操作、1 拒绝、2 失败 |
-| `.github/workflows/` | `ci.yml`（单测矩阵 22.19.0 / 24.x + package + 九宿主验收，`0.2.2-rc.1` 至 `0.2.2-rc.5` 与 `0.3.0-rc.1` 带 `--no-hmr`）、`codeql.yml`（Code Scanning）、`release.yml`（校验 tag 并创建 **draft** Release，不重建产物） |
+| `.github/workflows/` | `ci.yml`（单测矩阵 22.19.0 / 24.x + package + 十宿主验收，`0.2.2-rc.1` 至 `0.2.2-rc.5` 与 `0.3.0-rc.1`、`0.3.0-rc.2` 带 `--no-hmr`）、`codeql.yml`（Code Scanning）、`release.yml`（校验 tag 并创建 **draft** Release，不重建产物） |
 
 ### 测试与发布数据
 

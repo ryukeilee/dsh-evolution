@@ -109,14 +109,16 @@ test('the declared module ranges keep their current verdicts', () => {
     assert.equal(satisfiesRange('0.2.1-rc.2', peers[name]), true, name);
     assert.equal(satisfiesRange('0.2.0-rc.3', peers[name]), false, name);
     assert.equal(satisfiesRange('0.3.0-rc.1', peers[name]), true, name);
-    assert.equal(satisfiesRange('0.3.0-rc.2', peers[name]), false, name);
+    assert.equal(satisfiesRange('0.3.0-rc.2', peers[name]), true, name);
+    assert.equal(satisfiesRange('0.3.0-rc.3', peers[name]), false, name);
   }
 
   // The host releases are declared exactly: the range admits the candidate this
   // package was installed against and nothing newer.
   const dsh = peers['@deepseek-ai/dsh'];
   assert.equal(satisfiesRange('0.3.0-rc.1', dsh), true);
-  assert.equal(satisfiesRange('0.3.0-rc.2', dsh), false);
+  assert.equal(satisfiesRange('0.3.0-rc.2', dsh), true);
+  assert.equal(satisfiesRange('0.3.0-rc.3', dsh), false);
   assert.equal(satisfiesRange('0.3.0', dsh), false);
 });
 

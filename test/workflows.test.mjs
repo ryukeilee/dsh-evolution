@@ -188,15 +188,16 @@ test('every host acceptance entry runs on a Node the host itself declares', () =
   const rows = matrixRows(job);
   const byHost = new Map(rows.map((row) => [row.host, row]));
   const DEFAULT_NODE = '22.19.0';
+  const HIGHER_FLOOR_HOSTS = ['0.3.0-rc.1', '0.3.0-rc.2'];
   const nodeOf = (host) => byHost.get(host)?.node ?? DEFAULT_NODE;
 
   assert.deepEqual([...byHost.keys()].sort(), [...job.strategy.matrix.host].sort(),
     'every declared host has exactly one effective matrix row');
 
-  // The host with the higher floor is pinned to the 24.x alias, which tracks
+  // The hosts with the higher floor are pinned to the 24.x alias, which tracks
   // that line; every other entry keeps the default the job always used.
-  assert.equal(nodeOf('0.3.0-rc.1'), '24.x');
-  for (const host of job.strategy.matrix.host.filter((value) => value !== '0.3.0-rc.1')) {
+  for (const host of HIGHER_FLOOR_HOSTS) assert.equal(nodeOf(host), '24.x', `${host} needs the 24.x floor`);
+  for (const host of job.strategy.matrix.host.filter((value) => !HIGHER_FLOOR_HOSTS.includes(value))) {
     assert.equal(nodeOf(host), DEFAULT_NODE, `${host} keeps the default acceptance Node`);
   }
   // A matrix value only takes effect through the setup step, and the default

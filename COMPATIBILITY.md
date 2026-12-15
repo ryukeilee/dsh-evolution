@@ -57,8 +57,8 @@ is outside this fix.
 
 | Component | Range |
 | --- | --- |
-| DSH | `0.2.0-rc.2`, `0.2.1-alpha.1`, `0.2.1-rc.2`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5` or `0.3.0-rc.1` (exact alternatives, enforced by `peerDependencies`; `0.2.2-rc.1` through `0.2.2-rc.5` require the host `hmr` row disabled, see [The upstream HMR transaction gap](#the-upstream-hmr-transaction-gap-on-022-rc1); `0.3.0-rc.1` is accepted in that same deployment shape without a host defect being claimed for it) |
-| Node | `^22.19.0 || >=24.0.0` for this bundle. Host requirements are separate and not ours to relax: DSH `0.3.0-rc.1` declares `^24.22.3 || >=26.13.1`, DSH `0.2.2-rc.5` declares `>=24.9.0` |
+| DSH | `0.2.0-rc.2`, `0.2.1-alpha.1`, `0.2.1-rc.2`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5`, `0.3.0-rc.1` or `0.3.0-rc.2` (exact alternatives, enforced by `peerDependencies`; `0.2.2-rc.1` through `0.2.2-rc.5` require the host `hmr` row disabled, see [The upstream HMR transaction gap](#the-upstream-hmr-transaction-gap-on-022-rc1); `0.3.0-rc.1` and `0.3.0-rc.2` are accepted in that same deployment shape without a host defect being claimed for them) |
+| Node | `^22.19.0 || >=24.0.0` for this bundle. Host requirements are separate and not ours to relax: DSH `0.3.0-rc.1` and `0.3.0-rc.2` declare `^24.22.3 || >=26.13.1`, DSH `0.2.2-rc.5` declares `>=24.9.0` |
 | Bundle format | `dsh.bundle.patch` + profile `dsh.profile.bundles` |
 | Retention floor (`0.2.19` ↔ `0.2.20`) | `0.2.19` cannot open an ambiguous floor written by a `0.2.20` reclaim; ordinary floors interoperate both ways ([docs/compatibility/retention-floor.md](https://github.com/ryukeilee/dsh-evolution/blob/main/docs/compatibility/retention-floor.md)) |
 
@@ -82,6 +82,7 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.2.2-rc.3 --no-hmr --exp
 node scripts/acceptance/run-host-acceptance.mjs --host 0.2.2-rc.4 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.2.2-rc.4.json
 node scripts/acceptance/run-host-acceptance.mjs --host 0.2.2-rc.5 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.2.2-rc.5.json
 node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.3.0-rc.1.json
+node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.2 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.3.0-rc.2.json
 ```
 
 These explicit `--out` paths keep the committed `docs/evidence/` files intact.
@@ -94,14 +95,14 @@ Evidence: `docs/evidence/dsh-0.2.0-rc.2.json`,
 `docs/evidence/dsh-0.2.2-rc.2.json`,
 `docs/evidence/dsh-0.2.2-rc.3.json`,
 `docs/evidence/dsh-0.2.2-rc.4.json`,
-`docs/evidence/dsh-0.2.2-rc.5.json` and
-`docs/evidence/dsh-0.3.0-rc.1.json` (host scratch paths redacted). Each file
+`docs/evidence/dsh-0.2.2-rc.5.json`, `docs/evidence/dsh-0.3.0-rc.1.json` and
+`docs/evidence/dsh-0.3.0-rc.2.json` (host scratch paths redacted). Each file
 records the `contentSha256` of the package it installed and the `sha256` of the
 bytes it installed. `npm run pack:check` and `test/release-pin.test.mjs` keep the
 two records apart instead of comparing every file to the pin: a host the pin
 verified must still describe the pinned artifact (content *and* bytes), while a
 host the pin never covered must describe the content this tree builds, because an
-older build's record proves nothing about this one. `0.3.0` pins all nine
+older build's record proves nothing about this one. `0.3.1` pins all ten
 declared hosts, so no host uses the second lane today; it exists for the next
 host a development tree adds, before the pin that covers it is cut.
 The split is `release/manifest.json#verifiedHosts`, so it moves only when a new
@@ -182,6 +183,8 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --cro
 ```
 The recorded run is `docs/evidence/cross-entry-0.3.0-rc.1.json`; the same
 scenario also has a `0.2.2-rc.5` record (`docs/evidence/cross-entry-0.2.2-rc.5.json`).
+Those cross-entry records belong to the `0.3.0` pinned artifact; `0.3.1` does not
+re-run `--cross-entry` and records only the ten base host acceptances.
 
 ### Verified compatibility matrix
 
@@ -196,8 +199,9 @@ scenario also has a `0.2.2-rc.5` record (`docs/evidence/cross-entry-0.2.2-rc.5.j
 | `0.2.2-rc.4` | `4.1.0` | `1.1.0` | `1.1.0` | yes — `docs/evidence/dsh-0.2.2-rc.4.json` (full acceptance, 25/25 steps, host `hmr` row disabled); `docs/evidence/cross-entry-0.2.2-rc.4.json` (cross-entry acceptance, 35/35 steps) |
 | `0.2.2-rc.5` | `4.1.0` | `1.1.0` | `1.1.0` | yes — `docs/evidence/dsh-0.2.2-rc.5.json` (full acceptance, 25/25 steps, host `hmr` row disabled); `docs/evidence/cross-entry-0.2.2-rc.5.json` (cross-entry acceptance, 35/35 steps) |
 | `0.3.0-rc.1` | `4.2.0` | `1.2.0` | `1.2.0` | yes — `docs/evidence/dsh-0.3.0-rc.1.json` (full acceptance, 25/25 steps, host `hmr` row disabled); `docs/evidence/cross-entry-0.3.0-rc.1.json` (cross-entry acceptance, 39/39 steps); the host-surface probe behind the two interface claims below is recorded in `docs/evidence/host-probe-0.3.0-rc.1-tool-surface.json` |
+| `0.3.0-rc.2` | `4.2.0` | `1.2.0` | `1.2.0` | yes — `docs/evidence/dsh-0.3.0-rc.2.json` (full acceptance, 25/25 steps, host `hmr` row disabled) |
 
-The `0.2.2-rc.1` through `0.2.2-rc.5` hosts additionally run the experience-driven acceptance
+The `0.2.2-rc.1` through `0.2.2-rc.5` hosts and both `0.3.0-rc.*` hosts additionally run the experience-driven acceptance
 (`--experience-evolution`, four separate processes over one `$DSH_HOME`): real
 tool failures are recorded by the bundled collector, `evolution_plan` discovers
 the recurring target from that shared experience, a paired baseline/candidate
@@ -282,9 +286,9 @@ patch releases were published npm resolved them. This package's own
 the include alternatives list `1.0.10`, `^4.2.0` covers `4.3.2`) and the doctor
 reports them in range. Every re-pin regenerates the committed
 `docs/evidence/dsh-<host>.json` files, so what they record moves with the pin:
-for the current pin all three record `4.0.5` / `1.0.10` / `1.0.6` / `4.3.2`
-themselves, the same values the doctor reports above. A statement about what
-they record therefore only holds for the pin it names.
+for the current pin all three record `4.0.5` / `1.0.10` / `1.0.6` / `4.3.3`
+themselves. A statement about what they record therefore only holds for the pin
+it names.
 
 `0.2.1-rc.2` is likewise an exact declared version. The date here is the
 `startedAt` of the 2026-10-17 run described above, not of a committed evidence
@@ -465,6 +469,13 @@ The catalogue reader has one test per call site plus the failure shapes
 `test/promoted-consumer.test.mjs`,
 `test/promoted-consumer-real-tree-boundary.test.mjs`).
 
+The `0.3.0-rc.1` -> `0.3.0-rc.2` delta needs no adapter either: the acceptance
+run records the same module generation on `0.3.0-rc.2` (Cordis `4.2.0`, Include
+`1.2.0`, loader `1.2.0`, `js-yaml` `4.3.3`), and the full 25-step acceptance
+including the four experience phases passes with `doctor-final` `healthy`
+(`docs/evidence/dsh-0.3.0-rc.2.json`). The delta was accepted by the real
+install run, not by a version string.
+
 On the host itself, `docs/evidence/host-probe-0.3.0-rc.1-tool-surface.json` is a
 bounded extract of a read-only probe that ran inside a real `0.3.0-rc.1` boot:
 `getAll` present, `schemas` absent, `execute` present, the catalogue read
@@ -477,14 +488,15 @@ unknown tool, reported as `isError: true`), and the live doctor reporting
 version, so it is not restated as a per-version claim.
 
 Known boundary of the Desktop evidence: the only Desktop application installed
-on the machine used for this release is `0.2.2-rc.5`, so
+on the machine used for the `0.3.0` release is `0.2.2-rc.5`, so
 `docs/evidence/desktop-builtin-cli-0.2.2-rc.5-dsh-evolution-0.3.0.json` proves
-that this release still installs on that runtime with no exemption — it does
-**not** prove anything about a `0.3.0-rc.1` Desktop build. The Desktop CLI
-resolves host modules from its own asar-packed runtime, so on that path
-`host.modules` stays `not-evaluated` (`host-package-root-unavailable`) and
-`host.composition` stays `not-evaluated` (profile not fully initialized); the
-nine `docs/evidence/dsh-<host>.json` runs remain the module-level evidence.
+that the `0.3.0` release installs on that runtime with no exemption — it does
+**not** prove anything about a `0.3.0-rc.1` / `0.3.0-rc.2` Desktop build, and
+`0.3.1` does not add a new Desktop run. The Desktop CLI resolves host modules
+from its own asar-packed runtime, so on that path `host.modules` stays
+`not-evaluated` (`host-package-root-unavailable`) and `host.composition` stays
+`not-evaluated` (profile not fully initialized); the ten
+`docs/evidence/dsh-<host>.json` runs remain the module-level evidence.
 
 <a id="the-upstream-hmr-transaction-gap-on-022-rc1"></a>
 ### The upstream HMR transaction gap on `0.2.2-rc.1` through `0.2.2-rc.5`
