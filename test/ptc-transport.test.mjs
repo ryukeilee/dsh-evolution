@@ -144,14 +144,20 @@ test('the rc.2 logs-only run_code projection carries the kernel value through a 
     },
   };
   const run = new Function('tools', 'inspect', '"use strict"; return (async () => {\n' + program + '\n})()');
-  const completion = await run(tools, inspect);
-  // Older hosts still receive the completion wrapper unchanged.
-  assert.deepEqual(completion, { [PTC_WRAPPED_VALUE]: { ok: true, label: 'x' } });
-  // `0.3.0-rc.2` discards the completion and returns only `{ logs, sandbox }`.
+  await run(tools, inspect);
+  // Statement-only program: no top-level `return` (scoped REPL rejects it).
+  assert.equal(/^\s*return\b/m.test(program), false);
+  // `0.3.0-rc.2` and persistent scoped-REPL hosts return only `{ logs, sandbox }`.
   assert.equal(emitted.length, 1);
   assert.ok(emitted[0].startsWith(PTC_LOG_RECORD_PREFIX));
   const envelope = { logs: emitted, sandbox: { mode: 'workspace-write', denied: false, enforcement: 'full' } };
   assert.deepEqual(ptcWrappedEnvelope(envelope), { [PTC_WRAPPED_VALUE]: { ok: true, label: 'x' } });
+  // The same program repeated in one persistent lexical scope redeclares
+  // nothing at top level (the async IIFE owns every declaration).
+  const repeated = [];
+  const runRepeated = new Function('tools', 'inspect', '"use strict"; return (async () => {\n' + program + '\n' + program + '\n})()');
+  await runRepeated(tools, (text) => { repeated.push(String(text) + '\n'); });
+  assert.equal(repeated.length, 2);
   // A missing/undefined tool value keeps its presence bit.
   const undefinedProgram = ptcKernelCallProgram('evolution_propose', {});
   const undefinedLogs = [];
@@ -238,6 +244,7 @@ test('the task-benefit plan probe reads rc.2 logs and falls back to console with
           } } }] };
         }
         const parsed = JSON.parse(call.arguments);
+        assert.equal(/^\s*return\b/m.test(parsed.code), false);
         const logs = [];
         const tools = {
           evolution_plan: async (received) => {
@@ -258,7 +265,8 @@ test('the task-benefit plan probe reads rc.2 logs and falls back to console with
   assert.equal(outcome.transport, 'run_code');
   assert.deepEqual(outcome.value, plan);
   assert.equal(calls.filter((call) => call.name === 'run_code').length, 1);
-  // Older hosts still return the completion inside the legacy result envelope.
+  // Older hosts can still project the wrapped value inside a legacy result
+  // envelope; the shared reader accepts it.
   const legacyCtx = {
     tools: {
       execute: async ({ calls: batch }) => {
@@ -298,8 +306,8 @@ test('the revalidation probe run_code fallback works with console when inspect i
   const tools = { run_code_diagnose: async (args) => ({ ok: true, ...args }) };
   const consoleProxy = { log: (...parts) => { logs.push(parts.map(String).join(' ') + '\n'); } };
   const run = new Function('tools', 'console', '"use strict"; return (async () => {\n' + program + '\n})()');
-  const completion = await run(tools, consoleProxy);
-  assert.deepEqual(completion, { [PTC_WRAPPED_VALUE]: { ok: true, occurrences: 73, failures: 5 } });
+  await run(tools, consoleProxy);
+  assert.equal(/^\s*return\b/m.test(program), false);
   assert.deepEqual(
     ptcWrappedEnvelope({ logs, sandbox: { mode: 'workspace-write' } }),
     { [PTC_WRAPPED_VALUE]: { ok: true, occurrences: 73, failures: 5 } },
