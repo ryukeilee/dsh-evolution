@@ -162,6 +162,12 @@ async function createHarness(t, name, options = {}) {
           message: 'policy quoted refusal: unknown tool "' + call.name + '"; tools you can call directly: run_code',
         } } }] };
       }
+      if (options.ptcOrdinaryFailure === true) {
+        return { results: [{ callId: call.id, result: { isError: true, error: {
+          code: 'E_TARGET_FAILED',
+          message: 'the tool executed and failed',
+        } } }] };
+      }
       const message = options.ptcWording === 'rc2'
         ? 'unknown tool "' + call.name + '"; tools you can call directly: run_code'
         : 'unknown tool "' + call.name + '": only \u0060run_code\u0060 is callable directly \u2014 call \u0060' + call.name + '\u0060 from inside a \u0060run_code\u0060 program instead';
@@ -551,6 +557,16 @@ test('a non-refusal error quoting the complete refusal sentence for the same too
   const experimentId = await proposeExperiment(h, { benefitModel: { kind: 'workflow' } });
   const baseline = await runBaseline(h, experimentId, workflowScenario(5));
   assert.equal(h.calls.some((call) => call.name === 'run_code'), false, 'a quoted policy sentence must never trigger run_code');
+  assert.ok(baseline.samples.every((row) => row.transport === 'direct'));
+  assert.ok(baseline.baseline.errors > 0);
+});
+
+test('an ordinary executed tool failure under PTC is never re-issued through run_code', async (t) => {
+  const h = await createHarness(t, 'ptc-ordinary-failure', { ptc: true, ptcOrdinaryFailure: true });
+  seedFailures(h.store, TARGET, 3);
+  const experimentId = await proposeExperiment(h, { benefitModel: { kind: 'workflow' } });
+  const baseline = await runBaseline(h, experimentId, workflowScenario(5));
+  assert.equal(h.calls.some((call) => call.name === 'run_code'), false, 'an executed failure must never be retried');
   assert.ok(baseline.samples.every((row) => row.transport === 'direct'));
   assert.ok(baseline.baseline.errors > 0);
 });
