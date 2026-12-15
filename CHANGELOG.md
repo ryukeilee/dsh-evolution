@@ -18,6 +18,21 @@ words `install` / `publish` (for example test file names) are allowed again,
 while real writes and irreversible operations stay denied. No host, persistence
 format, tool-surface shape or authorization source changes.
 
+## 0.3.1 — 稳定版
+
+`0.3.0` 的稳定后继：纳入 `v0.3.0` 之后已合并的 68 个提交（PR #147–#159：第二轮事实一致性审计的 G1–G10 修复、经验检索与发现的收口，以及一条结论查询的性能改动），并把精确宿主集合由九个扩到十个。相对 `0.3.0` 固定产物，分发内容改 `lib/cordis-compat.js`、`lib/desktop-task-client.js`、`lib/diagnostics.js`、`lib/dockyard-domain/continuous/discovery-metrics.js`、`lib/dockyard-domain/continuous/shared.js`、`lib/dockyard-domain/governance/helpers.js`、`lib/dockyard-domain/memory.js`、`lib/experience-plan.js`、`lib/experience-recall.js`、`lib/orchestrator.js`、`lib/promoted-sharing.js`、`lib/registration.js`、`lib/self-evolution-review.js`、`lib/shared-experience-migration.js`、`lib/shared-experience.js`、`scripts/doctor.mjs`、`scripts/import-evolution-data.mjs`、`scripts/migrate-experience-store.mjs`、`scripts/setup-experience.mjs`、`scripts/shared-plugins.mjs`，加上版本号、`peerDependencies` 与四份随包文档；`package.json#files` 白名单条目数仍为 74。持久化 schema 与 schema 版本、12 个工具与参数结构、授权来源、八项无条件晋升门禁的数量与标识、Host-only 晋升、Cordis 信任根与 `engines` 均未改变；`peerDependencies` 只在 `@deepseek-ai/dsh`、`@deepseek-ai/dsh-cordis-host-runner` 与 `@deepseek-ai/dsh-tools` 三条上精确追加 `0.3.0-rc.2`，Include 与 Cordis 的范围逐字节不变（`0.3.0-rc.2` 解析出的仍是 Include `1.2.0` 与 Cordis `4.2.0`）。
+
+- **新增精确宿主 `0.3.0-rc.2`。** 本机 Desktop 与本机 ACP 使用的内置运行时就是该候选，它声明的 Node 下限与 `0.3.0-rc.1` 相同（`^24.22.3 || >=26.13.1`）。真实安装验收按既有形态运行（`--no-hmr --experience-evolution`）：`dsh-tools@0.3.0-rc.2` 仍只发 `getAll()`，工具目录、12 个 `evolution_*` 工具、Include 消费者与 live doctor 的行为与 `0.3.0-rc.1` 一致。证据见 `docs/evidence/dsh-0.3.0-rc.2.json`。
+- **结论查询的部分索引（#158）。** 共享经验库的结论部分索引 `knowledge_conclusions_recent` 只在新库创建（schema 2）或由显式离线命令安装；普通打开与读写路径**永不**补建，历史无索引库继续以原全表扫描工作且结果不变。`installConclusionIndex()` / `--install-conclusion-index` 在 schema 1 或 2 上幂等安装，不改 `user_version`、表结构与数据，可用 `DROP INDEX` 回退；安装前先校验 schema 形状与隐藏列，未知版本、未知形状或同名异定义索引一律拒绝并保留现场。
+- **经验检索与发现（#150、#157、#159）。** `planEvolutionCandidates()` 的 `now` 现在是必填输入：缺失、非数值或非有限值以 `E_EXPERIENCE_PLAN_NOW` 拒绝，不再回退到系统时钟（同一份历史因此只有一种评分与顺序）。有界候选列表不再依赖行顺序；同一来源的多条失败按来源计数；被记录的 loss 归类为 loss 而不是失败；损坏的 canonical 记录被拒绝而不是报告成缺失；`recall()` 把外层 SQL 的 `maxConsidered` 扫描窗口报告为截断；`experiment-conclusion` 行用 `effectiveConclusionDecision()` 还原被后写入的中性判定覆盖的已证明结论，恢复证据也随之保留。
+- **跨入口与共享事实（#149、#154、#155）。** 两侧宿主事实都读不到时 `promoted-sharing` 失败关闭，而不是挑一边；`toolsRegistry` 只经同一个目录读取器判定（不再绕开 `toolCatalogueReadable()`）；提升源码以有界分块哈希；`shared-plugins revalidate` 的同一份证据只读一次，同时用于解析与摘要；`--reset` 在无操作时不取锁。
+- **诊断与 doctor（#152、#157）。** 不可读状态报告为 unreadable，而不是丢掉整份报告；已定案的 supersession 不再被报成 degraded；remediation 只针对实际观察到的场景；损坏的 consumer 状态被明确命名，而不是建议一次不会生效的重启；导入 staging 只有在重新校验迁移 manifest 之后才删除，迁移证据摘要与 staged 文件哈希都有界，非普通文件的证据不再被打开。
+- **导入与迁移（#150）。** 旧数据导入改为流式读取并用 `O_NOFOLLOW` 打开源，两个句柄都会关闭；缺失的旧归档根视为没有要复制的内容；迁移 manifest 命名的目标必须位于数据根内。
+- **错误与证据边界（#151、#156）。** 启动 canary 拒绝与 pre-step flush 失败经同一个工具错误脱敏边界投影；`EVOLUTION.md` 的指针字段与归档字段渲染在一行内，不能伪造证据结构；事件桥身份只接受规范的小写 MAC。
+- **纯领域脱敏（#153）。** redactor 不再丢弃 payload，认证 token 键被覆盖但不丢 usage 指标，敏感键的拼写归一化在脱敏边界上完成。
+- **桌面任务。** `evolution_desktop` 的只读 `audit` 投影把计划声明的 `repair` 模式暴露给模型，与任务耦合证据的声明保持一致。
+- **文档一致性。** 更正 Node 版本不门控宿主兼容、重验证证据的生产者、probe 目录、`restart-consumer` 的适用范围与 planner `now` 必填的措辞。
+
 ## 0.3.0 — 稳定版
 
 `0.2.27` 的稳定后继：接住宿主接口的两个重命名，并把精确宿主集合扩到九个。相对 `0.2.27` 固定产物，分发内容改 `lib/cordis-compat.js`、`lib/promotion-include.js`、`lib/diagnostics.js`、`lib/orchestrator.js`、`lib/promoted-consumer.js`、`lib/promoted-sharing.js`、`lib/self-evolution-review.js`、`scripts/doctor.mjs`、`scripts/shared-plugins.mjs`，加上版本号、`peerDependencies` 与四份随包文档；`package.json#files` 白名单条目数仍为 74。持久化 schema 与 schema 版本、协议、工具名与参数结构（仍为 12 个工具）、授权来源、八项无条件晋升门禁的数量与标识、Host-only 晋升、Cordis 信任根与 `engines`（`^22.19.0 || >=24.0.0`）均未改变。

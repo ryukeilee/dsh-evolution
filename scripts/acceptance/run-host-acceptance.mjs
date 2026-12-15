@@ -71,7 +71,8 @@ const EXPECTED_TOOL_COUNT = 12;
  * older than `0.2.2-rc.1` in the declared range publishes neither, so it stays
  * on the base acceptance instead of being refused outright.
  *
- * `0.3.0-rc.1` is listed on evidence rather than on its version number: this
+ * `0.3.0-rc.1` and `0.3.0-rc.2` are listed on evidence rather than on their
+ * version numbers: this
  * acceptance's own probes ran inside a real `0.3.0-rc.1` boot and found
  * `ctx.tools.execute` present and settling three real calls (including an
  * unknown tool, reported as `isError: true`), the official Include consumer
@@ -81,7 +82,7 @@ const EXPECTED_TOOL_COUNT = 12;
  * substitute for it.
  */
 const EXPERIENCE_EVOLUTION_HOSTS = Object.freeze([
-  '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1',
+  '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2',
 ]);
 const EXPERIENCE_EVOLUTION_PHASES = ['seed', 'invalid', 'restart', 'regression'];
 
