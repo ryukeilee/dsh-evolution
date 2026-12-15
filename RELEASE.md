@@ -231,6 +231,10 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --exp
 
 ### 4.1 已执行的验收记录
 
+`0.3.2` 的十宿主验收矩阵为：三个旧宿主各 21 步，`0.2.2-rc.1` 至 `0.2.2-rc.5`、`0.3.0-rc.1` 与 `0.3.0-rc.2` 以 `--no-hmr --experience-evolution` 各 25 步；逐宿主的通过数与最终 doctor 状态以 `docs/evidence/dsh-<host>.json` 的记录为准。十份记录全部 `ok: true`、零失败步骤、`doctor-final` 均为 `healthy`（不是 `blocked`）；每份记录的内容摘要与 tarball 字节摘要都等于 `release/manifest.json` 记录的那一次构建。`0.3.0-rc.2` 的记录显示它解析出与 `0.3.0-rc.1` 相同的模块代际（Cordis `4.2.0`、Include `1.2.0`、loader `1.2.0`、`js-yaml` `4.3.3`）。`0.3.2` 没有重跑 `--cross-entry`：既有 `cross-entry-*.json` 记录属于 `0.3.0` 固定产物，不是本版本的验收记录。
+
+`0.3.2` 的运行时与文档改动为 `lib/ptc-transport.js`（共享 PTC 直接调用拒绝判定接受旧宿主与 `0.3.0-rc.2` 两种文案），加上版本号与四份随包文档；验收探针 `scripts/acceptance/probes/cross-entry-consumer-probe.mjs` 与 `scripts/acceptance/probes/task-benefit-plan-probe.mjs` 同步识别两种文案（不随包分发）；十宿主按新固定产物重跑。逐条说明见 `CHANGELOG.md` 的 `0.3.2` 一节。
+
 `0.3.1` 的十宿主验收矩阵为：三个旧宿主各 21 步，`0.2.2-rc.1` 至 `0.2.2-rc.5`、`0.3.0-rc.1` 与 `0.3.0-rc.2` 以 `--no-hmr --experience-evolution` 各 25 步；逐宿主的通过数与最终 doctor 状态以 `docs/evidence/dsh-<host>.json` 的记录为准。十份记录全部 `ok: true`、零失败步骤、`doctor-final` 均为 `healthy`（不是 `blocked`）；每份记录的内容摘要与 tarball 字节摘要都等于 `release/manifest.json` 记录的那一次构建。`0.3.0-rc.2` 的记录显示它解析出与 `0.3.0-rc.1` 相同的模块代际（Cordis `4.2.0`、Include `1.2.0`、loader `1.2.0`）。`0.3.1` 没有重跑 `--cross-entry`：既有 `cross-entry-*.json` 记录属于 `0.3.0` 固定产物，不是本版本的验收记录。
 
 `0.3.1` 的运行时与文档改动为 `lib/cordis-compat.js`、`lib/desktop-task-client.js`、`lib/diagnostics.js`、`lib/dockyard-domain/continuous/discovery-metrics.js`、`lib/dockyard-domain/continuous/shared.js`、`lib/dockyard-domain/governance/helpers.js`、`lib/dockyard-domain/memory.js`、`lib/experience-plan.js`、`lib/experience-recall.js`、`lib/orchestrator.js`、`lib/promoted-sharing.js`、`lib/registration.js`、`lib/self-evolution-review.js`、`lib/shared-experience-migration.js`、`lib/shared-experience.js`、`scripts/doctor.mjs`、`scripts/import-evolution-data.mjs`、`scripts/migrate-experience-store.mjs`、`scripts/setup-experience.mjs`、`scripts/shared-plugins.mjs`，加上版本号、`peerDependencies` 与四份随包文档；十宿主按新固定产物重跑。逐条说明见 `CHANGELOG.md` 的 `0.3.1` 一节。
