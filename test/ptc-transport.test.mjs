@@ -93,6 +93,12 @@ test('the acceptance probe refusal matcher stays bound to the requested tool and
   // the registry-definition fallback.
   assert.equal(isPtcDirectCallRefusalText('readonly_git_file', 'policy denied: tools you can call directly: run_code'), false);
   assert.equal(isPtcDirectCallRefusalText('readonly_git_file', 'policy: only `run_code` is callable directly'), false);
+  // A policy error quoting the complete refusal sentence for the same tool is
+  // still not the executor's refusal: the message shape must be the whole text.
+  assert.equal(isPtcDirectCallRefusalText('read', 'policy quoted refusal: unknown tool "read"; tools you can call directly: run_code'), false);
+  assert.equal(isPtcDirectCallRefusalText('read', 'policy quoted refusal: unknown tool "read": only `run_code` is callable directly'), false);
+  assert.equal(isPtcDirectCallRefusalText('read', 'unknown tool "read"; tools you can call directly: run_code (extra)'), false);
+  assert.equal(isPtcDirectCallRefusalText('read', 'Error: Error: unknown tool "read"; tools you can call directly: run_code'), false);
   assert.equal(isPtcDirectCallRefusalText('readonly_git_file', 'Error: unknown tool "other"; tools you can call directly: run_code'), false);
   assert.equal(isPtcDirectCallRefusalText('readonly_git_file', 'Error: unknown tool "other": only `run_code` is callable directly'), false);
   // The tool name is matched literally, not as a regular expression.
