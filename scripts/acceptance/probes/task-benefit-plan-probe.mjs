@@ -25,7 +25,7 @@ async function callPlan(ctx, agent) {
   });
   const result = direct.results?.find((row) => row.callId === 'plan')?.result;
   const message = String(result?.error?.message ?? result?.error?.info?.message ?? '');
-  if (result?.isError && /only `?run_code`? is callable directly/i.test(message)) {
+  if (result?.isError && /only `?run_code`? is callable directly|tools you can call directly: `?run_code`?/i.test(message)) {
     const program = 'return { __plan: await tools["evolution_plan"]({ limit: 5 }) };';
     const wrapped = await ctx.tools.execute({
       agent,

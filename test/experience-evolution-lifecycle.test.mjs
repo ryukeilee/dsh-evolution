@@ -143,8 +143,11 @@ async function createHarness(t, name, options = {}) {
     const call = batch[0];
     calls.push({ name: call.name, arguments: call.arguments, id: call.id });
     if (options.ptc === true && call.name !== 'run_code') {
+      const message = options.ptcWording === 'rc2'
+        ? 'unknown tool "' + call.name + '"; tools you can call directly: run_code'
+        : 'unknown tool "' + call.name + '": only \u0060run_code\u0060 is callable directly \u2014 call \u0060' + call.name + '\u0060 from inside a \u0060run_code\u0060 program instead';
       return { results: [{ callId: call.id, result: { isError: true, error: {
-        message: 'unknown tool "' + call.name + '": only \u0060run_code\u0060 is callable directly \u2014 call \u0060' + call.name + '\u0060 from inside a \u0060run_code\u0060 program instead',
+        message,
         info: { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' },
       } } }] };
     }
@@ -505,6 +508,22 @@ test('a PTC preset carries a measured workflow step through run_code and keeps t
   assert.equal(measurement.observation.probe.comparison.benefit, true);
   assert.ok(measurement.observation.probe.samples.baseline.every((row) => row.transport === 'run_code'));
   assert.ok(measurement.observation.probe.samples.candidate.every((row) => row.transport === 'run_code'));
+});
+
+test('a 0.3.0-rc.2 PTC refusal is re-issued through run_code and measured', async (t) => {
+  const h = await createHarness(t, 'ptc-rc2-refusal', { ptc: true, ptcWording: 'rc2' });
+  seedFailures(h.store, TARGET, 3);
+  const experimentId = await proposeExperiment(h, { benefitModel: { kind: 'workflow' } });
+  const scenario = workflowScenario(5);
+  h.state.targetWrongValue = true;
+  const baseline = await runBaseline(h, experimentId, scenario);
+  assert.equal(baseline.baseline.errors, 5);
+  assert.deepEqual(baseline.baseline.transports, { direct: 0, run_code: 10 });
+  assert.equal(baseline.baseline.transportFailed, false);
+  assert.equal(baseline.baseline.unmeasured, false);
+  const targetCodes = baseline.samples.filter((row) => row.role === 'target').map((row) => row.code);
+  assert.ok(targetCodes.every((code) => code === 'E_EVOLUTION_PROBE_INCORRECT'), `unexpected target codes: ${targetCodes.join(', ')}`);
+  assert.ok(!targetCodes.includes('UNKNOWN_TOOL'));
 });
 
 test('a malformed PTC wrapper is reported as a transport failure, never as a successful step', async (t) => {

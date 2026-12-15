@@ -683,6 +683,51 @@ test('a PTC preset routes kernel calls through the official run_code transport',
   assert.ok(kernel.calls.some((call) => call.name === 'evolution_measure'), 'the kernel received the measurement through the wrapper');
 });
 
+test('a 0.3.0-rc.2 PTC refusal routes kernel calls through the official run_code transport', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  const ctx = fakeCtx(kernel, plan, {
+    run_code: { execute: async () => { throw new Error('run_code must be dispatched through the tools pipeline'); } },
+  });
+  const transportCalls = [];
+  ctx.tools.execute = async (input) => {
+    const results = [];
+    for (const call of input.calls) {
+      transportCalls.push(call.name);
+      if (call.name !== 'run_code') {
+        // Exact refusal projected by the 0.3.0-rc.2 PTC executor.
+        results.push({ callId: call.id, result: { isError: true, error: {
+          message: `Error: unknown tool "${call.name}"; tools you can call directly: run_code`,
+          info: { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' },
+        } } });
+        continue;
+      }
+      const parsed = JSON.parse(call.arguments);
+      const match = /const args = JSON\.parse\(("(?:[^"\\]|\\.)*")\);[\s\S]*?tools\[("(?:[^"\\]|\\.)*")\]\(args\)/.exec(parsed.code);
+      assert.ok(match, 'the wrapper prepares arguments as JSON text and calls through the SDK');
+      const name = JSON.parse(match[2]);
+      const args = JSON.parse(JSON.parse(match[1]));
+      const tool = ctx.tools.get(name);
+      assert.ok(tool, `the wrapper names a registered tool: ${name}`);
+      const value = await tool.execute(args, { agent: input.agent, signal: input.signal });
+      results.push({ callId: call.id, result: { isError: false, value: { logs: [], result: { __dshEvolutionKernelValue: value } } } });
+    }
+    return { results, additionalContexts: [], concluded: false };
+  };
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId);
+  const state = await waitForState(home, taskId, (value) => value.phase === 'stable');
+  assert.equal(state.phase, 'stable');
+  assert.ok(transportCalls.includes('run_code'), 'the PTC transport was used');
+  assert.ok(kernel.calls.some((call) => call.name === 'evolution_propose'), 'the kernel received the proposal through the wrapper');
+  assert.ok(kernel.calls.some((call) => call.name === 'evolution_trial'), 'the kernel received the trial through the wrapper');
+  assert.ok(kernel.calls.some((call) => call.name === 'evolution_measure'), 'the kernel received the measurement through the wrapper');
+});
+
 test('a run_code transport failure is surfaced with the kernel error code', async (t) => {
   const home = temporary(t);
   const plan = planFor(mintTaskId());

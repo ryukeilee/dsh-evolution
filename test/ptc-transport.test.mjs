@@ -13,10 +13,15 @@ import {
   ptcWrappedEnvelope,
 } from '../lib/ptc-transport.js';
 
-const refusal = (toolName, { info = { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' }, prefix = '' } = {}) => ({
+const refusal = (
+  toolName,
+  { info = { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' }, prefix = '', wording = 'legacy' } = {},
+) => ({
   isError: true,
   error: {
-    message: `${prefix}unknown tool "${toolName}": only \`run_code\` is callable directly — call \`${toolName}\` from inside a \`run_code\` program instead`,
+    message: wording === 'rc2'
+      ? `${prefix}unknown tool "${toolName}"; tools you can call directly: run_code`
+      : `${prefix}unknown tool "${toolName}": only \`run_code\` is callable directly — call \`${toolName}\` from inside a \`run_code\` program instead`,
     ...(info === undefined ? {} : { info }),
   },
 });
@@ -27,6 +32,28 @@ test('the official PTC direct-call refusal is recognized for the exact tool', ()
   assert.notEqual(ptcDirectCallRefusal(refusal('read', { prefix: 'runtime refused: ' }), 'read'), null);
   // Older hosts may project only the message; the name-bound shape still holds.
   assert.notEqual(ptcDirectCallRefusal(refusal('read', { info: undefined }), 'read'), null);
+  // `0.3.0-rc.2` changed the executor wording; both shapes stay recognized.
+  assert.notEqual(ptcDirectCallRefusal(refusal('read', { wording: 'rc2' }), 'read'), null);
+  assert.notEqual(ptcDirectCallRefusal(refusal('read', { wording: 'rc2', prefix: 'Error: ' }), 'read'), null);
+  assert.notEqual(ptcDirectCallRefusal(refusal('read', { wording: 'rc2', info: undefined }), 'read'), null);
+});
+
+test('the 0.3.0-rc.2 refusal wording stays bound to the exact tool and classification', () => {
+  assert.equal(ptcDirectCallRefusal(refusal('other', { wording: 'rc2' }), 'read'), null);
+  assert.equal(ptcDirectCallRefusal(
+    { isError: true, error: { message: 'Error: unknown tool "read"; tools you can call directly: run_code' } },
+    'read',
+  ) !== null, true);
+  assert.equal(ptcDirectCallRefusal(refusal('read', { wording: 'rc2', info: { name: 'Error', code: 'E_TOOL' } }), 'read'), null);
+  assert.equal(ptcDirectCallRefusal(refusal('read', { wording: 'rc2', info: { name: 'ToolNotFoundError', code: 'E_OTHER' } }), 'read'), null);
+  assert.equal(ptcDirectCallRefusal({
+    isError: false,
+    error: { message: 'unknown tool "read"; tools you can call directly: run_code' },
+  }, 'read'), null);
+  assert.equal(ptcDirectCallRefusal({
+    isError: true,
+    error: { message: 'policy: tools you can call directly: run_code' },
+  }, 'read'), null);
 });
 
 test('an ordinary error quoting the refusal phrase is not recognized', () => {

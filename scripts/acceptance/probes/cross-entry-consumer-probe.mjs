@@ -350,7 +350,7 @@ export async function runConsumerProbe(ctx) {
         });
         const row = Array.isArray(executed?.results) ? executed.results[0]?.result : null;
         const text = textOf(row);
-        if (row?.isError === true && /only `run_code` is callable directly/i.test(text)) {
+        if (row?.isError === true && /only `run_code` is callable directly|tools you can call directly: `?run_code`?/i.test(text)) {
           path = 'registry-definition';
           outcome = await registryCall(call);
         } else {

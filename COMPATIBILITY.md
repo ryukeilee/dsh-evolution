@@ -47,13 +47,19 @@ prove the tool body ran. An invalid pair is also kept out of the advisory
 evaluator, and a confirmed promotion's gate rejection and its successful revert
 both use `learn: false` (no failure memory, no `failure-learned`, no durable
 failure fingerprint), so `measure`/`promote`/`revert` all stay
-`insufficient-evidence`. Both call sites
-depend on the pinned `dsh-tools` PTC refusal text
-(``only `run_code` is callable directly``) and the `run_code`
-`{ logs, result? }` envelope shape; a host change to either surfaces as a
-failed task or a failed probe sample, not a silent native fallback. The wrapper
-programs are TypeScript, matching the self-evolution preset; a Python PTC flavor
-is outside this fix.
+`insufficient-evidence`. Both call sites accept both `dsh-tools` PTC refusal
+wordings observed on verified hosts: older hosts (through `0.3.0-rc.1` /
+`0.2.2-rc.x`) send ``unknown tool "<name>": only `run_code` is callable directly``
+with an optional `` — call `<name>` from inside a `run_code` program instead``
+clause, while `0.3.0-rc.2` changed the executor message to ``unknown tool
+"<name>"; tools you can call directly: run_code`` (also observed with an
+`Error: ` prefix). The shared predicate accepts either wording bound to the
+exact tool name and, when present, the same `ToolNotFoundError` / `UNKNOWN_TOOL`
+classification; an ordinary tool error that quotes either sentence keeps its own
+path. Both call sites also depend on the `run_code` `{ logs, result? }` envelope
+shape; a host change to it surfaces as a failed task or a failed probe sample,
+not a silent native fallback. The wrapper programs are TypeScript, matching the
+self-evolution preset; a Python PTC flavor is outside this fix.
 
 | Component | Range |
 | --- | --- |
@@ -102,7 +108,7 @@ bytes it installed. `npm run pack:check` and `test/release-pin.test.mjs` keep th
 two records apart instead of comparing every file to the pin: a host the pin
 verified must still describe the pinned artifact (content *and* bytes), while a
 host the pin never covered must describe the content this tree builds, because an
-older build's record proves nothing about this one. `0.3.1` pins all ten
+older build's record proves nothing about this one. `0.3.2` pins all ten
 declared hosts, so no host uses the second lane today; it exists for the next
 host a development tree adds, before the pin that covers it is cut.
 The split is `release/manifest.json#verifiedHosts`, so it moves only when a new
@@ -183,8 +189,9 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --cro
 ```
 The recorded run is `docs/evidence/cross-entry-0.3.0-rc.1.json`; the same
 scenario also has a `0.2.2-rc.5` record (`docs/evidence/cross-entry-0.2.2-rc.5.json`).
-Those cross-entry records belong to the `0.3.0` pinned artifact; `0.3.1` does not
-re-run `--cross-entry` and records only the ten base host acceptances.
+Those cross-entry records belong to the `0.3.0` pinned artifact; `0.3.1` and
+`0.3.2` do not re-run `--cross-entry` and record only the ten base host
+acceptances.
 
 ### Verified compatibility matrix
 
@@ -492,7 +499,7 @@ on the machine used for the `0.3.0` release is `0.2.2-rc.5`, so
 `docs/evidence/desktop-builtin-cli-0.2.2-rc.5-dsh-evolution-0.3.0.json` proves
 that the `0.3.0` release installs on that runtime with no exemption — it does
 **not** prove anything about a `0.3.0-rc.1` / `0.3.0-rc.2` Desktop build, and
-`0.3.1` does not add a new Desktop run. The Desktop CLI resolves host modules
+`0.3.1` and `0.3.2` do not add a new Desktop run. The Desktop CLI resolves host modules
 from its own asar-packed runtime, so on that path `host.modules` stays
 `not-evaluated` (`host-package-root-unavailable`) and `host.composition` stays
 `not-evaluated` (profile not fully initialized); the ten

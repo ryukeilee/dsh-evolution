@@ -18,6 +18,14 @@ words `install` / `publish` (for example test file names) are allowed again,
 while real writes and irreversible operations stay denied. No host, persistence
 format, tool-surface shape or authorization source changes.
 
+## 0.3.2 — 稳定版
+
+`0.3.1` 的稳定后继：修复真实宿主 `0.3.0-rc.2` 改变 PTC 执行器直接调用拒绝文案后，Desktop 任务宿主与 `evolution_probe` workload 步骤的共享判定无法识别该拒绝、没有把被拒调用改走官方 `run_code` 程序的问题。相对 `0.3.1` 固定产物，分发内容只改 `lib/ptc-transport.js`、版本号与四份随包文档（`README.md`、`COMPATIBILITY.md`、`CHANGELOG.md`、`RELEASE.md`）；持久化 schema 与 schema 版本、协议、12 个工具及参数结构、授权来源、八项无条件晋升门禁的数量与标识、Host-only 晋升、Cordis 信任根、`engines`、`peerDependencies`（同样十个精确宿主）与 `package.json#files` 白名单条目数（74）均未改变。`0.3.1` 的 tag、Release 与 `release/dsh-evolution-0.3.1.tgz` 原样保留、未被覆盖。
+
+- **PTC 直接调用拒绝的两种文案。** 旧宿主（`0.3.0-rc.1` 及更早，含 `0.2.2-rc.x`）返回 ``unknown tool "<name>": only `run_code` is callable directly``（部分宿主还带 `` — call `<name>` from inside a `run_code` program instead``）；真实 `0.3.0-rc.2` 宿主在 ACP 探针中返回 `Error: unknown tool "<name>"; tools you can call directly: run_code`（结构化码仍为 `UNKNOWN_TOOL`）。`lib/ptc-transport.js` 的共享判定现在接受这两种精确文案，继续要求 `isError === true`、工具名标识符合法、文案精确绑定当前工具名，并在 `error.info` 存在时要求 `ToolNotFoundError` / `UNKNOWN_TOOL`；其他工具名、错误分类、非错误结果以及只引用句子的策略/工具错误仍走原路径。
+- **验收探针。** `scripts/acceptance/probes/cross-entry-consumer-probe.mjs` 与 `scripts/acceptance/probes/task-benefit-plan-probe.mjs` 同样识别两种拒绝文案，并保留 `isError === true` 与拒绝句匹配要求；它们不随 tarball 分发。
+- **回归测试。** `test/ptc-transport.test.mjs` 新增 `0.3.0-rc.2` 文案的正例（含 / 不含 `Error: ` 前缀、含 / 不含 `info`）与负例（不同工具名、错误 `name` / `code`、非错误结果、只引用尾句的策略错误）；`test/desktop-task-host.test.mjs` 与 `test/experience-evolution-lifecycle.test.mjs` 各新增一条 `0.3.0-rc.2` 文案经 `run_code` 重新发出的用例，既有旧文案用例保持不变。
+
 ## 0.3.1 — 稳定版
 
 `0.3.0` 的稳定后继：纳入 `v0.3.0` 之后已合并的 68 个提交（PR #147–#159：第二轮事实一致性审计的 G1–G10 修复、经验检索与发现的收口，以及一条结论查询的性能改动），并把精确宿主集合由九个扩到十个。相对 `0.3.0` 固定产物，分发内容改 `lib/cordis-compat.js`、`lib/desktop-task-client.js`、`lib/diagnostics.js`、`lib/dockyard-domain/continuous/discovery-metrics.js`、`lib/dockyard-domain/continuous/shared.js`、`lib/dockyard-domain/governance/helpers.js`、`lib/dockyard-domain/memory.js`、`lib/experience-plan.js`、`lib/experience-recall.js`、`lib/orchestrator.js`、`lib/promoted-sharing.js`、`lib/registration.js`、`lib/self-evolution-review.js`、`lib/shared-experience-migration.js`、`lib/shared-experience.js`、`scripts/doctor.mjs`、`scripts/import-evolution-data.mjs`、`scripts/migrate-experience-store.mjs`、`scripts/setup-experience.mjs`、`scripts/shared-plugins.mjs`，加上版本号、`peerDependencies` 与四份随包文档；`package.json#files` 白名单条目数仍为 74。持久化 schema 与 schema 版本、12 个工具与参数结构、授权来源、八项无条件晋升门禁的数量与标识、Host-only 晋升、Cordis 信任根与 `engines` 均未改变；`peerDependencies` 只在 `@deepseek-ai/dsh`、`@deepseek-ai/dsh-cordis-host-runner` 与 `@deepseek-ai/dsh-tools` 三条上精确追加 `0.3.0-rc.2`，Include 与 Cordis 的范围逐字节不变（`0.3.0-rc.2` 解析出的仍是 Include `1.2.0` 与 Cordis `4.2.0`）。
