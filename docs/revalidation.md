@@ -175,3 +175,7 @@ ACP 需要新 session，Web 需要重启入口（沙箱里用同一条 `dsh --pr
 不需要再人工构造证据，也不需要改插件源码。若某条记录在验证阶段不是 `pending-revalidation`
 （例如 `skipped-invalid` / `failed` / `skipped-incompatible`），runner 会失败并保留日志，
 这时是真实的兼容性问题，应走审计给出的 `repair-stable` 路径。
+
+## DSH 0.3.0-rc.3 提示
+
+`0.3.0-rc.3` 把 Include 推到 `1.2.1`（与 `1.2.0` 除 `package.json` 外逐字节相同）并把内置 Chat 的工具面限制为当时可用的 `web_search` / `web_fetch`。本 bundle 的 `peerDependencies` 已精确加入 `1.2.1`；已有 stable 记录若在升级后显示 `pending-revalidation`，仍按上面的隔离取证与人工审阅流程处理，不在正式 home 上试写。Chat 的工具限制只影响 Chat 会话的作用域；ACP/Web consumer 挂载已批准插件、以及 Desktop 中选中 Standard/PTC 预设的会话按宿主官方根注册表执行，不通过绕过模式权限的方式调用工具。真实 Desktop 与 T3 默认持久 ACP 的本机验收及既有插件的逐项功能/重启证据属于本机私有验收，私有记录不得写入本仓库。

@@ -27,7 +27,14 @@
  *      consumers mount it without the Evolution kernel: restart, incompatible
  *      plugin isolation, tampered source, operator revocation, simulated host
  *      upgrade/revalidation, and a real headless ACP consumer boot
- *  11. final doctor
+ *  11. (on DSH 0.3.0-rc.3) the rc.3 session-boundary contract: a Standard
+ *      session sees and executes the plugin tools, the built-in Chat session
+ *      offers only web_search/web_fetch and rejects Evolution/run_code through
+ *      the official pipeline, and the default persistent-in-memory
+ *      scoped-REPL PTC runtime proves repeated wrapper calls, captured-result
+ *      transport, retained state, a rejected top-level return, and recovery
+ *      after a failed nested tool call
+ *  12. final doctor
  *
  * Usage:
  *   node scripts/acceptance/run-host-acceptance.mjs --host 0.2.0-rc.2 \
@@ -82,9 +89,16 @@ const EXPECTED_TOOL_COUNT = 12;
  * substitute for it.
  */
 const EXPERIENCE_EVOLUTION_HOSTS = Object.freeze([
-  '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2',
+  '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3',
 ]);
 const EXPERIENCE_EVOLUTION_PHASES = ['seed', 'invalid', 'restart', 'regression'];
+
+/**
+ * Hosts whose session boundary exposes the rc.3 Standard/Chat preset split and
+ * the built-in default scoped-REPL PTC preset. The probe asserts the host
+ * capability at runtime instead of relying on this list as a substitute.
+ */
+const RC3_CONTRACT_HOSTS = Object.freeze(['0.3.0-rc.3']);
 
 function parseArgs(argv) {
   const options = { keep: false, timeoutMs: 180000, noHmr: false, experienceEvolution: false, crossEntry: false };
@@ -1219,6 +1233,35 @@ async function main() {
   if (evidence.memoryShaAfterReinstall === null) throw new Error('reinstall lost the Evolution memory file');
   if (evidence.memoryEntriesAfterReinstall < memoryEntriesAtUninstall) {
     throw new Error(`reinstall lost memory entries: ${memoryEntriesAtUninstall} -> ${evidence.memoryEntriesAfterReinstall}`);
+  }
+
+  // 7a. On DSH 0.3.0-rc.3, prove the session boundary and the default PTC
+  //     runtime through the host's own Standard/Chat/PTC presets. Standard
+  //     must see and run the plugin tools; Chat exposes only the allowed web
+  //     tools, rejects Evolution and run_code as UNKNOWN_TOOL, and offers no
+  //     PTC route around that restriction. The default scoped-REPL runtime
+  //     must execute the shared wrapper repeatedly, transport the captured
+  //     result, preserve retained state, reject a top-level return, and keep
+  //     the same Agent usable after a nested failure.
+  if (RC3_CONTRACT_HOSTS.includes(options.host)) {
+    const contractFile = path.join(PROBES, 'rc3-contract-probe.mjs');
+    const outcome = await bootProbe('rc3-contract', contractFile, { EVOLUTION_ACCEPTANCE_CWD: work });
+    const sessionContract = outcome.result?.sessionBoundary;
+    const ptcContract = outcome.result?.persistentPtc;
+    record('tool-visibility-standard-chat', {
+      ok: !outcome.error && Boolean(sessionContract?.ok),
+      result: sessionContract,
+      error: outcome.error,
+    });
+    record('ptc-default-persistent-scoped-repl', {
+      ok: !outcome.error && Boolean(ptcContract?.ok),
+      result: ptcContract,
+      error: outcome.error,
+    });
+    if (outcome.error) throw new Error(`rc.3 contract probe failed: ${outcome.error}`);
+    if (!sessionContract?.ok) throw new Error(`rc.3 Standard/Chat tool visibility failed: ${JSON.stringify(sessionContract)}`);
+    if (!ptcContract?.ok) throw new Error(`rc.3 default persistent PTC contract failed: ${JSON.stringify(ptcContract)}`);
+    evidence.hostContract = { tools: sessionContract, ptc: ptcContract };
   }
 
   // 7b. the README upgrade and rollback flows, exercised for real: install a
