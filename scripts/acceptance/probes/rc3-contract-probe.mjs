@@ -1,8 +1,9 @@
 /**
  * Shared checks for the DSH 0.3.0-rc.3 session-boundary contract.
  *
- * Used by the isolated Web host acceptance probe and the real Desktop
- * application probe so both entries verify the same shipped session contract:
+ * Loaded only by `scripts/acceptance/run-host-acceptance.mjs` through its
+ * `bootProbe` helper for the isolated Web-profile host acceptance of
+ * DSH 0.3.0-rc.3. That host verifies the shipped session contract:
  *
  *   - a Standard session sees and executes the installed Evolution tools
  *     through the official batch pipeline;
@@ -16,7 +17,11 @@
  *
  * Only fixture-owned names, codes, booleans and bounded diagnostics are
  * returned; no session content, paths or model credentials are read.
+ *
+ * Real Desktop application and ACP client acceptance are outside this public
+ * probe's scope, and it does not substitute for either client.
  */
+import { randomUUID } from 'node:crypto';
 import {
   PTC_WRAPPED_VALUE,
   ptcDirectCallRefusal,
@@ -57,13 +62,13 @@ function messageOf(result) {
 
 async function runRc3Contract(ctx, { cwd = process.cwd() } = {}) {
   const createAgent = async (preset, suffix) => ctx.agents.create({
-    sessionId: `evolution-rc3-${suffix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
+    sessionId: `evolution-rc3-${suffix}-${Date.now()}-${randomUUID()}`,
     meta: { cwd },
     setup: async (agentCtx) => { await ctx.agentPresets.mount(agentCtx, preset); },
   });
 
   async function call(agent, name, args, idPrefix = 'call') {
-    const id = `${idPrefix}-${Math.floor(Math.random() * 1e9)}`;
+    const id = `${idPrefix}-${randomUUID()}`;
     const batch = await ctx.tools.execute({
       agent,
       signal: new AbortController().signal,
