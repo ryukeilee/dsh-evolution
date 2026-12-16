@@ -48,6 +48,14 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DEFAULT_BRIDGE_MODEL, runPilotIsolationPreflight, startModelBridge, usageTotals } from './model-bridge.mjs';
+import {
+  answerMatches as contractAnswerMatches,
+  normalizeTaskAnswers,
+  parseExpectTokens,
+  taskAnswersDigest,
+} from '../../lib/task-answer-contract.js';
+
+export { parseExpectTokens };
 
 export const TASK_BENEFIT_RUNS = Object.freeze({ min: 3, max: 5 });
 export const TASK_BENEFIT_MODEL = DEFAULT_BRIDGE_MODEL;
@@ -93,34 +101,23 @@ export function normalizeTask(task) {
       throw new Error('task.reads must map every expected token to a path');
     }
   }
+  // Optional structured answer contract: a filename-to-value mapping that the
+  // final assistant message must reproduce exactly as one JSON object.
+  const answers = task.answers === undefined ? null : normalizeTaskAnswers(task.answers, expect);
   // Repair evidence is attributed to the candidate only when the baseline read
   // the task files; without a read binding there is no per-file attribution.
   if (mode === 'repair' && reads.length === 0) throw new Error('a repair task must declare task.reads');
-  return { id, prompt, expect, tokens, reads, mode };
+  return { id, prompt, expect, tokens, reads, mode, answers };
 }
 
 /**
- * `expect` is either one literal string or a JSON array of strings. The plan
- * binds only its sha256, so the array form lets a multi-file task require every
- * answer without widening the contract.
+ * Every declared value must appear in the final assistant text. With a declared
+ * `answers` mapping the final message must be one strict JSON object matching
+ * that mapping exactly (see lib/task-answer-contract.js); without one the
+ * historical substring rule is unchanged.
  */
-export function parseExpectTokens(expect) {
-  const raw = String(expect ?? '').trim();
-  if (!raw) return [];
-  if (raw.startsWith('[')) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed.filter((value) => typeof value === 'string' && value.trim() !== '').map((value) => value.trim());
-    } catch { /* treated as one literal below */ }
-  }
-  return [raw];
-}
-
-/** Every declared value must appear in the final assistant text. */
-export function answerMatches(text, tokens) {
-  if (typeof text !== 'string') return false;
-  const list = Array.isArray(tokens) ? tokens : parseExpectTokens(tokens);
-  return list.length > 0 && list.every((token) => text.includes(token));
+export function answerMatches(text, tokens, answers = null) {
+  return contractAnswerMatches(text, tokens, answers);
 }
 
 /**
@@ -610,13 +607,58 @@ function failureProjection(error) {
 }
 
 /**
+ * Extract only the final assistant message from the ACP update stream.
+ *
+ * The final answer is what the model returned after its last tool call; an
+ * intermediate message that happened to contain the right values must not make
+ * a wrong final answer pass. ACP chunks may carry a `messageId` (group by its
+ * last run), otherwise contiguous text chunks are separated by any non-chunk
+ * session update and the last segment wins.
+ */
+export function finalAssistantMessageText(updates) {
+  const chunks = (Array.isArray(updates) ? updates : []).filter((update) =>
+    update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text'
+    && typeof update.content.text === 'string');
+  if (chunks.length === 0) return '';
+  const messageIdOf = (update) => {
+    const id = update?.messageId ?? update?.message_id;
+    return typeof id === 'string' && id !== '' ? id : null;
+  };
+  if (chunks.some((chunk) => messageIdOf(chunk) !== null)) {
+    const groups = [];
+    let current = null;
+    for (const chunk of chunks) {
+      const id = messageIdOf(chunk);
+      if (id === null) {
+        if (current !== null && current.id === null) current.texts.push(chunk.content.text);
+        else { current = { id: null, texts: [chunk.content.text] }; groups.push(current); }
+        continue;
+      }
+      if (current !== null && current.id === id) current.texts.push(chunk.content.text);
+      else { current = { id, texts: [chunk.content.text] }; groups.push(current); }
+    }
+    return groups.at(-1)?.texts.join('') ?? '';
+  }
+  let current = [];
+  const segments = [];
+  for (const update of Array.isArray(updates) ? updates : []) {
+    const isChunk = update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text'
+      && typeof update.content.text === 'string';
+    if (isChunk) current.push(update.content.text);
+    else if (current.length > 0) { segments.push(current.join('')); current = []; }
+  }
+  if (current.length > 0) segments.push(current.join(''));
+  return segments.at(-1) ?? '';
+}
+
+/**
  * Turn one ACP session's transport records into the measured row.
  *
  * `turns` is the model-bridge slice for this session (`tools` is the live tool
  * surface of each decision). Version and stop turns are excluded from the
  * decision metrics exactly like the existing acceptance.
  */
-export function extractSessionEvidence({ label, side, turns, updates, assistantText, expectedTokens, candidateTool = null, durationMs = 0, expectedReads = null, cwd = null }) {
+export function extractSessionEvidence({ label, side, turns, updates, assistantText, expectedTokens, candidateTool = null, durationMs = 0, expectedReads = null, expectedAnswers = null, finalAssistantText = null, cwd = null }) {
   const decisionTurns = (Array.isArray(turns) ? turns : []).filter((turn) => (turn?.tools?.length ?? 0) > 0);
   // Only a turn that actually chose a tool has a `tool_call` update. Keeping
   // that list (rather than indexing every decision turn) means a stop turn can
@@ -744,7 +786,16 @@ export function extractSessionEvidence({ label, side, turns, updates, assistantT
     // no provable offset, so it can never be a first-read proof.
     readRequests.push({ callId: call.toolCallId, path, offset });
   }
-  const correct = answerMatches(assistantText, expectedTokens);
+  // Structured answer contracts score only the final assistant message; the
+  // legacy substring rule keeps its historical input.
+  const resolvedFinalText = typeof finalAssistantText === 'string'
+    ? finalAssistantText
+    : (Array.isArray(updates) && updates.some((update) => update?.sessionUpdate === 'agent_message_chunk')
+      ? finalAssistantMessageText(updates)
+      : assistantText);
+  const correct = expectedAnswers !== null && expectedAnswers !== undefined
+    ? answerMatches(resolvedFinalText, expectedTokens, expectedAnswers)
+    : answerMatches(assistantText, expectedTokens);
   const firstRequestByPath = new Map();
   for (const request of readRequests) {
     if (typeof request.path !== 'string' || request.path === '') continue;
@@ -1012,7 +1063,13 @@ export function buildTaskBenefitArtifact({ taskId, task, candidateHost, model, h
     kind: 'paired-real-session',
     complete: true,
     taskId,
-    task: { id: task.id, promptSha256: sha256(task.prompt), expectSha256: sha256(task.expect), mode: task.mode },
+    task: {
+      id: task.id,
+      promptSha256: sha256(task.prompt),
+      expectSha256: sha256(task.expect),
+      ...(task.answers ? { answersSha256: taskAnswersDigest(task.answers) } : {}),
+      mode: task.mode,
+    },
     candidateHostSha256: sha256(candidateHost),
     model,
     host: { dsh: host.dsh, cordis: host.cordis },
@@ -1492,7 +1549,7 @@ function spawnAcp({ cli, home, overlay, env, cwd }) {
   return { child, rpc, updates, stderr: () => stderr };
 }
 
-async function runSession({ cli, home, work, overlay, env, bridge, sessionId, prompt, label, side, expectedTokens, expectedReads = null, candidateTool }) {
+async function runSession({ cli, home, work, overlay, env, bridge, sessionId, prompt, label, side, expectedTokens, expectedReads = null, expectedAnswers = null, candidateTool }) {
   const startedAt = Date.now();
   const acp = spawnAcp({ cli, home, overlay, env, cwd: home });
   let promptFailure = null;
@@ -1515,7 +1572,11 @@ async function runSession({ cli, home, work, overlay, env, bridge, sessionId, pr
   const assistantText = updates
     .filter((update) => update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text')
     .map((update) => update.content.text).join('');
-  const row = extractSessionEvidence({ label, side, turns, updates, assistantText, expectedTokens, expectedReads, cwd: home, candidateTool, durationMs });
+  const row = extractSessionEvidence({
+    label, side, turns, updates, assistantText, expectedTokens, expectedReads,
+    expectedAnswers, finalAssistantText: finalAssistantMessageText(updates),
+    cwd: home, candidateTool, durationMs,
+  });
   const failedTurns = turns.filter((turn) => turn.ok !== true).length;
   const failureReasons = pilotFailureReasons(turns);
   const ownToolNames = [...new Set(turns.flatMap((turn) => Array.isArray(turn?.ownToolNames) ? turn.ownToolNames : []))].slice(0, 8);
@@ -1666,6 +1727,7 @@ export async function produceTaskBenefit(options = {}) {
         label, side,
         expectedTokens: task.tokens,
         expectedReads: task.reads,
+        expectedAnswers: task.answers,
         candidateTool: improvement === 'tool' ? targetTool : null,
       });
     } finally {
@@ -1815,7 +1877,12 @@ export async function produceTaskBenefit(options = {}) {
     kind: 'dsh-evolution-task-benefit-run',
     ok: complete,
     taskId,
-    task: { id: task.id, promptSha256: sha256(task.prompt), expectSha256: sha256(task.expect) },
+    task: {
+      id: task.id,
+      promptSha256: sha256(task.prompt),
+      expectSha256: sha256(task.expect),
+      ...(task.answers ? { answersSha256: taskAnswersDigest(task.answers) } : {}),
+    },
     candidateHostSha256: sha256(candidateHost),
     improvement,
     targetTool,

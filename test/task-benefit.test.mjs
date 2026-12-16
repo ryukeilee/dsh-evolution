@@ -253,6 +253,69 @@ test('the plan protocol accepts a task-coupled context policy', () => {
   assert.equal(result.ok, true, (result.issues ?? []).join('; '));
 });
 
+test('a context policy plan may declare a bounded set of functional checks and a structured answer mapping', () => {
+  const checks = ['a.txt', 'b.txt', 'c.txt'].map((name) => ({
+    tool: 'read',
+    arguments: { file_path: name, offset: 1, limit: 2000 },
+    resultPath: ['lines', '699', 'text'],
+    expected: `sentinel-${name}`,
+  }));
+  const plan = contextPlan({
+    verification: {
+      observations: 2,
+      task: {
+        id: 'read-three-capped-tails',
+        prompt: 'read a.txt b.txt c.txt and output a JSON object',
+        expect: '["sentinel-a.txt","sentinel-b.txt","sentinel-c.txt"]',
+        answers: { 'a.txt': 'sentinel-a.txt', 'b.txt': 'sentinel-b.txt', 'c.txt': 'sentinel-c.txt' },
+        runs: 3,
+      },
+      functionalChecks: checks,
+    },
+  });
+  const accepted = validateTaskRequest(plan);
+  assert.equal(accepted.ok, true, (accepted.issues ?? []).join('; '));
+  assert.equal(accepted.value.plan.verification.functionalChecks.length, 3);
+
+  const both = structuredClone(plan);
+  both.plan.verification.functionalCheck = checks[0];
+  assert.equal(validateTaskRequest(both).ok, false);
+  assert.match(validateTaskRequest(both).issues.join(' '), /not both/);
+
+  const empty = structuredClone(plan);
+  empty.plan.verification.functionalChecks = [];
+  assert.equal(validateTaskRequest(empty).ok, false);
+  const tooMany = structuredClone(plan);
+  tooMany.plan.verification.functionalChecks = Array.from({ length: 9 }, () => checks[0]);
+  assert.equal(validateTaskRequest(tooMany).ok, false);
+  const badTool = structuredClone(plan);
+  badTool.plan.verification.functionalChecks[1].tool = 'bash';
+  const rejected = validateTaskRequest(badTool);
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.issues.join(' '), /functionalChecks\[1\]\.tool must be one of/);
+  const toolPlan = contextPlan({
+    proposal: { ...contextPlan().plan.proposal, improvement: 'tool' },
+    verification: {
+      observations: 2, targetTool: 'candidate_tool',
+      samples: [{ label: 'a', tool: 'candidate_tool', arguments: {}, expected: 1 }],
+      functionalChecks: checks,
+    },
+  });
+  assert.equal(validateTaskRequest(toolPlan).ok, false);
+  assert.match(validateTaskRequest(toolPlan).issues.join(' '), /only valid for a context-policy/);
+
+  const missing = structuredClone(plan);
+  delete missing.plan.verification.task.answers['c.txt'];
+  const missingResult = validateTaskRequest(missing);
+  assert.equal(missingResult.ok, false);
+  assert.match(missingResult.issues.join(' '), /task\.answers/);
+  const unknownValue = structuredClone(plan);
+  unknownValue.plan.verification.task.answers['c.txt'] = 'sentinel-other';
+  assert.equal(validateTaskRequest(unknownValue).ok, false);
+  const oldTaskPlan = contextPlan();
+  assert.equal(validateTaskRequest(oldTaskPlan).ok, true, 'plans without answers stay compatible');
+});
+
 test('the plan protocol refuses the tool-form verification on a context policy', () => {
   const withSamples = validateTaskRequest(contextPlan({
     verification: { observations: 5, task: { id: 't', prompt: 'p', expect: 'e' }, samples: [{ label: 'a', tool: 'read', arguments: {}, expected: 1 }] },

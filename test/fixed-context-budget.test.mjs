@@ -122,9 +122,20 @@ const ORIGIN_WIRE_BYTES = 10147;
  *  The same formula yields 7200 B fields / 7400 B wire, rounded up once more
  *  for wording headroom.
  *
+ *  The 2026-12-16 multi-check validation extension adds the bounded optional
+ *  `evolution_promote.canaryVerification.checks` array (1-8 read-only checks)
+ *  so a multi-file task can carry every declared functional check through the
+ *  kernel journal. Without increasing the 2026-11-24 allowance, the added
+ *  schema omits a duplicate nested description and the directly touched
+ *  `evolution_promote` descriptions are shortened. Measured with this fixture
+ *  on 2026-12-16: text 4077 B (unchanged), fields 13506 B, wire 14023 B, both
+ *  inside the existing 13572 B / 14077 B budgets. The parameter structure pin
+ *  changes only by the new optional `checks` array; the single-check fields and
+ *  historical schedule stay unchanged.
+ *
  *  So the assertion below is still "at least 20% smaller than the extended
- *  baseline", not an unbounded budget. Adding prose or another tool must raise
- *  the allowance only with a new measurement and this same formula. */
+ *  baseline", not an unbounded budget. Adding prose or another tool must stay
+ *  inside the existing allowance or be justified to the owner before raising it. */
 const FIELDS_ALLOWANCE_BYTES = 7250;
 const WIRE_ALLOWANCE_BYTES = 7450;
 const BASELINE_FIELDS_BYTES = ORIGIN_FIELDS_BYTES + FIELDS_ALLOWANCE_BYTES;
@@ -150,7 +161,7 @@ const EXPECTED_PARAMETER_STRUCTURE = JSON.parse(`{
   "evolution_probe": {"required":["experimentId","phase","scenario"],"properties":{"experimentId":{"type":"string"},"phase":{"type":"string"},"scenario":{"type":"object","required":["id","steps"],"properties":{"id":{"type":"string"},"description":{"type":"string"},"kind":{"type":"string"},"repetitions":{"type":"number"},"steps":{"type":"array","items":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"arguments":{"type":"json"},"role":{"type":"string"},"absentInBaseline":{"type":"boolean"},"candidateName":{"type":"string"},"resultPath":{"type":"array","items":{"type":"string"}},"expected":{"type":"json"}}}}}}}},
  "evolution_measure": {"required":["experimentId","observation"],"properties":{"experimentId":{"type":"string"},"taskId":{"type":"string"},"observation":{"type":"object","required":["solvesProblem"],"properties":{"solvesProblem":{"type":"boolean"},"sideEffects":{"type":"array","items":{"type":"string"}},"orphanResources":{"type":"array","items":{"type":"string"}},"performanceChange":{"type":"json"},"errorChange":{"type":"json"},"metrics":{"type":"object"},"beforeMetrics":{"type":"object"},"afterMetrics":{"type":"object"},"observationWindow":{"type":"json"},"sampleCount":{"type":"number"},"benefitEvidence":{"type":"string"},"repeatable":{"type":"boolean"},"regressionPassed":{"type":"boolean"},"reversible":{"type":"boolean"},"cleanupEvidence":{"type":"string"},"taskBenefit":{"type":"json"}}}}},
  "evolution_revert": {"required":["experimentId"],"properties":{"experimentId":{"type":"string"}}},
- "evolution_promote": {"required":["experimentId"],"properties":{"experimentId":{"type":"string"},"confirmation":{"type":"boolean"},"targetProfiles":{"type":"array","items":{"type":"string"}},"canaryVerification":{"type":"object","required":[],"properties":{"tool":{"type":"string"},"arguments":{"type":"object"},"resultPath":{"type":"array","items":{"type":"string"}},"expected":{"type":"json"},"observations":{"type":"number"}}},"canaryWindow":{"type":"number"}}},
+ "evolution_promote": {"required":["experimentId"],"properties":{"experimentId":{"type":"string"},"confirmation":{"type":"boolean"},"targetProfiles":{"type":"array","items":{"type":"string"}},"canaryVerification":{"type":"object","required":[],"properties":{"tool":{"type":"string"},"arguments":{"type":"object"},"resultPath":{"type":"array","items":{"type":"string"}},"expected":{"type":"json"},"checks":{"type":"array","items":{"type":"object","required":[],"properties":{"tool":{"type":"string"},"arguments":{"type":"object"},"resultPath":{"type":"array","items":{"type":"string"}},"expected":{"type":"json"}}}},"observations":{"type":"number"}}},"canaryWindow":{"type":"number"}}},
  "evolution_canary_observe": {"required":["experimentId","startupVerified","componentHealth","dependenciesPresent","metricRegression","barrier"],"properties":{"experimentId":{"type":"string"},"startupVerified":{"type":"boolean"},"componentHealth":{"type":"string"},"dependenciesPresent":{"type":"boolean"},"metricRegression":{"type":"boolean"},"metrics":{"type":"object"},"evidence":{"type":"object"},"verificationKind":{"type":"string"},"barrier":{"type":"object","required":["id","reached"],"properties":{"id":{"type":"string"},"reached":{"type":"boolean"}}}}}
 }`);
 

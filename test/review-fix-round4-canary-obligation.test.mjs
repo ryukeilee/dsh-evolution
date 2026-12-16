@@ -169,6 +169,78 @@ test('the canary binding rejects malformed descriptors and distinguishes deep va
   })() }), null, 'over-deep input is rejected instead of colliding');
 });
 
+test('the canary binding validates a bounded ordered set of functional checks', () => {
+  const checks = [
+    { tool: 'read', arguments: { file_path: 'a.txt', offset: 1, limit: 1 }, resultPath: ['lines', '0', 'text'], expected: 'sentinel-a' },
+    { tool: 'read', arguments: { file_path: 'b.txt', offset: 1, limit: 1 }, resultPath: ['lines', '0', 'text'], expected: 'sentinel-b' },
+  ];
+  const set = normalizeCanaryVerification({ checks, observations: 2 });
+  assert.ok(set);
+  assert.equal(set.kind, 'functional-check-set');
+  assert.equal(set.checks.length, 2);
+  assert.equal(set.requiredObservations, 2);
+  assert.match(set.bindingDigest, /^[a-f0-9]{64}$/);
+  const swapped = normalizeCanaryVerification({ checks: [checks[1], checks[0]], observations: 2 });
+  assert.notEqual(swapped.bindingDigest, set.bindingDigest, 'check order is part of the obligation');
+  const changed = normalizeCanaryVerification({ checks: [checks[0], { ...checks[1], expected: 'sentinel-b!' }], observations: 2 });
+  assert.notEqual(changed.bindingDigest, set.bindingDigest, 'one changed expected value changes the aggregate binding');
+  assert.equal(normalizeCanaryVerification({ checks: [], observations: 2 }), null);
+  assert.equal(normalizeCanaryVerification({ checks: Array.from({ length: 9 }, () => checks[0]), observations: 2 }), null);
+  assert.equal(normalizeCanaryVerification({ checks: [{ ...checks[0], tool: 'bash' }], observations: 2 }), null);
+  assert.equal(normalizeCanaryVerification({ checks, observations: 0 }), null);
+});
+
+test('a multi-check canary obligation requires every bound check to match on every observation', async (t) => {
+  const d1 = sha256('multi-check-a');
+  const d2 = sha256('multi-check-b');
+  const verification = {
+    kind: 'functional-check-set',
+    checks: [{ tool: 'read', bindingDigest: d1 }, { tool: 'read', bindingDigest: d2 }],
+    bindingDigest: sha256('multi-check-set'),
+    requiredObservations: 1,
+  };
+  const good = async () => {
+    const { core } = await scene(t, { verification, observations: [] });
+    const startup = await core.observeCanary({
+      experimentId: EXPERIMENT, startupVerified: true, componentHealth: 'active',
+      dependenciesPresent: true, metricRegression: false,
+      barrier: { id: 'startup:multi', reached: true }, evidence: { source: 'new-session-startup' },
+    }, execFor(OWNER));
+    assert.equal(startup.stable, false, 'health observations cannot satisfy the set obligation');
+    assert.equal(startup.remainingFunctional, 1);
+    const result = await core.observeCanary({
+      experimentId: EXPERIMENT, startupVerified: true, componentHealth: 'active',
+      dependenciesPresent: true, metricRegression: false, verificationKind: 'functional',
+      barrier: { id: 'functional:multi-good', reached: true },
+      evidence: { functionalChecks: [{ matched: true, bindingDigest: d1 }, { matched: true, bindingDigest: d2 }] },
+    }, execFor(OWNER));
+    assert.equal(result.stable, true);
+  };
+  await good();
+
+  for (const claims of [
+    [{ matched: true, bindingDigest: d1 }],
+    [{ matched: true, bindingDigest: d1 }, { matched: false, bindingDigest: d2 }],
+    [{ matched: true, bindingDigest: d2 }, { matched: true, bindingDigest: d1 }],
+    [{ matched: true, bindingDigest: d1 }, { matched: true, bindingDigest: sha256('forged') }],
+  ]) {
+    const { core } = await scene(t, { verification, observations: [] });
+    await core.observeCanary({
+      experimentId: EXPERIMENT, startupVerified: true, componentHealth: 'active',
+      dependenciesPresent: true, metricRegression: false,
+      barrier: { id: 'startup:multi-bad', reached: true }, evidence: { source: 'new-session-startup' },
+    }, execFor(OWNER));
+    const result = await core.observeCanary({
+      experimentId: EXPERIMENT, startupVerified: true, componentHealth: 'active',
+      dependenciesPresent: true, metricRegression: false, verificationKind: 'functional',
+      barrier: { id: 'functional:multi-bad', reached: true },
+      evidence: { functionalChecks: claims },
+    }, execFor(OWNER));
+    assert.equal(result.ok, false, 'an incomplete or mismatched check set must be a regression');
+    assert.match(String(result.phase), /rolled-back|revert/i);
+  }
+});
+
 test('a context-policy promotion refuses to commit without a functional-check obligation', async (t) => {
   const root = await scratchRoot('round4-context-policy-gate');
   t.after(() => fsp.rm(root, { recursive: true, force: true }));

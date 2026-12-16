@@ -24,6 +24,7 @@ import {
   assertResolvedArtifactTarget,
   buildTaskBenefitArtifact,
   extractSessionEvidence,
+  finalAssistantMessageText,
   inspectArtifactTarget,
   normalizeTask,
   parseExpectTokens,
@@ -75,6 +76,119 @@ test('the task definition and expected values are bounded before any session run
   assert.throws(() => normalizeTask({ id: 'ok', prompt: '', expect: 'e' }), /task\.prompt/);
   assert.equal(answerMatches('values: sentinel-a and sentinel-b', ['sentinel-a', 'sentinel-b']), true);
   assert.equal(answerMatches('values: sentinel-a', ['sentinel-a', 'sentinel-b']), false);
+});
+
+test('a structured answer contract matches the exact filename-to-value mapping only', () => {
+  const answers = { 'a.txt': 'sentinel-a', 'b.txt': 'sentinel-b', 'c.txt': 'sentinel-c' };
+  const tokens = ['sentinel-a', 'sentinel-b', 'sentinel-c'];
+  assert.equal(answerMatches('{"c.txt":"sentinel-c","a.txt":"sentinel-a","b.txt":"sentinel-b"}', tokens, answers), true,
+    'key order must not matter');
+  assert.equal(answerMatches('{"a.txt":"sentinel-b","b.txt":"sentinel-a","c.txt":"sentinel-c"}', tokens, answers), false,
+    'swapped values must fail even when all values appear');
+  assert.equal(answerMatches('{"a.txt":"sentinel-a!","b.txt":"sentinel-b","c.txt":"sentinel-c"}', tokens, answers), false,
+    'an extra character in a value must fail');
+  assert.equal(answerMatches('{"a.txt":"sentinel-a","b.txt":"sentinel-b"}', tokens, answers), false,
+    'a missing file must fail even when its value is absent correctly');
+  assert.equal(answerMatches('{"a.txt":"sentinel-a","b.txt":"sentinel-b","c.txt":"sentinel-c","d.txt":"x"}', tokens, answers), false,
+    'an extra file must fail');
+  assert.equal(answerMatches('{"a.txt":"sentinel-a","b.txt":"sentinel-b","b.txt":"sentinel-b","c.txt":"sentinel-c"}', tokens, answers), false,
+    'a duplicate key must fail instead of taking the last value');
+  assert.equal(answerMatches('{"a.txt":"sentinel-a","b.txt":"sentinel-b","c.txt":"sentinel-c"}\n{"a.txt":"sentinel-a","b.txt":"sentinel-b","c.txt":"sentinel-c"}', tokens, answers), false,
+    'two answer mappings are conflicting evidence');
+  assert.equal(answerMatches('{"a.txt":"sentinel-a","b.txt":"sentinel-b","c.txt":"sentinel-c"} result {"a.txt":"sentinel-b","b.txt":"sentinel-a","c.txt":"sentinel-c"}', tokens, answers), false);
+  const good = JSON.stringify(answers);
+  assert.equal(answerMatches(`Answer: ${good}`, tokens, answers), false, 'a prose prefix must fail');
+  assert.equal(answerMatches(`${good} thanks`, tokens, answers), false, 'prose after the object must fail');
+  assert.equal(answerMatches(`\`\`\`json\n${good}\n\`\`\``, tokens, answers), false, 'Markdown fences must fail');
+  assert.equal(answerMatches(`\`\`\`\n${good}\n\`\`\``, tokens, answers), false, 'bare Markdown fences must fail');
+  assert.equal(answerMatches(`  \n\t${good}\r\n \t`, tokens, answers), true, 'surrounding JSON whitespace stays valid');
+  assert.equal(answerMatches(`\uFEFF${good}`, tokens, answers), false, 'a BOM is not JSON whitespace');
+  assert.equal(answerMatches('values: sentinel-a sentinel-b sentinel-c', tokens, answers), false,
+    'the legacy substring form is not a structured mapping');
+  // A mapping must cover the declared expect tokens and stay bounded.
+  assert.throws(() => normalizeTask({ id: 'read-files', prompt: 'read it', expect: JSON.stringify(tokens), answers: { 'a.txt': 'sentinel-a', 'b.txt': 'sentinel-b' } }), /every expected token/);
+  assert.throws(() => normalizeTask({ id: 'read-files', prompt: 'read it', expect: JSON.stringify(tokens), answers: { ...answers, 'd.txt': 'other' } }), /not declared in task\.expect/);
+  const task = normalizeTask({ id: 'read-files', prompt: 'read it', expect: JSON.stringify(tokens), answers });
+  assert.deepEqual(task.answers, answers);
+});
+
+test('only the final assistant message is scored for a structured answer contract', () => {
+  const answers = { 'a.txt': 'sentinel-a', 'b.txt': 'sentinel-b', 'c.txt': 'sentinel-c' };
+  const tokens = ['sentinel-a', 'sentinel-b', 'sentinel-c'];
+  const correct = JSON.stringify(answers);
+  const wrong = JSON.stringify({ ...answers, 'a.txt': 'sentinel-b', 'b.txt': 'sentinel-a' });
+  const turns = turnsWith(['read', null]);
+  const withIds = [
+    { sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: correct } },
+    { sessionUpdate: 'tool_call', toolCallId: 'c1', title: 'read' },
+    { sessionUpdate: 'agent_message_chunk', messageId: 'm2', content: { type: 'text', text: wrong } },
+  ];
+  assert.equal(finalAssistantMessageText(withIds), wrong);
+  const row = extractSessionEvidence({
+    label: 'candidate-1', side: 'candidate', turns, updates: withIds,
+    assistantText: correct + wrong, expectedTokens: tokens, expectedAnswers: answers,
+    candidateTool: null, durationMs: 1,
+  });
+  assert.equal(row.correct, false, 'an intermediate message with the right values must not rescue a wrong final answer');
+  const legacy = extractSessionEvidence({
+    label: 'candidate-1', side: 'candidate', turns, updates: withIds,
+    assistantText: correct + wrong, expectedTokens: tokens,
+    candidateTool: null, durationMs: 1,
+  });
+  assert.equal(legacy.correct, true, 'tasks without a structured contract keep the legacy behavior');
+  const withoutIds = [
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: correct } },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'result' } }] },
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: wrong.slice(0, 10) } },
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: wrong.slice(10) } },
+  ];
+  assert.equal(finalAssistantMessageText(withoutIds), wrong);
+  const segmented = extractSessionEvidence({
+    label: 'candidate-1', side: 'candidate', turns, updates: withoutIds,
+    assistantText: correct + wrong, expectedTokens: tokens, expectedAnswers: answers,
+    candidateTool: null, durationMs: 1,
+  });
+  assert.equal(segmented.correct, false);
+});
+
+test('a wrong structured answer cannot become a task benefit even with fewer tool calls', () => {
+  const answers = { 'a.txt': 'sentinel-a', 'b.txt': 'sentinel-b', 'c.txt': 'sentinel-c' };
+  const tokens = ['sentinel-a', 'sentinel-b', 'sentinel-c'];
+  const task = normalizeTask({ id: 'read-files', prompt: 'read a.txt b.txt c.txt', expect: JSON.stringify(tokens), answers });
+  const host = 'return { name: "complete-line", inject: ["tools"], apply(ctx) {} };';
+  const row = (side, correct, turns, toolCalls) => ({
+    ...sessionRow({ side, turns, toolCalls, tokens: 1000, durationMs: 1000, correct }),
+  });
+  const artifact = buildTaskBenefitArtifact({
+    taskId: 'task-abc', task, candidateHost: host, model: 'opencode-go/deepseek-v4.1-flash',
+    host: { dsh: '0.2.2-rc.3', cordis: '4.1.0' }, runs: 3,
+    baseline: [row('baseline', true, 9, 6), row('baseline', true, 9, 6), row('baseline', true, 9, 6)],
+    candidate: [row('candidate', false, 6, 3), row('candidate', false, 6, 3), row('candidate', false, 6, 3)],
+    adoption: { sessionsUsingCandidate: 0, sessionsExercised: 3 },
+  });
+  assert.match(artifact.task.answersSha256, /^[a-f0-9]{64}$/);
+  assert.equal(artifact.candidate.turns < artifact.baseline.turns, true, 'the fixture still saves turns');
+  const verdict = validateTaskBenefit(artifact, {
+    hostSha256: artifact.candidateHostSha256, taskId: 'task-abc',
+    improvement: 'context-policy', applicability: { dsh: '0.2.2-rc.3', cordis: '4.1.0' },
+  });
+  assert.equal(verdict.ok, false);
+  assert.equal(verdict.benefit, false);
+  assert.match(verdict.issues.join(' '), /every session on both sides must answer the task correctly/);
+  const admission = admitTaskSessions({
+    mode: 'efficiency',
+    baseline: [{ ok: true, correct: true, taskReadsComplete: true }],
+    candidate: [{ ok: true, correct: false, taskReadsComplete: true }],
+    attemptLog: [],
+  });
+  assert.equal(admission.ok, false, 'the producer admission refuses a wrong candidate');
+  const artifactRow = extractSessionEvidence({
+    label: 'candidate-1', side: 'candidate', turns: turnsWith(['read', null]),
+    updates: [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ ...answers, 'a.txt': 'sentinel-b', 'b.txt': 'sentinel-a' }) } }],
+    assistantText: JSON.stringify(answers), expectedTokens: tokens, expectedAnswers: answers,
+    candidateTool: null, durationMs: 1,
+  });
+  assert.equal(artifactRow.correct, false);
 });
 
 test('a session row counts only decision turns and proves the policy was exercised by a read result', () => {

@@ -67,8 +67,14 @@ profile 相同）。artifact 里的 `tokenBasis` 记录这一点，校验器忽�
    promoted consumer，保证唯一差异是候选。
 3. 每侧跑 `runs` 个新 ACP 进程；每个会话由真实模型（`model-bridge.mjs`）驱动，工具由真实宿主执行。
    candidate-first / baseline-first 交替，避免 provider 缓存把差异归给一侧。
-4. 正确性由任务声明的 `expect` 外部判定：`expect` 是 JSON 字符串数组（或单个字符串），每个值都必须
-   出现在最终 assistant 文本里。fixture 的 sentinel 每轮随机生成，猜中不构成正确。
+4. 正确性由任务声明的 `expect` 外部判定：`expect` 是 JSON 字符串数组（或单个字符串）。未声明
+   `task.answers` 时保留既有规则，每个值都必须出现在最终 assistant 文本里；声明 `task.answers`
+   时它必须是覆盖全部 `expect` 值的文件名到精确字符串映射，最终 assistant 消息必须恰好是一个
+   由 JSON 空白包围的严格 JSON 对象（不得有前缀、后缀或 Markdown 围栏），且键集合与每个值都
+   完全相等（键顺序无关）。重复键、两个冲突对象、多余键、缺失文件、值多一个字符或 A/B 互换均
+   判错；中间消息即使包含正确值也不能挽救错误的最终消息。
+   artifact 记录 `answersSha256`，计划与宿主按同一规范摘要绑定；fixture 的 sentinel 每轮随机生成，
+   猜中不构成正确。
 5. 逐会话记录 turns、tool calls、token、墙钟、失败数与 adoption。context-policy 的
    `sessionsExercised` 只在某次 `read` 结果确实包含期望值时记 1；tool 形式只在模型选择候选工具时记 1。
 6. 任何模型轮失败、无法解析的回复或空会话都令 `complete=false`，不把未知四舍五入成零。
@@ -147,9 +153,15 @@ repair 的收益只建在正确性上，所以门禁在八项无条件证据与�
 
 - 只允许 `read` / `glob` / `grep`，参数与期望值都是有界、无损 JSON；工具面不允许 `evolution_*`、写、
   shell 或 `run_code`。
-- 宿主在 Trial 挂载候选之后执行一次；不一致就以 `E_DESKTOP_FUNCTIONAL_CHECK` 失败并回滚 Trial。
-- 每次 canary 观测都重放；失败按 `metricRegression` 交给内核 rollback。
-- 状态投影只保留 label/tool/matched/结果 sha256/长度，不保留工具输出正文。
+- 多文件任务可声明 `verification.functionalChecks`（1–8 项有序集合）替代单个 `functionalCheck`；
+  `functionalCheck` 保持旧计划与历史证据兼容，二者不得同时声明。
+- 宿主在 Trial 挂载候选之后执行全部检查；任一不匹配就以 `E_DESKTOP_FUNCTIONAL_CHECK` 失败并回滚
+  Trial，不进入待确认晋升状态。挂载前的基线必须全部不匹配。
+- 每次 canary 观测都重放完整检查集合；任一项失败按 `metricRegression` 交给内核 rollback。内核
+  journal 持有序逐项绑定摘要与聚合绑定摘要，functional 观测必须逐项匹配；健康观测不能满足。
+- 重启恢复从持久化的描述符重新校验完整集合与聚合摘要，再逐项重放；缺少检查项或绑定不符时拒绝
+  重放（不偷偷退化为只检查第一项）。状态投影只保留 label/tool/matched/结果 sha256/长度（集合投影
+  为数组），不保留工具输出正文。
 
 ### 4.1 宿主侧的期望比较与 canary 证据
 

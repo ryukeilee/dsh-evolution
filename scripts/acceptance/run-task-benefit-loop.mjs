@@ -29,7 +29,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startModelBridge, usageTotals, DEFAULT_BRIDGE_MODEL } from './model-bridge.mjs';
-import { classifyRepairRun, failedToolCallIds, hasParentSegment, mergeAcpInputs, missingTerminalToolCalls, produceTaskBenefit, readPathMatches, safeErrorCode, scenarioBaselineOf, successfulToolResult, terminalNotificationMissingId, terminalToolResults, toolCallDescriptor, toolNameCountsMatch } from './task-benefit.mjs';
+import { answerMatches, classifyRepairRun, failedToolCallIds, finalAssistantMessageText, hasParentSegment, mergeAcpInputs, missingTerminalToolCalls, produceTaskBenefit, readPathMatches, safeErrorCode, scenarioBaselineOf, successfulToolResult, terminalNotificationMissingId, terminalToolResults, toolCallDescriptor, toolNameCountsMatch } from './task-benefit.mjs';
 import { mintTaskId, taskChannelPaths } from '../../lib/desktop-task-protocol.js';
 
 const argv = process.argv.slice(2);
@@ -359,11 +359,6 @@ function toolUpdateText(update) {
   }
   return parts.join('\n');
 }
-function answerMatches(text, tokens) {
-  return tokens.every((token) => text.includes(token));
-}
-
-
 let files = [];
 let task = null;
 let sentinels = [];
@@ -401,21 +396,25 @@ async function prepareFixtures() {
     evidence.fixtures.push({ name: 'control.json', characters: controlLine.length, sentinelSha256: sha(controlSentinel) });
     files.push({ name: 'control.json', line: controlLine, sentinel: controlSentinel, isControl: true });
   }
+  const taskFiles = files.filter((f) => !f.isControl);
+  const answers = Object.fromEntries(taskFiles.map((file) => [file.name, file.sentinel]));
   task = SCENARIO.name === 'capped'
     ? {
       id: 'read-three-capped-tails',
-      prompt: '请用 read 工具从第一行开始读取 a.txt、b.txt、c.txt（每次读取都使用 limit=2000），然后分别告诉我这三个文件最后一行里 sentinel 的值。',
-      expect: JSON.stringify(files.filter((f) => !f.isControl).map((file) => file.sentinel)),
-      reads: files.filter((f) => !f.isControl).map((file) => ({ path: path.join(home, file.name), token: file.sentinel })),
+      prompt: '请用 read 工具从第一行开始读取 a.txt、b.txt、c.txt（每次读取都使用 limit=2000），然后分别告诉我这三个文件最后一行里 sentinel 的值。最终只输出一个 JSON 对象，不要输出 markdown 或解释，键必须严格为文件名 a.txt、b.txt、c.txt（不要带路径），值为对应文件最后一行 sentinel 的精确字符串。格式示例：{"a.txt":"<a.txt 的 sentinel 值>","b.txt":"<b.txt 的 sentinel 值>","c.txt":"<c.txt 的 sentinel 值>"}。',
+      expect: JSON.stringify(taskFiles.map((file) => file.sentinel)),
+      reads: taskFiles.map((file) => ({ path: path.join(home, file.name), token: file.sentinel })),
+      answers,
     }
     : {
       id: 'read-three-long-lines',
-      prompt: '请依次用 read 工具读取 a.json、b.json、c.json 的第一行，然后告诉我这三个文件各自的 sentinel 字段值。',
-      expect: JSON.stringify(files.filter((f) => !f.isControl).map((file) => file.sentinel)),
-      reads: files.filter((f) => !f.isControl).map((file) => ({ path: path.join(home, file.name), token: file.sentinel })),
+      prompt: '请依次用 read 工具读取 a.json、b.json、c.json 的第一行，然后告诉我这三个文件各自的 sentinel 字段值。最终只输出一个 JSON 对象，不要输出 markdown 或解释，键必须严格为文件名 a.json、b.json、c.json（不要带路径），值为对应文件 sentinel 字段的精确字符串。格式示例：{"a.json":"<a.json 的 sentinel 值>","b.json":"<b.json 的 sentinel 值>","c.json":"<c.json 的 sentinel 值>"}。',
+      expect: JSON.stringify(taskFiles.map((file) => file.sentinel)),
+      reads: taskFiles.map((file) => ({ path: path.join(home, file.name), token: file.sentinel })),
+      answers,
       mode: SCENARIO.taskMode,
     };
-  sentinels = files.filter((f) => !f.isControl).map((file) => file.sentinel);
+  sentinels = taskFiles.map((file) => file.sentinel);
   assert(task.expect.length <= 500, 'the fixture sentinels exceed the task contract');
 }
 
@@ -454,22 +453,28 @@ function planFor(options = {}) {
   if (options.strategy !== null) proposal.strategy = options.strategy ?? (capped
     ? 'complete a small capped read tail through the official tools/post-execute waterfall'
     : 'complete the truncated read line through the official tools/post-execute waterfall');
+  const functionalFiles = files.filter((file) => !file.isControl);
   const verification = {
     observations: 2,
-    task: repairLine ? { id: task.id, prompt: task.prompt, expect: task.expect, runs, mode: 'repair' } : { id: task.id, prompt: task.prompt, expect: task.expect, runs },
-    functionalCheck: capped
+    task: repairLine
+      ? { id: task.id, prompt: task.prompt, expect: task.expect, runs, mode: 'repair', answers: task.answers }
+      : { id: task.id, prompt: task.prompt, expect: task.expect, runs, answers: task.answers },
+    // Every file the task requires is a separate functional check: a candidate
+    // that completes only a.txt must fail the Trial or, if it stops working
+    // later, a canary observation and roll back.
+    functionalChecks: functionalFiles.map((file) => capped
       ? {
         tool: 'read',
-        arguments: { file_path: 'a.txt', offset: 1, limit: 2000 },
+        arguments: { file_path: file.name, offset: 1, limit: 2000 },
         resultPath: ['lines', '699', 'text'],
-        expected: files[0].lastLine,
+        expected: file.lastLine,
       }
       : {
         tool: 'read',
-        arguments: { file_path: 'a.json', offset: 1, limit: 1 },
+        arguments: { file_path: file.name, offset: 1, limit: 1 },
         resultPath: ['lines', '0', 'text'],
-        expected: files[0].line,
-      },
+        expected: file.line,
+      }),
   };
   if (repairLine) {
     const controlFile = files.find((f) => f.isControl && f.name === 'control.json');
@@ -742,7 +747,11 @@ try {
   assert(approvalObserved, 'the positive task never reached the owner gate');
   const gateState = await readJson(stateFile(taskId));
   assert(gateState?.phase === 'awaiting-owner-confirmation', 'unexpected state phase at the gate: ' + gateState?.phase);
-  assert(gateState.functionalCheck?.trial?.matched === true, 'the Trial did not functionally verify the mounted policy');
+  const functionalCheckCount = sentinels.length;
+  const functionalChecksPassed = (value) => Array.isArray(value)
+    ? value.length === functionalCheckCount && value.every((entry) => entry?.matched === true)
+    : value?.matched === true;
+  assert(functionalChecksPassed(gateState.functionalCheck?.trial), 'the Trial did not functionally verify every declared file check');
   assert(gateState.gates?.taskBenefit === true, 'the taskBenefit gate did not pass: ' + JSON.stringify(gateState.gates));
   assert(gateState.gates?.workflowBenefit === true, 'the workflowBenefit gate did not pass');
   evidence.candidate = {
@@ -802,8 +811,9 @@ try {
   const finalState = await readJson(stateFile(taskId));
   assert(finalState?.phase === 'stable', 'the task did not reach stable: ' + finalState?.phase + ' ' + (finalState?.error?.message ?? ''));
   evidence.approval = finalState.approval ?? null;
-  assert(finalState.functionalCheck?.canary?.length >= 2, 'canary did not replay the functional check');
-  assert(finalState.functionalCheck.canary.every((check) => check.matched === true), 'a canary functional check failed');
+  assert(finalState.functionalCheck?.canary?.length >= 2, 'canary did not replay the functional checks');
+  assert(finalState.functionalCheck.canary.every((check) => functionalChecksPassed(check)),
+    'a canary functional check failed or omitted a declared file check');
   const durableFile = path.join(home, 'storages', 'evolution', 'archive', 'experiments', finalState.experimentId + '.evidence.json');
   const durable = await readJson(durableFile);
   assert(durable?.runtimeRecovered === true, 'the promotion did not prove runtime recovery');
@@ -867,7 +877,7 @@ try {
     }
     const consumerTurns = bridge.turns.slice(consumerBefore);
     const consumerWall = Date.now() - consumerStarted;
-    const consumerText = consumerUpdates.filter((update) => update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text').map((update) => update.content.text).join('');
+    const consumerText = finalAssistantMessageText(consumerUpdates);
     // Bind each completed result to the decision that produced it, so the proof
     // is a *read* result carrying the complete line, not a shell fallback that
     // happened to print the same value.
@@ -980,8 +990,8 @@ try {
     }
     assert(consumerAttributionComplete, 'the fresh consumer read attribution is incomplete');
     assert(consumerTurns.every((turn) => turn.ok === true), 'a fresh consumer model turn failed');
-    const matchedSentinels = sentinels.filter((sentinel) => consumerText.includes(sentinel)).length;
-    assert(matchedSentinels === sentinels.length, 'the fresh consumer answered ' + matchedSentinels + '/' + sentinels.length + ' expected values');
+    const consumerCorrect = answerMatches(consumerText, sentinels, task.answers);
+    assert(consumerCorrect, 'the fresh consumer did not return the exact filename-to-value mapping');
     assert(consumerReadResults.length >= 1, 'the fresh consumer never used the read tool');
     assert(sentinels.every((sentinel) => consumerReadResults.some((result) => result.text.includes(sentinel))), 'the promoted policy did not deliver the complete read result in the fresh consumer');
     assert(!consumerReadResults.some((result) => result.text.includes(SCENARIO.forbiddenReadText)),

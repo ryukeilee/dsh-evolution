@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import { onTeardown, tempDir } from './fixtures/temp-dir.mjs';
 import { assertTaskEvidenceModeBinding, createDesktopTaskHost, losslessCanonicalText } from '../lib/desktop-task-host.js';
 import { normalizeCanaryVerification } from '../lib/canary-verification.js';
+import { taskAnswersDigest } from '../lib/task-answer-contract.js';
 import { isVerificationCall } from '../lib/verification-call.js';
 import {
   PROTOCOL_VERSION,
@@ -1911,7 +1912,12 @@ async function writeTaskEvidence(home, taskId, plan) {
     kind: 'paired-real-session',
     complete: true,
     taskId,
-    task: { id: task.id, promptSha256: sha(task.prompt), expectSha256: sha(task.expect) },
+    task: {
+      id: task.id,
+      promptSha256: sha(task.prompt),
+      expectSha256: sha(task.expect),
+      ...(task.answers === undefined ? {} : { answersSha256: taskAnswersDigest(task.answers) }),
+    },
     candidateHostSha256: sha(plan.composition.code.host),
     model: 'test/model',
     host: { dsh: '0.2.2-rc.3', cordis: '4.1.0' },
@@ -2007,6 +2013,264 @@ test('a context policy that stops taking effect during canary rolls the promotio
   assert.equal(kernel.state.reverts, 0, 'the kernel rollback owns a canary regression; a second revert must not run');
   const failedObservation = kernel.calls.filter((call) => call.name === 'evolution_canary_observe').at(-1);
   assert.equal(failedObservation.args.metricRegression, true);
+});
+
+function multiCheckPlan() {
+  const host = "return { name: 'complete-three-reads', inject: ['tools'], apply(ctx) {} };";
+  const values = { 'a.txt': 'VALUE-A', 'b.txt': 'VALUE-B', 'c.txt': 'VALUE-C' };
+  return {
+    host,
+    values,
+    plan: {
+      proposal: {
+        why: 'The model must complete three truncated reads and report a filename-to-value JSON mapping.',
+        target: 'plugin:complete-three-reads',
+        impactScope: ['test'],
+        successMetrics: ['all three files answer correctly'],
+        improvement: 'context-policy',
+        benefitModel: { kind: 'workflow' },
+      },
+      composition: { name: 'complete-three-reads', purpose: 'Complete three truncated read results', code: { host } },
+      verification: {
+        observations: 2,
+        task: {
+          id: 'read-three-lines',
+          prompt: 'Read a.txt b.txt c.txt and output one JSON object mapping each filename to its exact value.',
+          expect: JSON.stringify(Object.values(values)),
+          runs: 3,
+          answers: values,
+        },
+        functionalChecks: Object.entries(values).map(([file, value]) => ({
+          tool: 'read',
+          arguments: { file_path: file, offset: 1, limit: 1 },
+          resultPath: ['lines', '0', 'text'],
+          expected: value,
+        })),
+      },
+      requestedTargetProfiles: ['acp'],
+    },
+  };
+}
+
+function multiReadTool(values, isDegraded) {
+  const reads = [];
+  return {
+    reads,
+    execute: async (args) => {
+      const file = args.file_path;
+      reads.push(file);
+      const value = isDegraded(file) ? 'truncated' : values[file];
+      return { path: file, offset: 1, lines: [{ number: 1, text: value }], totalLines: 1 };
+    },
+  };
+}
+
+test('a multi-check context policy verifies every file after the Trial mount and on every canary observation', async (t) => {
+  const home = temporary(t);
+  const fixture = multiCheckPlan();
+  const { plan, values } = fixture;
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  const readTool = multiReadTool(values, () => !kernel.state.candidateVisible);
+  const ctx = fakeCtx(kernel, plan, { read: readTool });
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, fixture);
+  await writeTaskEvidence(home, taskId, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId);
+  const state = await waitForState(home, taskId, (value) => value.phase === 'stable');
+  assert.equal(state.error, null);
+  assert.equal(state.functionalCheck.baseline.length, 3);
+  assert.ok(state.functionalCheck.baseline.every((entry) => entry.matched === false));
+  assert.equal(state.functionalCheck.trial.length, 3);
+  assert.ok(state.functionalCheck.trial.every((entry) => entry.matched === true));
+  assert.ok(state.functionalCheck.canary.length >= 2);
+  for (const observation of state.functionalCheck.canary) {
+    assert.equal(observation.length, 3, 'each canary observation must replay all three checks');
+    assert.ok(observation.every((entry) => entry.matched === true));
+  }
+  const observations = kernel.calls.filter((call) => call.name === 'evolution_canary_observe');
+  assert.ok(observations.length >= 2);
+  for (const call of observations) {
+    assert.equal(call.args.verificationKind, 'functional');
+    assert.equal(call.args.evidence.functionalChecks.length, 3);
+    assert.ok(call.args.evidence.functionalChecks.every((entry) => entry.matched === true && /^[a-f0-9]{64}$/.test(entry.bindingDigest)));
+    assert.equal(call.args.evidence.functionalCheck, undefined, 'a check set must not be flattened to one legacy check');
+  }
+  const confirmed = kernel.calls.find((call) => call.name === 'evolution_promote' && call.args.confirmation === true);
+  assert.equal(confirmed.args.canaryVerification.checks.length, 3);
+  assert.equal(confirmed.args.canaryVerification.observations, 2);
+  assert.equal(readTool.reads.filter((file) => file === 'b.txt').length >= 3, true, 'b.txt is checked at baseline, Trial and canary');
+});
+
+test('task evidence must carry the structured answer contract digest the plan declared', async (t) => {
+  const home = temporary(t);
+  const fixture = multiCheckPlan();
+  const { plan, values } = fixture;
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  const readTool = multiReadTool(values, () => !kernel.state.candidateVisible);
+  const ctx = fakeCtx(kernel, plan, { read: readTool });
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, fixture);
+  await writeTaskEvidence(home, taskId, plan);
+  const file = path.join(taskChannelPaths(home).taskEvidence, `${taskId}.json`);
+  const artifact = JSON.parse(await fsp.readFile(file, 'utf8'));
+  delete artifact.task.answersSha256;
+  await fsp.writeFile(file, `${JSON.stringify(artifact)}\n`, { mode: 0o600 });
+  await host.start();
+  const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(state.error.code, 'E_DESKTOP_TASK_EVIDENCE_MISMATCH');
+  assert.match(state.error.message, /answer contract/);
+  assert.equal(kernel.calls.some((call) => call.name === 'evolution_measure'), false);
+  assert.ok(kernel.state.reverts >= 1);
+});
+
+test('a Trial with one failing deterministic file check stops before the owner gate', async (t) => {
+  const home = temporary(t);
+  const fixture = multiCheckPlan();
+  const { plan, values } = fixture;
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  // A is completed by the candidate; B and C remain truncated after the Trial mount.
+  const readTool = multiReadTool(values, (file) => !kernel.state.candidateVisible || file !== 'a.txt');
+  const ctx = fakeCtx(kernel, plan, { read: readTool });
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, fixture);
+  await writeTaskEvidence(home, taskId, plan);
+  await host.start();
+  const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(state.error.code, 'E_DESKTOP_FUNCTIONAL_CHECK');
+  assert.equal(kernel.calls.some((call) => call.name === 'evolution_measure'), false, 'no measurement may be submitted when Trial verification fails');
+  assert.equal(kernel.calls.some((call) => call.name === 'evolution_promote'), false, 'a failing Trial check must not reach the owner gate');
+  assert.equal(kernel.state.confirmedPromotions, 0);
+  assert.ok(kernel.state.reverts >= 1);
+  assert.equal(readTool.reads.filter((file) => file === 'b.txt').length, 2, 'baseline and Trial both checked b.txt');
+  assert.equal(readTool.reads.filter((file) => file === 'c.txt').length, 2, 'baseline and Trial both checked c.txt');
+});
+
+test('a canary observing B/C degradation after owner confirmation rolls the promotion back', async (t) => {
+  const home = temporary(t);
+  const fixture = multiCheckPlan();
+  const { plan, values } = fixture;
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  const basePromote = kernel.tools.get('evolution_promote').execute;
+  let degraded = false;
+  kernel.tools.set('evolution_promote', { execute: async (args) => {
+    const result = await basePromote(args);
+    if (args.confirmation === true) degraded = true;
+    return result;
+  } });
+  const readTool = multiReadTool(values, (file) => {
+    if (!kernel.state.candidateVisible) return true;
+    if (!degraded) return false;
+    return file !== 'a.txt';
+  });
+  const ctx = fakeCtx(kernel, plan, { read: readTool });
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, fixture);
+  await writeTaskEvidence(home, taskId, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId);
+  const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(state.error.code, 'E_DESKTOP_CANARY_REGRESSION');
+  assert.equal(kernel.state.reverts, 0, 'the kernel rollback owns the canary regression');
+  const observation = kernel.calls.filter((call) => call.name === 'evolution_canary_observe').at(-1);
+  assert.equal(observation.args.metricRegression, true);
+  assert.equal(observation.args.evidence.functionalChecks.length, 3);
+  assert.deepEqual(observation.args.evidence.functionalChecks.map((entry) => entry.matched), [true, false, false]);
+  const serialized = JSON.stringify(observation.args);
+  assert.equal(serialized.includes('VALUE-A') || serialized.includes('VALUE-B') || serialized.includes('VALUE-C'), false,
+    'canary evidence carries only digests/lengths, never the transformed file values');
+  assert.equal(state.functionalCheck.trial.length, 3);
+  assert.ok(state.functionalCheck.trial.every((entry) => entry.matched === true));
+  const canary = state.functionalCheck.canary.at(-1);
+  assert.equal(canary.length, 3);
+  assert.deepEqual(canary.map((entry) => entry.matched), [true, false, false]);
+});
+
+test('a restarted host replays the complete multi-check canary obligation', async (t) => {
+  for (const degrade of [false, true]) {
+    const home = temporary(t);
+    const fixture = multiCheckPlan();
+  const { plan, values } = fixture;
+    const taskId = mintTaskId();
+    const rawChecks = plan.verification.functionalChecks;
+    const kernelObligation = normalizeCanaryVerification({ checks: rawChecks, observations: 1 });
+    const observed = [];
+    const kernel = fakeKernel();
+    kernel.tools.set('evolution_canary_observe', { execute: async (args) => {
+      observed.push(args);
+      if (args.metricRegression === true) return { ok: false, phase: 'rolled-back', rollback: 'last-known-good' };
+      await factsWriter(home).write('exp-replay-multi');
+      return { stable: true };
+    } });
+    const readTool = multiReadTool(values, (file) => degrade && file !== 'a.txt');
+    const ctx = fakeCtx(kernel, plan, { read: readTool });
+    const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+    stopHost(t, host);
+    const channel = taskChannelPaths(home);
+    await fsp.mkdir(channel.inbox, { recursive: true });
+    await fsp.mkdir(channel.state, { recursive: true });
+    await fsp.writeFile(path.join(channel.inbox, `${taskId}.json`), JSON.stringify(requestFor(taskId, plan)));
+    await fsp.writeFile(path.join(channel.state, `${taskId}.json`), JSON.stringify({
+      schemaVersion: SCHEMA_VERSION, protocol: PROTOCOL_VERSION, taskId,
+      phase: 'canary-observing', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      experimentId: 'exp-replay-multi', candidateSourceSha256: 'e'.repeat(64),
+      approval: { experimentId: 'exp-replay-multi' },
+      canaryVerification: { kernel: kernelObligation, checks: rawChecks, observations: 1 },
+    }));
+    await host.internals.recoverPreviousTasks();
+    assert.deepEqual(new Set(readTool.reads), new Set(['a.txt', 'b.txt', 'c.txt']),
+      'a restart must replay every declared check, not only the first one');
+    assert.equal(observed.length, 1);
+    assert.equal(observed[0].verificationKind, 'functional');
+    assert.equal(observed[0].evidence.functionalChecks.length, 3);
+    if (degrade) {
+      assert.equal(observed[0].metricRegression, true);
+      assert.deepEqual(observed[0].evidence.functionalChecks.map((entry) => entry.matched), [true, false, false]);
+      const state = JSON.parse(await fsp.readFile(path.join(channel.state, `${taskId}.json`), 'utf8'));
+      assert.equal(state.phase, 'interrupted');
+    } else {
+      assert.equal(observed[0].metricRegression, false);
+      assert.ok(observed[0].evidence.functionalChecks.every((entry) => entry.matched === true));
+      const state = await waitForState(home, taskId, (value) => value.phase === 'stable');
+      assert.equal(state.error, null);
+    }
+  }
+});
+
+test('a tampered restart obligation with partial checks is refused instead of replayed', async (t) => {
+  const home = temporary(t);
+  const fixture = multiCheckPlan();
+  const { plan, values } = fixture;
+  const taskId = mintTaskId();
+  const rawChecks = plan.verification.functionalChecks;
+  const kernelObligation = normalizeCanaryVerification({ checks: rawChecks, observations: 1 });
+  const observed = [];
+  const kernel = fakeKernel();
+  kernel.tools.set('evolution_canary_observe', { execute: async (args) => { observed.push(args); return { stable: true }; } });
+  const readTool = multiReadTool(values, () => false);
+  const ctx = fakeCtx(kernel, plan, { read: readTool });
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, host);
+  const channel = taskChannelPaths(home);
+  await fsp.mkdir(channel.inbox, { recursive: true });
+  await fsp.mkdir(channel.state, { recursive: true });
+  await fsp.writeFile(path.join(channel.inbox, `${taskId}.json`), JSON.stringify(requestFor(taskId, plan)));
+  await fsp.writeFile(path.join(channel.state, `${taskId}.json`), JSON.stringify({
+    schemaVersion: SCHEMA_VERSION, protocol: PROTOCOL_VERSION, taskId,
+    phase: 'canary-observing', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    experimentId: 'exp-replay-tampered', candidateSourceSha256: 'e'.repeat(64),
+    approval: { experimentId: 'exp-replay-tampered' },
+    canaryVerification: { kernel: kernelObligation, checks: [rawChecks[0]], observations: 1 },
+  }));
+  await host.internals.recoverPreviousTasks();
+  assert.equal(observed.length, 0, 'a partial descriptor set that does not match the kernel binding is not replayed');
+  assert.equal(readTool.reads.length, 0);
+  const state = JSON.parse(await fsp.readFile(path.join(channel.state, `${taskId}.json`), 'utf8'));
+  assert.equal(state.phase, 'interrupted');
 });
 
 test('E9: task evidence mode binding rejects repair/efficiency mismatches and accepts matching repair', () => {

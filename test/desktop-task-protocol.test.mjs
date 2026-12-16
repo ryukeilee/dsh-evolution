@@ -221,6 +221,27 @@ test('ready documents require a live pid and the matching protocol', async (t) =
   assert.equal(await readReady(home), null);
 });
 
+test('the client projection keeps multi-check functional results bounded', () => {
+  const state = {
+    ...createTaskState({ taskId: mintTaskId() }),
+    phase: 'canary-observing',
+    functionalCheck: {
+      baseline: [{ label: 'baseline #1', tool: 'read', present: true, matched: false, resultSha256: 'a'.repeat(64), resultCharacters: 10 }],
+      trial: [{ label: 'trial #1', tool: 'read', present: true, matched: true, resultSha256: 'b'.repeat(64), resultCharacters: 12 }],
+      canary: [[
+        { label: 'canary-1 #1', tool: 'read', present: true, matched: true, resultSha256: 'c'.repeat(64), resultCharacters: 12 },
+        { label: 'canary-1 #2', tool: 'read', present: true, matched: false, resultSha256: 'd'.repeat(64), resultCharacters: 100, secret: 'hidden' },
+      ]],
+    },
+  };
+  const projected = projectTaskState(state);
+  assert.equal(projected.functionalCheck.canary.length, 1);
+  assert.equal(projected.functionalCheck.canary[0].length, 2);
+  assert.equal(projected.functionalCheck.canary[0][1].matched, false);
+  assert.equal(Object.hasOwn(projected.functionalCheck.canary[0][1], 'secret'), false);
+  assert.equal(projected.functionalCheck.trial[0].resultCharacters, 12);
+});
+
 test('the client projection stays bounded and never leaks host paths', () => {
   const state = {
     ...createTaskState({ taskId: mintTaskId() }),
