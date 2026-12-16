@@ -342,6 +342,155 @@ test('a candidate that also lacks benefit is still learned as no improvement', a
 });
 
 // ---------------------------------------------------------------------------
+// Missing evidence is not a strategy verdict
+// ---------------------------------------------------------------------------
+
+for (const field of ['sampleCount', 'observationWindow', 'cleanupEvidence', 'regressionPassed', 'orphanResources']) {
+  test(`a measurement missing ${field} is rejected as insufficient evidence without durable learning`, async (t) => {
+    const root = await scratch(t);
+    let defines = 0;
+    const countingRunner = {
+      ...runner(),
+      define: () => { defines += 1; return { pluginId: 'session-plugin', packageId: 'session-package' }; },
+    };
+    const partial = () => { const copy = { ...improved }; delete copy[field]; return copy; };
+    const { core, observe } = session(root, {
+      strategies: { AGENT_ERROR: declaration('a', { measure: async () => partial() }) },
+      runner: countingRunner,
+    });
+
+    assert.equal((await observe()).phase, 'pattern-observing');
+    const first = await observe();
+    assert.equal(first.phase, field === 'orphanResources' ? 'declaration-missing' : 'insufficient-evidence');
+    assert.equal(first.learn, false, 'the missing evidence is not a verdict about the hypothesis');
+    assert.equal(first.cleanup.status, 'recovered', 'the trial is disposed before reporting');
+    const [disposed] = [...core.experiments.values()];
+    assert.equal(disposed.state, 'reverted');
+    assert.equal(disposed.recoveryProof?.noOrphans, field !== 'orphanResources',
+      field === 'orphanResources'
+        ? 'an omitted declaration is not proven clean by its cleanup receipt'
+        : 'an explicit clean declaration stays clean in the recovery proof');
+    assert.deepEqual(await fs.readdir(core.paths.ownershipDir), [], 'the target claim is released only after proven recovery');
+    assert.deepEqual(durableFailures(core), [], 'no durable strategy failure is written for missing evidence');
+
+    const definesAfter = defines;
+    const again = await observe();
+    assert.equal(again.phase, 'suppressed', 'the same session does not re-run the trial');
+    assert.equal(defines, definesAfter, 'no second Trial was mounted');
+    assert.deepEqual(durableFailures(core), [], 'still no durable failure record');
+
+    const revived = session(root, { strategies: { AGENT_ERROR: declaration('a') } });
+    assert.equal((await revived.observe()).phase, 'pattern-observing');
+    assert.equal((await revived.observe()).phase, 'candidate-awaiting-confirmation',
+      'a later session with complete evidence is not blocked by failure-memory');
+    assert.deepEqual(durableFailures(revived.core), [], 'the completed strategy also writes no failure record');
+  });
+}
+
+for (const invalid of [null, false, 0, '']) {
+  test(`a measurement with invalid orphanResources ${JSON.stringify(invalid)} is never a clean declaration`, async (t) => {
+    const root = await scratch(t);
+    let defines = 0;
+    const countingRunner = {
+      ...runner(),
+      define: () => { defines += 1; return { pluginId: 'session-plugin', packageId: 'session-package' }; },
+    };
+    const invalidObservation = () => ({ ...improved, orphanResources: invalid });
+    const { core, observe } = session(root, {
+      strategies: { AGENT_ERROR: declaration('a', { measure: async () => invalidObservation() }) },
+      runner: countingRunner,
+    });
+
+    assert.equal((await observe()).phase, 'pattern-observing');
+    const rejected = await observe();
+    assert.equal(rejected.phase, 'declaration-missing', 'the invalid declaration is a contract gap');
+    assert.equal(rejected.learn, false);
+    assert.equal(rejected.cleanup.status, 'recovered');
+    const [record] = [...core.experiments.values()];
+    assert.equal(record.state, 'reverted');
+    assert.equal(record.latestObservation, undefined, 'no partial observation carries the invalid declaration');
+    assert.equal(record.recoveryProof?.noOrphans, false, 'the recovery proof never claims invalid evidence as clean');
+    assert.deepEqual(await fs.readdir(core.paths.ownershipDir), [], 'the target claim is released after cleanup');
+    assert.deepEqual(durableFailures(core), [], 'an invalid declaration writes no durable strategy failure');
+
+    const definesAfter = defines;
+    assert.equal((await observe()).phase, 'suppressed', 'the same session does not re-run the trial');
+    assert.equal(defines, definesAfter);
+
+    const revived = session(root, { strategies: { AGENT_ERROR: declaration('a') } });
+    assert.equal((await revived.observe()).phase, 'pattern-observing');
+    assert.equal((await revived.observe()).phase, 'candidate-awaiting-confirmation',
+      'a complete declaration in a later session is not blocked');
+  });
+}
+
+test('an unproven cleanup for insufficient evidence keeps the target claim for retry', async (t) => {
+  const root = await scratch(t);
+  const runtime = runner();
+  let failUndefine = true;
+  runtime.undefine = async () => {
+    if (failUndefine) throw new Error('undefine transport failed');
+    return { ok: true };
+  };
+  const partial = () => { const copy = { ...improved }; delete copy.cleanupEvidence; return copy; };
+  const { core, observe } = session(root, {
+    strategies: { AGENT_ERROR: declaration('a', { measure: async () => partial() }) },
+    runner: runtime,
+  });
+
+  await observe();
+  const failed = await observe();
+  assert.equal(failed.phase, 'insufficient-evidence');
+  assert.equal(failed.learn, false);
+  assert.notEqual(failed.cleanup.status, 'recovered', 'unproven cleanup must not claim recovery');
+  const [record] = [...core.experiments.values()];
+  assert.equal(record.state, 'revert-failed');
+  assert.equal(record.targetsAcquired, true);
+  assert.deepEqual(durableFailures(core), []);
+  const ownership = await fs.readdir(core.paths.ownershipDir);
+  assert.equal(ownership.length, 1, 'the target claim stays held until recovery is proven');
+
+  failUndefine = false;
+  const recovered = await observe();
+  assert.equal(recovered.cleanupRecovery?.status, 'recovered');
+  assert.equal(core.experiments.get(record.id).state, 'reverted');
+  assert.deepEqual(await fs.readdir(core.paths.ownershipDir), [], 'the claim is released after the retry proves recovery');
+  assert.deepEqual(durableFailures(core), []);
+});
+
+test('a proven regression or no-benefit is still learned when other declarations are missing', async (t) => {
+  const regressionRoot = await scratch(t);
+  const regressionCase = () => {
+    const copy = { ...improved, regressionPassed: false };
+    delete copy.orphanResources;
+    return copy;
+  };
+  const regressed = session(regressionRoot, {
+    strategies: { AGENT_ERROR: declaration('a', { measure: async () => regressionCase() }) },
+  });
+  assert.equal((await regressed.observe()).phase, 'pattern-observing');
+  assert.equal((await regressed.observe()).phase, 'rolled-back-regression',
+    'a real regression is not swallowed by a missing orphan declaration');
+  assert.equal(durableFailures(regressed.core).length, 1);
+  assert.equal((await regressed.observe()).phase, 'suppressed');
+
+  const noBenefitRoot = await scratch(t);
+  const noBenefitCase = () => {
+    const copy = { ...unimproved };
+    delete copy.cleanupEvidence;
+    return copy;
+  };
+  const noBenefit = session(noBenefitRoot, {
+    strategies: { AGENT_ERROR: declaration('a', { measure: async () => noBenefitCase() }) },
+  });
+  assert.equal((await noBenefit.observe()).phase, 'pattern-observing');
+  assert.equal((await noBenefit.observe()).phase, 'rolled-back-no-improvement',
+    'a real no-benefit is still learned when cleanup evidence is absent');
+  assert.equal(durableFailures(noBenefit.core).length, 1);
+  assert.equal((await noBenefit.observe()).phase, 'suppressed');
+});
+
+// ---------------------------------------------------------------------------
 // Environment failures never become strategy verdicts
 // ---------------------------------------------------------------------------
 

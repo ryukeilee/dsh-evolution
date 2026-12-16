@@ -24,6 +24,7 @@ import {
   persistEvidenceSnapshot,
   probeScenarioDigest,
   probeSummary,
+  promotionGates,
   renderExperimentArchive,
   snapshotEvidenceFromRecord,
 } from '../lib/orchestrator.js';
@@ -2268,4 +2269,105 @@ test('paired workflow can prove execution-cost benefit while both paths are corr
   }) }, h.exec);
   assert.equal(measured.gates.eligible, true);
   await h.orchestrator.revert({ experimentId: id, reason: 'cost test completed' }, h.exec);
+});
+
+// ---------------------------------------------------------------------------
+// Evidence capture keeps invalid declarations and missing verdicts distinct
+// ---------------------------------------------------------------------------
+
+const ordinaryEvidence = (overrides = {}) => ({
+  solvesProblem: true,
+  sideEffects: [],
+  orphanResources: ['none'],
+  performanceChange: 'unchanged',
+  errorChange: 'decreased',
+  metrics: { errCount: 0, okCount: 1 },
+  beforeMetrics: { errCount: 1, okCount: 0 },
+  afterMetrics: { errCount: 0, okCount: 1 },
+  observationWindow: '1h',
+  sampleCount: 2,
+  benefitEvidence: 'real benefit',
+  repeatable: true,
+  regressionPassed: true,
+  reversible: true,
+  cleanupEvidence: 'cleanup done',
+  ...overrides,
+});
+
+test('measure() rejects invalid orphanResources declarations instead of turning them into a clean list', async (t) => {
+  const h = await createHarness(t, 'invalid-orphans');
+  const id = await proposeExperiment(h);
+  await startTrial(h, id);
+  for (const [index, invalid] of [null, false, 0, ''].entries()) {
+    assert.throws(
+      () => h.orchestrator.measure({ experimentId: id, observation: ordinaryEvidence({ orphanResources: invalid }) }, h.exec),
+      /orphanResources/,
+      `invalid declaration ${JSON.stringify(invalid)} must be rejected`,
+    );
+    const record = h.orchestrator.requireOwned(id, h.exec.agent);
+    assert.equal(record.state, 'trial', `case ${index}: measure did not record evidence`);
+    assert.equal(record.latestObservation, undefined, `case ${index}: no partial observation was captured`);
+    const gates = promotionGates(record, { requireRuntimeRecovery: false });
+    assert.equal(gates.noOrphans, false, `case ${index}: noOrphans stays false`);
+    assert.equal(gates.eligible, false, `case ${index}: cannot become eligible`);
+  }
+  await h.orchestrator.revert({ experimentId: id, reason: 'invalid declarations rejected' }, h.exec);
+  const record = h.orchestrator.requireOwned(id, h.exec.agent);
+  assert.equal(record.latestObservation, undefined, 'no invalid declaration was captured');
+  assert.equal(record.recoveryProof?.noOrphans, false, 'the recovery proof does not turn a rejected declaration into proof of cleanliness');
+});
+
+test('measure() keeps [] and ["none"] as clean declarations through gates and recovery proof', async (t) => {
+  for (const [name, declaration] of [['empty', []], ['none', ['none']]]) {
+    const h = await createHarness(t, `valid-orphans-${name}`);
+    const id = await proposeExperiment(h);
+    await startTrial(h, id);
+    const measured = h.orchestrator.measure({
+      experimentId: id,
+      observation: ordinaryEvidence({ orphanResources: declaration }),
+    }, h.exec);
+    assert.deepEqual(measured.observation.orphanResources, declaration);
+    assert.equal(measured.gates.noOrphans, true, `${name}: gate accepts the declaration`);
+    assert.equal(measured.gates.eligible, true, `${name}: full evidence is eligible`);
+    const record = h.orchestrator.requireOwned(id, h.exec.agent);
+    const hydrated = hydrateRecordFromSnapshot({ id: record.id }, snapshotEvidenceFromRecord(record));
+    assert.deepEqual(hydrated.latestObservation.orphanResources, declaration, `${name}: declaration survives reload`);
+    assert.equal(promotionGates(hydrated, { requireRuntimeRecovery: false }).noOrphans, true, `${name}: reloaded gate agrees`);
+    const reverted = await h.orchestrator.revert({ experimentId: id, reason: 'valid declaration' }, h.exec);
+    assert.equal(reverted.runtimeRecovered, true);
+    assert.equal(record.recoveryProof?.noOrphans, true, `${name}: recovery proof agrees with the gate`);
+  }
+});
+
+test('ordinary measure() distinguishes missing regression evidence from a proven regression', async (t) => {
+  const cases = [
+    { label: 'missing', regressionPassed: undefined, expectedKind: 'insufficient-evidence', expectedGate: false, expectedEligible: false },
+    { label: 'failed', regressionPassed: false, expectedKind: 'regression', expectedGate: false, expectedEligible: false },
+    { label: 'passed', regressionPassed: true, expectedKind: 'benefit', expectedGate: true, expectedEligible: true },
+  ];
+  for (const entry of cases) {
+    const h = await createHarness(t, `regression-${entry.label}`);
+    const id = await proposeExperiment(h);
+    await startTrial(h, id);
+    const input = ordinaryEvidence();
+    if (entry.regressionPassed === undefined) delete input.regressionPassed;
+    else input.regressionPassed = entry.regressionPassed;
+    const measured = h.orchestrator.measure({ experimentId: id, observation: input }, h.exec);
+    const record = h.orchestrator.requireOwned(id, h.exec.agent);
+    assert.equal(measured.gates.regressionTest, entry.expectedGate, `${entry.label}: regressionTest gate`);
+    assert.equal(measured.gates.eligible, entry.expectedEligible, `${entry.label}: eligibility`);
+    assert.equal(record.decision.kind, entry.expectedKind, `${entry.label}: decision kind`);
+
+    if (entry.label === 'missing') {
+      assert.equal('regressionPassed' in measured.observation, false, 'missing stays missing on the observation');
+      const sidecar = { latestObservation: JSON.parse(JSON.stringify(record.latestObservation)) };
+      const hydrated = hydrateRecordFromSnapshot({ id: record.id }, sidecar);
+      assert.equal('regressionPassed' in hydrated.latestObservation, false, 'hydrated evidence stays missing');
+      assert.equal(classifyExperimentDecision(hydrated).kind, 'insufficient-evidence',
+        'reload does not reinterpret missing regression evidence as a proven regression');
+    } else {
+      assert.equal(measured.observation.regressionPassed, entry.regressionPassed);
+    }
+    await h.orchestrator.revert({ experimentId: id, reason: 'regression table case' }, h.exec);
+  }
 });
