@@ -739,6 +739,57 @@ test('a 0.3.0-rc.2 PTC refusal routes kernel calls through the official run_code
   assert.ok(kernel.calls.some((call) => call.name === 'evolution_measure'), 'the kernel received the measurement through the wrapper');
 });
 
+test('a Chat-preset task with restricted plugin tools fails closed and never falls through to run_code', async (t) => {
+  // DSH 0.3.0-rc.3 mounts the built-in chat preset with its own native root
+  // allowing only web_search/web_fetch. The task host mounts the selected
+  // preset on its Agent; when Evolution tools are filtered out there, it must
+  // return the unavailable-tool error instead of trying another root or
+  // wrapping the call in run_code, which Chat does not offer either.
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  // A workload plan makes the host mount the selected preset on its owner
+  // Agent, so this exercises the real Chat preset path.
+  plan.plan.verification.workload = {
+    kind: 'workflow', id: 'chat-restricted', repetitions: 1,
+    steps: [{ name: 'read', role: 'control', arguments: {}, expected: true }],
+  };
+  const kernel = fakeKernel();
+  const ctx = fakeCtx(kernel, plan, {
+    run_code: { execute: async () => { throw new Error('run_code must not be reached from a Chat task'); } },
+  });
+  const scoped = { preset: 'chat' };
+  const pipelineCalls = [];
+  ctx.tools.get = (name, agent) => {
+    if (agent === scoped) return name === 'web_search' || name === 'web_fetch' ? { execute: async () => ({}) } : undefined;
+    if (name === plan.tool) return kernel.state.candidateVisible ? { execute: async (args) => ({ characters: args.text.length, lines: args.text.split('\n').length }) } : null;
+    return kernel.tools.get(name) ?? null;
+  };
+  ctx.tools.execute = async (input) => {
+    for (const call of input.calls) pipelineCalls.push(call.name);
+    return { results: input.calls.map((call) => ({ callId: call.id, result: { isError: true, error: {
+      message: `unknown tool "${call.name}"`,
+      info: { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' },
+    } } })), additionalContexts: [], concluded: false };
+  };
+  ctx.get = (name) => name === 'agentPresets' ? {
+    resolve: async () => ({ id: 'chat' }),
+    mount: async (agentCtx, id) => { assert.equal(agentCtx, scoped); assert.equal(id, 'chat'); return { id }; },
+  } : null;
+  ctx.agents.create = async (options) => {
+    assert.equal(options.meta.agentPreset, 'chat');
+    await options.setup(scoped);
+    return { agent: scoped, dispose: async () => {} };
+  };
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(state.error.code, 'E_DESKTOP_TOOL_UNAVAILABLE');
+  assert.deepEqual(pipelineCalls, [], 'the restricted preset is not bypassed through tools.execute or run_code');
+  assert.equal(kernel.calls.length, 0);
+});
+
 test('a run_code transport failure is surfaced with the kernel error code', async (t) => {
   const home = temporary(t);
   const plan = planFor(mintTaskId());

@@ -170,7 +170,9 @@ jobs:
         # a host defect is claimed for it: this job covers the operator's
         # deployment shape, and the bundle's own bootstrap does not depend on
         # HMR being live. `0.3.0-rc.2` runs in the same shape for the same
-        # reason.
+        # reason. `0.3.0-rc.3` adds the session-boundary contract probe (Standard
+        # vs Chat tool visibility and the default persistent scoped-REPL PTC
+        # runtime) on top of the same acceptance steps.
         #
         # `node` is per host and defaults to `22.19.0` (the lowest Node this
         # bundle's own `engines` accepts). A host may override it when the host
@@ -179,10 +181,10 @@ jobs:
         # that host must be produced on a runtime the host says it supports -
         # not on a Node it never claimed, where an unrelated engine difference
         # would surface as a failure of this bundle. `0.3.0-rc.2` declares the
-        # same floor. This is not an upstream
+        # same floor; `0.3.0-rc.3` declares it too. This is not an upstream
         # defect claim and it does not relax any check: the acceptance steps are
         # identical, only the Node the job runs on changes.
-        host: ['0.2.0-rc.2', '0.2.1-alpha.1', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2']
+        host: ['0.2.0-rc.2', '0.2.1-alpha.1', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3']
         include:
           - host: '0.2.2-rc.1'
             acceptance_args: '--no-hmr --experience-evolution'
@@ -200,6 +202,10 @@ jobs:
             # tracks that line, so the job never runs this host on 22.x.
             node: '24.x'
           - host: '0.3.0-rc.2'
+            acceptance_args: '--no-hmr --experience-evolution'
+            # Same host engine floor as `0.3.0-rc.1` (^24.22.3 || >=26.13.1).
+            node: '24.x'
+          - host: '0.3.0-rc.3'
             acceptance_args: '--no-hmr --experience-evolution'
             # Same host engine floor as `0.3.0-rc.1` (^24.22.3 || >=26.13.1).
             node: '24.x'

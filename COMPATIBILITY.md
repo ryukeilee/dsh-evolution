@@ -66,8 +66,14 @@ statement-only async IIFEs (`await (async () => { ... })();`) with no top-level
 and repeated runs in one persistent scoped-REPL session do not redeclare
 bindings. The value travels through one tagged JSON record emitted via the
 official captured-output binding (`inspect`, with `console.log` as the fallback)
-and returned in `{ logs, outputTruncated?, sandbox? }`; the 0.3.3 programs do not
-rely on program completion. `ptcWrappedEnvelope` still prefers a legacy `result`
+and returned in `{ logs, outputTruncated?, sandbox? }`; the 0.3.3 and 0.4.0 programs do not
+rely on program completion. The real `0.3.0-rc.3` host probe confirms the same
+shipped default: `programFormat: "scoped-repl"`, retained state, a top-level
+`return` rejected as `CODE_RUN_FAILED` (`Return statement is not allowed here`),
+and scoped-REPL allowing a top-level lexical name to be declared again in a
+later call; the wrapper still owns no top-level lexical declaration, so it
+remains usable in the plain REPL mode (`replScoped: false`) where that
+redeclaration is rejected. `ptcWrappedEnvelope` still prefers a legacy `result`
 wrapper when present and otherwise parses the tagged record from `logs` with the
 existing line-start marker, own-control-field and fail-closed rules. A missing or
 malformed projection surfaces as a failed task or a failed probe sample, never
@@ -77,8 +83,9 @@ this fix.
 
 | Component | Range |
 | --- | --- |
-| DSH | `0.2.0-rc.2`, `0.2.1-alpha.1`, `0.2.1-rc.2`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5`, `0.3.0-rc.1` or `0.3.0-rc.2` (exact alternatives, enforced by `peerDependencies`; `0.2.2-rc.1` through `0.2.2-rc.5` require the host `hmr` row disabled, see [The upstream HMR transaction gap](#the-upstream-hmr-transaction-gap-on-022-rc1); `0.3.0-rc.1` and `0.3.0-rc.2` are accepted in that same deployment shape without a host defect being claimed for them) |
-| Node | `^22.19.0 || >=24.0.0` for this bundle. Host requirements are separate and not ours to relax: DSH `0.3.0-rc.1` and `0.3.0-rc.2` declare `^24.22.3 || >=26.13.1`, DSH `0.2.2-rc.5` declares `>=24.9.0` |
+| DSH | `0.2.0-rc.2`, `0.2.1-alpha.1`, `0.2.1-rc.2`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2` or `0.3.0-rc.3` (exact alternatives, enforced by `peerDependencies`; `0.2.2-rc.1` through `0.2.2-rc.5` require the host `hmr` row disabled, see [The upstream HMR transaction gap](#the-upstream-hmr-transaction-gap-on-022-rc1); `0.3.0-rc.1` through `0.3.0-rc.3` are accepted in that same deployment shape without a host defect being claimed for them) |
+| Include | `@deepseek-ai/cordis-plugin-include` exact alternatives `1.0.9`, `1.0.10-alpha.1`, `1.0.10-alpha.2`, `1.0.10`, `~1.1.0`, `1.2.0` or `1.2.1` (DSH `0.3.0-rc.3` declares `~1.2.1`) |
+| Node | `^22.19.0 || >=24.0.0` for this bundle. Host requirements are separate and not ours to relax: DSH `0.3.0-rc.1`, `0.3.0-rc.2` and `0.3.0-rc.3` declare `^24.22.3 || >=26.13.1`, DSH `0.2.2-rc.5` declares `>=24.9.0` |
 | Bundle format | `dsh.bundle.patch` + profile `dsh.profile.bundles` |
 | Retention floor (`0.2.19` ↔ `0.2.20`) | `0.2.19` cannot open an ambiguous floor written by a `0.2.20` reclaim; ordinary floors interoperate both ways ([docs/compatibility/retention-floor.md](https://github.com/ryukeilee/dsh-evolution/blob/main/docs/compatibility/retention-floor.md)) |
 
@@ -103,6 +110,7 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.2.2-rc.4 --no-hmr --exp
 node scripts/acceptance/run-host-acceptance.mjs --host 0.2.2-rc.5 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.2.2-rc.5.json
 node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.3.0-rc.1.json
 node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.2 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.3.0-rc.2.json
+node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.3 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.3.0-rc.3.json
 ```
 
 These explicit `--out` paths keep the committed `docs/evidence/` files intact.
@@ -115,14 +123,15 @@ Evidence: `docs/evidence/dsh-0.2.0-rc.2.json`,
 `docs/evidence/dsh-0.2.2-rc.2.json`,
 `docs/evidence/dsh-0.2.2-rc.3.json`,
 `docs/evidence/dsh-0.2.2-rc.4.json`,
-`docs/evidence/dsh-0.2.2-rc.5.json`, `docs/evidence/dsh-0.3.0-rc.1.json` and
-`docs/evidence/dsh-0.3.0-rc.2.json` (host scratch paths redacted). Each file
+`docs/evidence/dsh-0.2.2-rc.5.json`, `docs/evidence/dsh-0.3.0-rc.1.json`,
+`docs/evidence/dsh-0.3.0-rc.2.json` and `docs/evidence/dsh-0.3.0-rc.3.json`
+(host scratch paths redacted). Each file
 records the `contentSha256` of the package it installed and the `sha256` of the
 bytes it installed. `npm run pack:check` and `test/release-pin.test.mjs` keep the
 two records apart instead of comparing every file to the pin: a host the pin
 verified must still describe the pinned artifact (content *and* bytes), while a
 host the pin never covered must describe the content this tree builds, because an
-older build's record proves nothing about this one. `0.3.3` pins all ten
+older build's record proves nothing about this one. `0.4.0` pins all eleven
 declared hosts, so no host uses the second lane today; it exists for the next
 host a development tree adds, before the pin that covers it is cut.
 The split is `release/manifest.json#verifiedHosts`, so it moves only when a new
@@ -204,8 +213,8 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --cro
 The recorded run is `docs/evidence/cross-entry-0.3.0-rc.1.json`; the same
 scenario also has a `0.2.2-rc.5` record (`docs/evidence/cross-entry-0.2.2-rc.5.json`).
 Those cross-entry records belong to the `0.3.0` pinned artifact; `0.3.1`,
-`0.3.2` and `0.3.3` do not re-run `--cross-entry` and record only the ten base
-host acceptances.
+`0.3.2`, `0.3.3` and `0.4.0` do not re-run `--cross-entry` and record only the
+base host acceptances.
 
 ### Verified compatibility matrix
 
@@ -219,10 +228,11 @@ host acceptances.
 | `0.2.2-rc.3` | `4.1.0` | `1.1.0` | `1.1.0` | yes — `docs/evidence/dsh-0.2.2-rc.3.json` (full acceptance, 25/25 steps, host `hmr` row disabled); `docs/evidence/cross-entry-0.2.2-rc.3.json` (cross-entry acceptance, 35/35 steps) |
 | `0.2.2-rc.4` | `4.1.0` | `1.1.0` | `1.1.0` | yes — `docs/evidence/dsh-0.2.2-rc.4.json` (full acceptance, 25/25 steps, host `hmr` row disabled); `docs/evidence/cross-entry-0.2.2-rc.4.json` (cross-entry acceptance, 35/35 steps) |
 | `0.2.2-rc.5` | `4.1.0` | `1.1.0` | `1.1.0` | yes — `docs/evidence/dsh-0.2.2-rc.5.json` (full acceptance, 25/25 steps, host `hmr` row disabled); `docs/evidence/cross-entry-0.2.2-rc.5.json` (cross-entry acceptance, 35/35 steps) |
-| `0.3.0-rc.1` | `4.2.0` | `1.2.0` | `1.2.0` | yes — `docs/evidence/dsh-0.3.0-rc.1.json` (full acceptance, 25/25 steps, host `hmr` row disabled); `docs/evidence/cross-entry-0.3.0-rc.1.json` (cross-entry acceptance, 39/39 steps); the host-surface probe behind the two interface claims below is recorded in `docs/evidence/host-probe-0.3.0-rc.1-tool-surface.json` |
-| `0.3.0-rc.2` | `4.2.0` | `1.2.0` | `1.2.0` | yes — `docs/evidence/dsh-0.3.0-rc.2.json` (full acceptance, 25/25 steps, host `hmr` row disabled) |
+| `0.3.0-rc.1` | `4.2.1` | `1.2.1` | `1.2.1` | yes — `docs/evidence/dsh-0.3.0-rc.1.json` (full acceptance, 25/25 steps, host `hmr` row disabled); `docs/evidence/cross-entry-0.3.0-rc.1.json` (cross-entry acceptance, 39/39 steps); the host-surface probe behind the two interface claims below is recorded in `docs/evidence/host-probe-0.3.0-rc.1-tool-surface.json` |
+| `0.3.0-rc.2` | `4.2.1` | `1.2.1` | `1.2.1` | yes — `docs/evidence/dsh-0.3.0-rc.2.json` (full acceptance, 25/25 steps, host `hmr` row disabled) |
+| `0.3.0-rc.3` | `4.2.1` | `1.2.1` | `1.2.1` | yes — `docs/evidence/dsh-0.3.0-rc.3.json` (full acceptance, 27/27 steps, host `hmr` row disabled; includes the rc.3 Standard/Chat tool-visibility and default persistent scoped-REPL PTC contract steps) |
 
-The `0.2.2-rc.1` through `0.2.2-rc.5` hosts and both `0.3.0-rc.*` hosts additionally run the experience-driven acceptance
+The `0.2.2-rc.1` through `0.2.2-rc.5` hosts and all three `0.3.0-rc.*` hosts additionally run the experience-driven acceptance
 (`--experience-evolution`, four separate processes over one `$DSH_HOME`): real
 tool failures are recorded by the bundled collector, `evolution_plan` discovers
 the recurring target from that shared experience, a paired baseline/candidate
@@ -490,12 +500,45 @@ The catalogue reader has one test per call site plus the failure shapes
 `test/promoted-consumer.test.mjs`,
 `test/promoted-consumer-real-tree-boundary.test.mjs`).
 
-The `0.3.0-rc.1` -> `0.3.0-rc.2` delta needs no adapter either: the acceptance
-run records the same module generation on `0.3.0-rc.2` (Cordis `4.2.0`, Include
-`1.2.0`, loader `1.2.0`, `js-yaml` `4.3.3`), and the full 25-step acceptance
-including the four experience phases passes with `doctor-final` `healthy`
-(`docs/evidence/dsh-0.3.0-rc.2.json`). The delta was accepted by the real
+The `0.3.0-rc.1` -> `0.3.0-rc.2` delta needs no adapter either: the `0.3.0`
+acceptance recorded the same module generation on `0.3.0-rc.2` (Cordis `4.2.0`,
+Include `1.2.0`, loader `1.2.0`, `js-yaml` `4.3.3`). The `0.4.0` rerun resolves
+their floating `~4.2.0` / `~1.2.0` ranges to the latest patches `4.2.1` /
+`1.2.1` (whose shipped files are byte-identical to `4.2.0` / `1.2.0` except
+`package.json`); both hosts pass the full 25-step acceptance including the four
+experience phases with `doctor-final` `healthy`
+(`docs/evidence/dsh-0.3.0-rc.1.json`, `docs/evidence/dsh-0.3.0-rc.2.json`). The delta was accepted by the real
 install run, not by a version string.
+
+#### `0.3.0-rc.2` -> `0.3.0-rc.3`: scoped tool exposure, optional working-directory context, and version-only dependency bumps
+
+Verified against the official immutable release
+[`dsh-v0.3.0-rc.3`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3),
+the upstream tag diff between
+[`dsh-v0.3.0-rc.2` and `dsh-v0.3.0-rc.3`](https://github.com/deepseek-ai/deepseek-harness/compare/dsh-v0.3.0-rc.2...dsh-v0.3.0-rc.3)
+(713 changed files, mostly per-package version pins and snapshots), and the
+published npm package contents of both releases. The matching migration guide
+is [docs/upgrade-guide/v0.3.0-rc.2/chat-tools/guide.md](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.3/docs/upgrade-guide/v0.3.0-rc.2/chat-tools/guide.md).
+
+| Package or area | `0.3.0-rc.2` -> `0.3.0-rc.3` | Effect on this bundle and its regression evidence |
+| --- | --- | --- |
+| `@deepseek-ai/dsh-tool-registry-native` | `src/index.ts` adds optional `config.allow: string[]` (`omit` offers all; empty offers none). An allow-list root wraps the native registry so `get(name, scope)` returns `undefined` outside the list and `getAll(scope)` filters every live registration to the allowed names; registrations and inclusions stay live | Standard keeps the deployment root and sees all 12 Evolution tools. Chat mounts its own root with `allow: [web_search, web_fetch]`, so `evolution_*` and `run_code` are absent from scoped reads and the official batch executor returns `UNKNOWN_TOOL` (`ToolNotFoundError`). This bundle only calls official `ctx.tools.register()` and never replaces a root or writes `preset-chat` config, so it cannot widen Chat. `lib/cordis-compat.js#readToolCatalogue(ctx, { scope })` already passes the viewing scope through unchanged and now has an allow-list regression in `test/cordis-compat.test.mjs`. The Desktop task host resolves tools through `ctx.tools.get(name, agent)` after mounting the selected preset; when Chat filters them out it fails closed with `E_DESKTOP_TOOL_UNAVAILABLE` and does not fall through to `run_code` (`test/desktop-task-host.test.mjs`). The rc.3 host probe records Standard: 12 Evolution tools visible and `evolution_plan` executes through the official pipeline; Chat: only the available Web tool(s) listed, Evolution/run_code lookups `undefined`, both direct calls `UNKNOWN_TOOL`, and the shared PTC refusal predicate does **not** match that policy error |
+| Built-in `chat` preset (`@deepseek-ai/dsh-web-app`, `@deepseek-ai/dsh-sdk-preset`) | `presets/chat.patch.yml` adds `optional-working-directory-context` with `required: false`, latest-reminder, and its own `tool-registry-native` with `allow: [web_search, web_fetch]`; persona keeps `includeRuntimeContext: false`. The guide states excluded names return `UNKNOWN_TOOL` and that migration is to start a new Standard-mode session (or set `default: standard` in `sdk-preset`); a profile patch replacing `preset-chat.config.plugins` retains its own list | none of these rows belong to this bundle; it does not edit or replace them. The probe boots the real shipped presets. Tool availability is "when available": in the isolated no-credential acceptance home Chat listed only `web_fetch`, which still satisfies the allow-list restriction. Known host boundary from `@deepseek-ai/dsh-tools` README: a prompt section registered separately with `ctx.systemPrompt.section()` stays while its plugin is loaded even when its tool is restricted (only tool `guidance` follows tool availability); this bundle still registers its Evolution prompt section that way, while all Evolution tool definitions and calls are hidden in Chat |
+| `@deepseek-ai/dsh-working-directory-context` | adds `Config.required` (default `true`); `required: false` makes the `working-directory:current` runtime context optional so `includeRuntimeContext: false` suppresses the routine `Current working directory` line in Chat. A Host-scoped `required: false` still validates the directory; a scoped one leaves validation to the Host | not read or configured by this bundle; no adapter needed. The rc.3 host acceptance does not disable or override these host rows |
+| `@deepseek-ai/dsh-ptc-runtime-node`, `@deepseek-ai/dsh-tool-registry-ptc`, `@deepseek-ai/dsh-tools` | published packages differ from rc.2 only in `package.json`; no runtime/executor/tool source change. Default remains `executionMode: persistent-in-memory` with `replScoped: true` (`scoped-repl`); the official README documents that each call is a separate strict VM Script in one retained context, may redeclare earlier top-level names, and rejects top-level `return` | default runtime behaviour is unchanged and re-proved on rc.3: the rc.3 host acceptance probe uses the built-in `ptc` preset with no `ptc-runtime` config; records `programFormat: "scoped-repl"`, retained state 1 -> 2 -> 3 across calls and a nested failure, two wrapper calls returning `{ logs, sandbox? }` logs-only projections parsed by `ptcWrappedEnvelope`, top-level `return` rejected `CODE_RUN_FAILED` / `Return statement is not allowed here`, nested invalid `evolution_propose` failing `CODE_RUN_FAILED` with no wrapped success, a later wrapper call succeeding in the same retained Agent, and the shared `probePtcProgram()` path succeeding. A real ACP stdio run with the official `tool-registry-ptc` root and the default runtime (isolated home, loopback deterministic model) additionally proved `run_code` is the only model-facing tool, same-session repeated counter + wrapper calls on `read` and the shipped `evolution_history` tool, a missing-file nested failure, recovery, top-level-return rejection, a fresh new session, and `session/resume` in a second process; this local validation is not a committed public evidence file and real T3 ACP/Desktop client acceptance remains with the Lead/parallel acceptance task. Old-host compatibility is pinned by `test/ptc-transport.test.mjs` (legacy `result` envelopes, both refusal wordings, scoped-REPL harness repeated calls/failure/retained state) and the ten older host acceptance runs |
+| `@deepseek-ai/cordis` | `4.2.0` -> `4.2.1`: every shipped file except `package.json` is byte-identical | covered by the existing `^4.0.1` range; no source change or adapter |
+| `@deepseek-ai/cordis-plugin-include` | `1.2.0` -> `1.2.1`: every shipped file except `package.json` is byte-identical; its official parse/serialize exports are unchanged | peer range adds exact `1.2.1` because DSH rc.3 declares `~1.2.1` and resolves it. The installed bundle's promotion phases run on the real `1.2.1` package; `test/release-integrity-version-range.test.mjs` pins the exact range verdicts and `test/promotion-official-include.test.mjs` keeps the Include 1.1/1.2 codec compatibility fixtures |
+| `@deepseek-ai/cordis-plugin-loader`, `dsh-hmr`, `dsh-plugin-manager`, `dsh-storage-domain`, `dsh-storage-json`, `dsh-tools`, `dsh-cua` dependencies | published `cordis-plugin-loader`, `dsh-hmr`, `dsh-plugin-manager`, `dsh-storage-domain`, `dsh-storage-json` differ only in `package.json`. `dsh-tools` differs only in README + `package.json`. `@deepseek-ai/dsh-cua` changes its own config default | loader/hmr/plugin-manager/storage behaviours this bundle reads are unchanged. `lib/` is not edited for rc.3; only `peerDependencies`, version, docs, tests and the acceptance probe change. CUA's `enabled` default flips to `true` on macOS/Windows (it exposes its own `cua`/`cua_run_code` tools where loaded); this bundle neither disables CUA nor changes unrelated user settings, and the isolated acceptance leaves the host default untouched |
+| `@deepseek-ai/dsh-cordis-host-runner` | `src/api-catalog.ts` adds a Host API catalog entry for `appCastOverlays` and typed question-timeout methods; `lib/index.js` regeneration follows | none; this bundle does not call those new APIs, and its recorded surfaces/`runtime.internal-api` still probe the same live Host runners on rc.3 |
+| `@deepseek-ai/dsh-base`, `dsh-web-app`, `dsh-sdk-preset`, `dsh-official-bundles` (rest) | package pins move; only the chat presets above change behavior. Self-hosted CUA default change is documented by the official [CUA default guide](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.3/docs/upgrade-guide/v0.3.0-rc.2/cua-default-enabled/guide.md) | none beyond Chat tool exposure; our profiles/overlays do not patch CUA or other user settings |
+
+No new runtime adapter was required: the actual product-facing fix for rc.3 is
+the exact peer declaration (`@deepseek-ai/dsh`, `@deepseek-ai/dsh-tools`,
+`@deepseek-ai/dsh-cordis-host-runner`, and Include `1.2.1`), plus regression
+coverage proving this bundle follows the host's scoped-root policy instead of
+bypassing it. The doctor derives `SUPPORTED_DSH_VERSIONS` from the manifest, so
+rc.3 is verified instead of `blocked`, and the host-module check accepts the
+shipped Include `1.2.1`.
 
 On the host itself, `docs/evidence/host-probe-0.3.0-rc.1-tool-surface.json` is a
 bounded extract of a read-only probe that ran inside a real `0.3.0-rc.1` boot:
@@ -516,8 +559,13 @@ that the `0.3.0` release installs on that runtime with no exemption — it does
 `0.3.1`, `0.3.2` and `0.3.3` do not add a new Desktop run. The Desktop CLI resolves host modules
 from its own asar-packed runtime, so on that path `host.modules` stays
 `not-evaluated` (`host-package-root-unavailable`) and `host.composition` stays
-`not-evaluated` (profile not fully initialized); the ten
-`docs/evidence/dsh-<host>.json` runs remain the module-level evidence.
+`not-evaluated` (profile not fully initialized); the eleven
+`docs/evidence/dsh-<host>.json` runs remain the module-level evidence. For
+`0.4.0`, real Desktop Standard positive / Chat restriction and real T3 ACP
+default-persistent acceptance are performed by the Lead's isolated on-site
+acceptance (with the private six-plugin evidence kept outside this public
+repository); this repository's `0.3.0-rc.3` host probe is an additional
+isolated module-level check, not a substitute for those real client runs.
 
 <a id="the-upstream-hmr-transaction-gap-on-022-rc1"></a>
 ### The upstream HMR transaction gap on `0.2.2-rc.1` through `0.2.2-rc.5`

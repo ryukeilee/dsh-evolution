@@ -6,6 +6,7 @@
 // keeps its original path.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import {
   PTC_LOG_RECORD_PREFIX,
   PTC_WRAPPED_VALUE,
@@ -324,4 +325,114 @@ test('the wrapper envelope is unwrapped only through its sentinel', () => {
     ptcWrappedEnvelope({ logs: [], result: { [PTC_WRAPPED_VALUE]: { result: { logs: [] } } } }),
     { [PTC_WRAPPED_VALUE]: { result: { logs: [] } } },
   );
+});
+
+/**
+ * Minimal model of the shipped default persistent-in-memory scoped REPL:
+ * one retained VM context, every call compiled as a fresh async function body
+ * (so each call owns its lexical declarations), no top-level return, captured
+ * `inspect` output per call, and a thrown program rejects without resetting
+ * the retained context. This is a unit harness; the real rc.3 runtime is
+ * exercised by scripts/acceptance/probes/rc3-contract-probe.mjs.
+ */
+function createPersistentScopedRepl() {
+  let output = [];
+  const sandbox = {
+    inspect: (text) => { output.push(String(text) + '\n'); },
+    console: { log: (...parts) => { output.push(parts.map(String).join(' ') + '\n'); } },
+  };
+  const context = vm.createContext(sandbox);
+  return async function run(code, tools) {
+    if (/^\s*return\b/m.test(code)) throw new SyntaxError('Illegal return statement');
+    output = [];
+    try {
+      const evaluate = vm.runInContext(`(async function (tools) {\n${code}\n})`, context, { filename: '.ptc-repl-test.js' });
+      const value = await evaluate(tools);
+      return { logs: [...output], value };
+    } catch (error) {
+      if (error && typeof error === 'object') error.capturedLogs = [...output];
+      throw error;
+    }
+  };
+}
+
+test('the wrapper works across repeated default persistent scoped-REPL calls and after a failure', async () => {
+  const runCode = createPersistentScopedRepl();
+  const program = ptcKernelCallProgram('evolution_runtime_inspect', {});
+  // Statement-only body: no top-level return and no top-level lexical
+  // declaration that a plain REPL could reject on a second call.
+  assert.equal(/^\s*return\b/m.test(program), false);
+  assert.equal(/^(?:const|let|var|class|function)\b/m.test(program), false);
+  const calls = [];
+  const tools = {
+    evolution_runtime_inspect: async (args) => {
+      calls.push(args);
+      return { ok: true, call: calls.length, receivedKeys: Object.keys(args) };
+    },
+  };
+  // Retained state in the context advances across runs independently of the
+  // wrapper's per-call async IIFE.
+  const bump = 'globalThis.__probeCount = (globalThis.__probeCount || 0) + 1; inspect(globalThis.__probeCount);';
+  assert.equal((await runCode(bump, tools)).logs.join('').trim(), '1');
+  const first = await runCode(program, tools);
+  assert.deepEqual(ptcWrappedEnvelope({ logs: first.logs, sandbox: { mode: 'workspace-write' } }), {
+    [PTC_WRAPPED_VALUE]: { ok: true, call: 1, receivedKeys: [] },
+  });
+  // A second call in the same context with different arguments returns a
+  // distinct value through its own tagged record, with no completion envelope.
+  const secondProgram = ptcKernelCallProgram('evolution_runtime_inspect', { label: 'second' });
+  const second = await runCode(secondProgram, tools);
+  assert.equal(second.value, undefined, 'discardCompletion hosts keep no completion value');
+  assert.deepEqual(ptcWrappedEnvelope({ logs: second.logs }), {
+    [PTC_WRAPPED_VALUE]: { ok: true, call: 2, receivedKeys: ['label'] },
+  });
+  // Failure semantics: a nested tool rejection fails the program, emits no
+  // tagged success record, and leaves the retained context usable.
+  let failure;
+  try {
+    await runCode(ptcKernelCallProgram('evolution_propose', {}), {
+      evolution_propose: async () => { throw new Error('nested tool rejected'); },
+    });
+  } catch (error) { failure = error; }
+  assert.ok(failure, 'a rejected nested tool must reject the wrapper program');
+  assert.equal(ptcWrappedEnvelope({ logs: failure.capturedLogs ?? [] }), null, 'a failed program must not carry a wrapped success');
+  const afterFailure = await runCode(program, tools);
+  assert.deepEqual(ptcWrappedEnvelope({ logs: afterFailure.logs }), {
+    [PTC_WRAPPED_VALUE]: { ok: true, call: 3, receivedKeys: [] },
+  });
+  assert.equal((await runCode('inspect(globalThis.__probeCount);', tools)).logs.join('').trim(), '1');
+  // The same context allows a top-level lexical name to be declared again
+  // (scoped REPL), while a top-level return is rejected; the wrapper itself
+  // never relies on either behaviour because its only top-level statement is
+  // the awaited async IIFE.
+  const lexical = 'const value = 41; inspect(value + 1);';
+  assert.equal((await runCode(lexical, tools)).logs.join('').trim(), '42');
+  assert.equal((await runCode(lexical, tools)).logs.join('').trim(), '42');
+  await assert.rejects(runCode('return { ok: true };', tools), /return/i);
+  const stillUsable = await runCode(secondProgram, tools);
+  assert.deepEqual(ptcWrappedEnvelope({ logs: stillUsable.logs }), {
+    [PTC_WRAPPED_VALUE]: { ok: true, call: 4, receivedKeys: ['label'] },
+  });
+});
+
+test('the shared probe program is statement-only and survives repeated default scoped-REPL calls', async () => {
+  const { probePtcProgram } = await import('../lib/orchestrator.js');
+  const program = probePtcProgram({ name: 'evolution_history', arguments: '{"limit":1}' });
+  assert.equal(/^\s*return\b/m.test(program), false);
+  assert.equal(/^(?:const|let|var|class|function)\b/m.test(program), false);
+  const runCode = createPersistentScopedRepl();
+  const tools = { evolution_history: async (args) => ({ ok: true, limit: args.limit }) };
+  const first = await runCode(program, tools);
+  assert.deepEqual(ptcWrappedEnvelope({ logs: first.logs }), {
+    [PTC_WRAPPED_VALUE]: true, ok: true, value: { ok: true, limit: 1 },
+  });
+  const second = await runCode(program, tools);
+  assert.deepEqual(ptcWrappedEnvelope({ logs: second.logs }), {
+    [PTC_WRAPPED_VALUE]: true, ok: true, value: { ok: true, limit: 1 },
+  });
+  // A missing binding fails the program before any tool outcome is recorded.
+  let failure;
+  try { await runCode(probePtcProgram({ name: 'missing_probe_tool', arguments: '{}' }), tools); } catch (error) { failure = error; }
+  assert.ok(failure);
+  assert.equal(ptcWrappedEnvelope({ logs: failure.capturedLogs ?? [] }), null);
 });

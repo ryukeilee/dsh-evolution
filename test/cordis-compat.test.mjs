@@ -576,6 +576,36 @@ test('the caller scope and the legacy ToolSet are passed through unchanged', () 
   assert.equal(modernCalls, 0, 'a refused ToolSet never reaches the registry');
 });
 
+test('an rc.3 native allow-list root narrows scoped reads without declaring the catalogue unreadable', () => {
+  // DSH 0.3.0-rc.3's tool-registry-native accepts config.allow and filters the
+  // live registrations per viewing scope: Standard sees the plugin tools, the
+  // built-in Chat root only admits web_search/web_fetch. The reader must pass
+  // the scope through and return exactly that scoped view; the unscoped
+  // deployment read (used by the doctor) still sees every registration.
+  const all = [
+    ...fullDefinitions(),
+    { name: 'evolution_plan', description: 'plugin tool', parameters: { type: 'object', properties: {} } },
+    { name: 'web_search', description: 'web search', parameters: { type: 'object', properties: {} } },
+    { name: 'web_fetch', description: 'web fetch', parameters: { type: 'object', properties: {} } },
+  ];
+  const chatScope = { preset: 'chat' };
+  const standardScope = { preset: 'standard' };
+  const allow = new Set(['web_search', 'web_fetch']);
+  const root = {
+    get: (name, scope) => (scope === chatScope && !allow.has(name) ? undefined : all.find((tool) => tool.name === name)),
+    getAll: (scope) => (scope === chatScope ? all.filter((tool) => allow.has(tool.name)) : all),
+  };
+  const ctx = { tools: root };
+  assert.deepEqual(readToolCatalogue(ctx, { scope: chatScope }).tools.map((tool) => tool.name), ['web_search', 'web_fetch']);
+  assert.deepEqual(readToolCatalogue(ctx, { scope: standardScope }).tools.map((tool) => tool.name),
+    ['alpha_tool', 'beta_tool', 'gamma_tool', 'evolution_plan', 'web_search', 'web_fetch']);
+  assert.equal(readToolCatalogue(ctx).tools.some((tool) => tool.name === 'evolution_plan'), true);
+  assert.equal(root.get('evolution_plan', chatScope), undefined);
+  assert.equal(root.get('evolution_plan', standardScope)?.name, 'evolution_plan');
+  assert.equal(toolCatalogueReadable(ctx, { scope: chatScope }), true);
+  assert.equal(toolCatalogueReadable(ctx, { scope: standardScope }), true);
+});
+
 test('both host generations produce the same projection, in the host order', () => {
   const legacy = readToolCatalogue(catalogueHost({ schemas: () => catalogueDefinitions().map(legacyProjection) }));
   const modern = readToolCatalogue(catalogueHost({ getAll: () => fullDefinitions() }));

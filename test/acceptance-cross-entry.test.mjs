@@ -46,6 +46,30 @@ test('run-host-acceptance documents --cross-entry and refuses it on older hosts'
   assert.match(refused.stderr, /refusing to run: --cross-entry/);
 });
 
+test('run-host-acceptance admits the rc.3 host to the experience-evolution and cross-entry capability gates', () => {
+  // The gate is a capability allow-list, not a version rank: 0.3.0-rc.3 has
+  // the official batch executor and Include consumer and runs the extra rc.3
+  // session-boundary contract probe. It must pass both guards and fail only
+  // later because this invocation names no tarball.
+  const missing = path.join(os.tmpdir(), `dsh-rc3-gate-missing-${process.pid}.tgz`);
+  for (const flag of ['--experience-evolution', '--cross-entry']) {
+    const admitted = runNode([runHost, '--host', '0.3.0-rc.3', flag, '--tarball', missing]);
+    assert.equal(admitted.status, 2, `${admitted.stdout}${admitted.stderr}`);
+    assert.match(admitted.stderr, /missing tarball/);
+    assert.doesNotMatch(admitted.stderr, /refusing to run/);
+  }
+});
+
+test('run-host-acceptance runs the rc.3 contract probe only on the declared rc.3 contract host', () => {
+  const source = fs.readFileSync(runHost, 'utf8');
+  assert.match(source, /const RC3_CONTRACT_HOSTS = Object\.freeze\(\['0\.3\.0-rc\.3'\]\)/);
+  assert.match(source, /if \(RC3_CONTRACT_HOSTS\.includes\(options\.host\)\)/);
+  assert.match(source, /path\.join\(PROBES, 'rc3-contract-probe\.mjs'\)/);
+  assert.match(source, /record\('tool-visibility-standard-chat'/);
+  assert.match(source, /record\('ptc-default-persistent-scoped-repl'/);
+  assert.equal(fs.existsSync(path.join(acceptance, 'probes', 'rc3-contract-probe.mjs')), true);
+});
+
 test('existing acceptance call sites keep the original bootProbe form', () => {
   const source = fs.readFileSync(runHost, 'utf8');
   // The flag must be opt-in: the pre-existing steps call bootProbe with exactly

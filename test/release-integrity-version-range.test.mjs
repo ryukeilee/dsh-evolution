@@ -70,6 +70,8 @@ test('the declared DSH host range accepts exactly the verified hosts', () => {
   for (const version of ['0.2.0-rc.3', '0.2.1-alpha.2', '0.2.1-rc.1', '0.2.1-rc.3', '0.1.9', '0.3.0', '1.0.0', '0.2.0']) {
     assert.equal(satisfiesRange(version, range), false, `${version} is not a verified host and must not satisfy ${range}`);
   }
+  assert.equal(satisfiesRange('0.3.0-rc.3', range), true);
+  assert.equal(satisfiesRange('0.3.0-rc.4', range), false);
   // Build metadata is ignored by semver precedence and by the range itself; the
   // exact-host verdict is a separate fact the doctor keeps in evidence.
   assert.equal(satisfiesRange(`${pin.verifiedHosts[0]}+unverified`, range), true);
@@ -86,8 +88,11 @@ test('the declared module ranges keep their current verdicts', () => {
   // DSH 0.3.0-rc.1 installs the 1.2.0 entry-YAML surface; only the exact release
   // that was exercised is declared, so a later patch is reported instead of assumed.
   assert.equal(satisfiesRange('1.2.0', include), true);
+  // DSH 0.3.0-rc.3 declares Include ~1.2.1; its published lib/ is byte-identical
+  // to 1.2.0 (only package.json changed), so the exact new version is declared.
+  assert.equal(satisfiesRange('1.2.1', include), true);
   assert.equal(satisfiesRange('1.2.0-rc.1', include), false);
-  assert.equal(satisfiesRange('1.2.1', include), false);
+  assert.equal(satisfiesRange('1.2.2', include), false);
 
   const cordis = peers['@deepseek-ai/cordis'];
   assert.equal(satisfiesRange('4.0.1', cordis), true);
@@ -96,6 +101,9 @@ test('the declared module ranges keep their current verdicts', () => {
   assert.equal(satisfiesRange('4.0.5-alpha.1', cordis), true);
   assert.equal(satisfiesRange('4.0.5-alpha.2', cordis), true);
   assert.equal(satisfiesRange('4.0.5-alpha.3', cordis), false);
+  // 0.3.0-rc.3 resolves Cordis 4.2.1; its published lib/ differs from 4.2.0
+  // only in package.json, and the existing ^4.0.1 range already covers it.
+  assert.equal(satisfiesRange('4.2.1', cordis), true);
   assert.equal(satisfiesRange('5.0.0', cordis), false);
   assert.equal(satisfiesRange('4.0.0', cordis), false);
 
@@ -110,7 +118,8 @@ test('the declared module ranges keep their current verdicts', () => {
     assert.equal(satisfiesRange('0.2.0-rc.3', peers[name]), false, name);
     assert.equal(satisfiesRange('0.3.0-rc.1', peers[name]), true, name);
     assert.equal(satisfiesRange('0.3.0-rc.2', peers[name]), true, name);
-    assert.equal(satisfiesRange('0.3.0-rc.3', peers[name]), false, name);
+    assert.equal(satisfiesRange('0.3.0-rc.3', peers[name]), true, name);
+    assert.equal(satisfiesRange('0.3.0-rc.4', peers[name]), false, name);
   }
 
   // The host releases are declared exactly: the range admits the candidate this
@@ -118,7 +127,8 @@ test('the declared module ranges keep their current verdicts', () => {
   const dsh = peers['@deepseek-ai/dsh'];
   assert.equal(satisfiesRange('0.3.0-rc.1', dsh), true);
   assert.equal(satisfiesRange('0.3.0-rc.2', dsh), true);
-  assert.equal(satisfiesRange('0.3.0-rc.3', dsh), false);
+  assert.equal(satisfiesRange('0.3.0-rc.3', dsh), true);
+  assert.equal(satisfiesRange('0.3.0-rc.4', dsh), false);
   assert.equal(satisfiesRange('0.3.0', dsh), false);
 });
 
