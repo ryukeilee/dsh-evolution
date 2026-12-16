@@ -1335,6 +1335,74 @@ function repairPlan() {
   };
 }
 
+test('the public tool schema admits a multi-check context-policy plan with structured answers', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'desktop-client-multi-schema-'));
+  try {
+    const { tool } = mount(home);
+    const verification = tool.parameters.properties.plan.properties.verification;
+    assert.ok(verification.properties.functionalChecks, 'verification.functionalChecks is missing from the public schema');
+    assert.deepEqual(verification.properties.functionalChecks.items.properties.tool.enum, ['read', 'glob', 'grep']);
+    assert.ok(verification.properties.task.properties.answers, 'verification.task.answers is missing from the public schema');
+
+    const values = { 'a.txt': 'VALUE-A', 'b.txt': 'VALUE-B', 'c.txt': 'VALUE-C' };
+    const plan = {
+      proposal: {
+        why: 'Complete three truncated reads and report the exact filename-to-value mapping.',
+        target: 'plugin:complete-three-reads',
+        impactScope: ['acp'],
+        successMetrics: ['all three files answer correctly'],
+        improvement: 'context-policy',
+        benefitModel: { kind: 'workflow' },
+      },
+      composition: {
+        name: 'complete-three-reads',
+        purpose: 'Complete three read results.',
+        code: { host: 'return { name: "complete-three-reads", apply() {} };' },
+      },
+      verification: {
+        observations: 2,
+        task: {
+          id: 'read-three-lines',
+          prompt: 'Read a.txt b.txt c.txt and output one JSON object mapping filenames to exact values.',
+          expect: JSON.stringify(Object.values(values)),
+          runs: 3,
+          answers: values,
+        },
+        functionalChecks: Object.entries(values).map(([file, value]) => ({
+          tool: 'read',
+          arguments: { file_path: file, offset: 1, limit: 1 },
+          resultPath: ['lines', '0', 'text'],
+          expected: value,
+        })),
+      },
+      requestedTargetProfiles: ['acp'],
+    };
+    assert.deepEqual(validateJsonSchemaValue(tool.parameters, { action: 'delegate', plan }, 'args'), []);
+    const request = {
+      schemaVersion: SCHEMA_VERSION,
+      protocol: PROTOCOL_VERSION,
+      taskId: 'desktop-task-multi-1',
+      createdAt: new Date().toISOString(),
+      requester: { profile: 'acp' },
+      plan,
+    };
+    assert.equal(validateTaskRequest(request).ok, true);
+
+    // The legacy single-check shape remains expressible by the same schema.
+    const single = structuredClone(plan);
+    delete single.verification.functionalChecks;
+    single.verification.functionalCheck = {
+      tool: 'read',
+      arguments: { file_path: 'a.txt', offset: 1, limit: 1 },
+      resultPath: ['lines', '0', 'text'],
+      expected: 'VALUE-A',
+    };
+    assert.deepEqual(validateJsonSchemaValue(tool.parameters, { action: 'delegate', plan: single }, 'args'), []);
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
 test('the public tool schema admits the declared repair plan the protocol accepts', async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'desktop-client-repair-schema-'));
   try {
