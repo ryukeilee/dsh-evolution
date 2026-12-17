@@ -163,7 +163,7 @@ repair 的收益只建在正确性上，所以门禁在八项无条件证据与�
   重放（不偷偷退化为只检查第一项）。状态投影只保留 label/tool/matched/结果 sha256/长度（集合投影
   为数组），不保留工具输出正文。
 - 工具形态计划声明的 `verification.workload` 使用同一套内核义务边界：完整样本与 workload 步骤
-  （顺序、目标/对照工具、参数、`resultPath`、期望值及观察次数）在 promotion 前绑定并持久化，健康
+  （顺序、目标/对照工具、参数、`resultPath`、期望值、repetitions 及观察次数）在 promotion 前绑定并持久化；现场与恢复按声明 repetitions 重复完整步骤顺序，而 samples 每次观察只执行一次，健康
   观测同样不能满足。重启恢复只重放同一候选验证，不重跑 baseline、measure 或 promotion；描述符缺失、
   被篡改或绑定不符时保守停止。只有宿主自行识别的工具管线无结果或超时进入 `verificationPending`
   暂不可验证状态（unavailable），不计观察次数、不提交观测、不产生失败记忆或回归结论；候选抛错、缺工具、

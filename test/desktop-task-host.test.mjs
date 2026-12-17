@@ -107,6 +107,20 @@ function statsTool(calls, name) {
   } };
 }
 
+function expectedWorkloadObservationCalls(planValue) {
+  const calls = [];
+  for (const sample of planValue.verification.samples) {
+    calls.push({ tool: planValue.verification.targetTool, arguments: structuredClone(sample.arguments ?? {}) });
+  }
+  const { steps, repetitions } = planValue.verification.workload;
+  for (let repetition = 0; repetition < repetitions; repetition += 1) {
+    for (const step of steps) {
+      calls.push({ tool: step.candidateName ?? step.name, arguments: structuredClone(step.arguments) });
+    }
+  }
+  return calls;
+}
+
 function candidateCtx(kernel, planValue, toolCalls) {
   const ctx = fakeCtx(kernel, planValue, { official_stats: statsTool(toolCalls, 'official_stats') });
   const originalGet = ctx.tools.get.bind(ctx.tools);
@@ -1910,8 +1924,21 @@ test('Desktop workload mounts the official preset, executes baseline before Tria
     return { scenarioId: 'paired-stats', scenarioDigest: 'sha256:paired', comparison: { benefit: true, workload: { sufficient: true } } };
   } });
   let mounted = false;
-  kernel.tools.set('official_stats', { execute: async () => ({ characters: 3, lines: 1 }) });
+  const toolCalls = [];
+  kernel.tools.set('official_stats', { execute: async (args) => {
+    toolCalls.push({ tool: 'official_stats', arguments: structuredClone(args) });
+    return { characters: args.text.length, lines: args.text.split('\n').length };
+  } });
   const ctx = fakeCtx(kernel, plan);
+  const originalGet = ctx.tools.get.bind(ctx.tools);
+  ctx.tools.get = (name) => {
+    const tool = originalGet(name);
+    if (!tool) return tool;
+    return { execute: async (args, exec) => {
+      if (name === plan.tool) toolCalls.push({ tool: name, arguments: structuredClone(args) });
+      return tool.execute(args, exec);
+    } };
+  };
   const scoped = {};
   ctx.get = (name) => name === 'agentPresets' ? {
     resolve: async () => ({ id: 'official-default' }),
@@ -1942,12 +1969,21 @@ test('Desktop workload mounts the official preset, executes baseline before Tria
   assert.equal(confirmed.args.canaryVerification.workload.samples.length, 2);
   assert.equal(confirmed.args.canaryVerification.workload.steps.length, 2);
   assert.equal(state.canaryVerification.kernel.kind, 'candidate-workload');
+  assert.equal(state.canaryVerification.workload.repetitions, 5);
   const observations = kernel.calls.filter((row) => row.name === 'evolution_canary_observe');
   assert.ok(observations.length >= 2);
   assert.ok(observations.every((row) => row.args.verificationKind === 'workload'));
   assert.ok(observations.every((row) => row.args.evidence.workloadCheck?.matched === true
     && /^[a-f0-9]{64}$/.test(row.args.evidence.workloadCheck.bindingDigest)));
   assert.equal(JSON.stringify(observations).includes('"text"'), false, 'the claim never persists raw workload arguments or outputs');
+  const trialCalls = expectedWorkloadObservationCalls(plan.plan).slice(0, plan.plan.verification.samples.length);
+  const observationCalls = expectedWorkloadObservationCalls(plan.plan);
+  assert.deepEqual(toolCalls, [
+    ...trialCalls,
+    ...observationCalls,
+    ...observationCalls,
+  ], 'the live canary executes samples once and every workload repetition in order for each observation');
+  assert.equal(observationCalls.length, plan.plan.verification.samples.length + 5 * plan.plan.verification.workload.steps.length);
 });
 
 test('a restarted workload canary replays the complete candidate verification in either crash window', async (t) => {
@@ -1975,18 +2011,19 @@ test('a restarted workload canary replays the complete candidate verification in
     assert.equal(state.error, null);
     assert.equal(state.verificationPending ?? null, null);
     assert.equal(kernel.calls.filter((row) => row.name === 'evolution_probe').length, 0, 'replay never re-runs the baseline probe');
-    assert.deepEqual(toolCalls.slice(0, 4), [
-      { tool: plan.tool, arguments: { text: 'abc' } },
-      { tool: plan.tool, arguments: { text: 'a\nb' } },
-      { tool: plan.tool, arguments: { text: 'abc' } },
-      { tool: 'official_stats', arguments: { text: 'a\nb' } },
-    ], 'each observation replays samples then workload steps in plan order');
-    assert.equal(toolCalls.length, 8, 'two required observations replay the full candidate verification twice');
+    const expectedObservationCalls = expectedWorkloadObservationCalls(plan.plan);
+    assert.equal(expectedObservationCalls.length, 12, 'samples plus five repetitions of both workload steps');
+    assert.deepEqual(toolCalls.slice(0, expectedObservationCalls.length), expectedObservationCalls,
+      'each observation replays samples once then every workload repetition in plan order');
+    assert.deepEqual(toolCalls.slice(expectedObservationCalls.length), expectedObservationCalls,
+      'the second observation repeats the complete rounds with the same tools and arguments');
+    assert.equal(toolCalls.length, expectedObservationCalls.length * 2,
+      'two required observations replay the full candidate verification twice');
     const observations = kernel.calls.filter((row) => row.name === 'evolution_canary_observe');
     assert.equal(observations.length, 2);
     assert.ok(observations.every((row) => row.args.verificationKind === 'workload'));
     assert.ok(observations.every((row) => row.args.evidence.workloadCheck.bindingDigest === normalized.bindingDigest));
-    assert.equal(JSON.stringify(observations).includes('abc'), false, 'replayed evidence stays body-free');
+    assert.equal(JSON.stringify(observations).includes('"text"'), false, 'replayed evidence stays body-free');
   }
 });
 
@@ -2083,6 +2120,10 @@ test('live workload verification pipeline no-result and timeout stay canary-obse
     assert.equal(observations.length, 2, 'only the two real successful observations count');
     assert.ok(observations.every((row) => row.args.verificationKind === 'workload'));
     assert.equal(kernel.state.workloadObservations, 2);
+    const expectedObservationCalls = expectedWorkloadObservationCalls(plan.plan);
+    const trialCalls = expectedObservationCalls.slice(0, plan.plan.verification.samples.length);
+    assert.deepEqual(toolCalls, [...trialCalls, ...expectedObservationCalls, ...expectedObservationCalls],
+      'the restarted canary repeats every declared workload repetition after the unavailable attempt');
   }
 });
 
@@ -2138,7 +2179,10 @@ test('restart workload pipeline no-result and timeout keep the pending obligatio
     assert.equal(observations.length, 2);
     assert.ok(observations.every((row) => row.args.verificationKind === 'workload'));
     assert.equal(kernel.state.workloadObservations, 2);
-    assert.equal(toolCalls.length, 8, 'the eventual success replays the full verification for each observation');
+    const expectedObservationCalls = expectedWorkloadObservationCalls(plan.plan);
+    assert.deepEqual(toolCalls, [...expectedObservationCalls, ...expectedObservationCalls],
+      'the eventual success replays every workload repetition for each observation');
+    assert.equal(toolCalls.length, 24);
   }
 });
 
@@ -2200,6 +2244,61 @@ test('restart functional verification pipeline no-result and timeout stay pendin
     assert.equal(observations.length, 1);
     assert.equal(observations[0].args.verificationKind, 'functional');
   }
+});
+
+test('a wrong value in a later live workload repetition rolls back with bound failure evidence', async (t) => {
+  const home = temporary(t);
+  const plan = workloadPlanFor();
+  let promoted = false;
+  let canaryCandidateCalls = 0;
+  const kernel = fakeKernel();
+  kernel.tools.set('evolution_probe', { execute: async (args) => {
+    kernel.calls.push({ name: 'evolution_probe', args });
+    return { scenarioId: 'paired-stats', scenarioDigest: 'sha256:paired', comparison: { benefit: true, workload: { sufficient: true } } };
+  } });
+  const basePromote = kernel.tools.get('evolution_promote').execute;
+  kernel.tools.set('evolution_promote', { execute: async (args) => {
+    const result = await basePromote(args);
+    if (args.confirmation === true) promoted = true;
+    return result;
+  } });
+  const toolCalls = [];
+  const ctx = fakeCtx(kernel, plan, { official_stats: statsTool(toolCalls, 'official_stats') });
+  const originalGet = ctx.tools.get.bind(ctx.tools);
+  ctx.tools.get = (name) => {
+    if (name === plan.tool) {
+      if (!kernel.state.candidateVisible) return null;
+      return { execute: async (args) => {
+        toolCalls.push({ tool: plan.tool, arguments: structuredClone(args) });
+        if (promoted) {
+          canaryCandidateCalls += 1;
+          if (canaryCandidateCalls === 4) return { characters: 99, lines: 1 };
+        }
+        return { characters: args.text.length, lines: args.text.split('\n').length };
+      } };
+    }
+    return originalGet(name);
+  };
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, toolTimeoutMs: 1000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId);
+  const failed = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(failed.error.code, 'E_DESKTOP_CANARY_REGRESSION');
+  assert.deepEqual(failed.revert, { ok: true, status: 'last-known-good' });
+  assert.equal(canaryCandidateCalls, 4, 'two canary samples and one target step in the first repetition precede the second repetition mismatch');
+  assert.deepEqual(toolCalls.map((entry) => entry.tool), [
+    plan.tool, plan.tool, // trial samples
+    plan.tool, plan.tool, // canary samples
+    plan.tool, 'official_stats', // first repetition
+    plan.tool, // second repetition target mismatches before its control
+  ]);
+  const regression = kernel.calls.filter((row) => row.name === 'evolution_canary_observe' && row.args.metricRegression === true);
+  assert.equal(regression.length, 1);
+  assert.equal(regression[0].args.verificationKind, 'workload');
+  assert.equal(regression[0].args.evidence.workloadCheck.matched, false);
+  assert.match(regression[0].args.evidence.workloadCheck.bindingDigest, /^[a-f0-9]{64}$/);
 });
 
 test('a missing candidate tool during canary stays a measured regression, not unavailable', async (t) => {

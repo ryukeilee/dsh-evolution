@@ -137,7 +137,7 @@ Stable、Rollback 仍然只存在于 Desktop 进程**；ACP 侧没有 orchestrat
   两侧共用输入和验收条件。measure 从真实调用派生正确性、成功率、失败率、耗时与返回字节，不采信自报收益。
   至少五轮、多个用例、稳定 control 与已知宿主身份才有足够证据；无收益、退化或证据不足在请求批准前停止。
   `samples` 单独只算能力自测。工具形态的 workload 在晋升前把完整的候选样本与工作负载步骤绑定为内核 Canary 义务；
-  重启后的健康观测不能替代它，宿主会按原顺序、工具、参数与期望值重放，缺少或有篡改时保守停止。隔离实验结果不能声明为生产收益。
+  重启后的健康观测不能替代它，宿主会按原 repetitions 轮、每轮按声明步骤顺序及原工具、参数与期望值重放，缺少或有篡改时保守停止。隔离实验结果不能声明为生产收益。
   契约、成本预算与证据边界见 [Desktop 工作流对照证据](docs/desktop-workflow-benefit.md)。
 - **Desktop 未运行时自动启动官方应用。** 客户端读取 Desktop host 原子写入的 `host.json`（pid/instanceId/
   协议版本），未就绪时按官方 macOS 应用路径启动正式 DeepSeek Harness；Electron 单实例锁保证不会出现第二个

@@ -846,14 +846,11 @@ test('a mismatched workload canary claim rolls back and records negative learnin
   assert.ok(memory.some((entry) => entry.status === 'active'), 'the regression is recorded as durable failure learning');
 });
 
-function workloadCanaryPlan(toolName, { lateMismatch = false } = {}) {
+function workloadCanaryPlan(toolName) {
   const steps = [
     { name: 'official_stats', candidateName: toolName, role: 'target', arguments: { text: 'abc' }, resultPath: ['characters'], expected: 3 },
     { name: 'official_stats', role: 'control', arguments: { text: 'a\nb' }, expected: { characters: 3, lines: 2 } },
   ];
-  if (lateMismatch) {
-    steps.push({ name: 'official_stats', role: 'control', arguments: { text: 'zz' }, expected: { characters: 99, lines: 1 } });
-  }
   return {
     proposal: {
       why: 'deterministic workload canary', target: TARGET, impactScope: ['test'],
@@ -878,6 +875,20 @@ function workloadDescriptorForTest(plan) {
     repetitions: plan.verification.workload.repetitions,
     steps: plan.verification.workload.steps,
   };
+}
+
+function expectedWorkloadCallsForTest(plan) {
+  const calls = [];
+  for (const sample of plan.verification.samples) {
+    calls.push({ tool: plan.verification.targetTool, arguments: structuredClone(sample.arguments ?? {}) });
+  }
+  const { steps, repetitions } = plan.verification.workload;
+  for (let repetition = 0; repetition < repetitions; repetition += 1) {
+    for (const step of steps) {
+      calls.push({ tool: step.candidateName ?? step.name, arguments: structuredClone(step.arguments) });
+    }
+  }
+  return calls;
 }
 
 function publicWorkloadObligation(normalized) {
@@ -918,16 +929,26 @@ async function writeHostTask(home, taskId, plan, normalized, phase = 'canary-obs
   }));
 }
 
-function kernelHostContext(core, planValue, { toolCalls, failModeRef = { value: null } } = {}) {
+function kernelHostContext(core, planValue, {
+  toolCalls, canaryCalls, failModeRef = { value: null }, candidateExecute = null, controlExecute = null,
+} = {}) {
   const invoke = (exec) => ({
     agent: { id: exec?.agent?.id ?? 'unknown' },
     signal: exec?.signal ?? new AbortController().signal,
   });
+  const stats = (args) => ({ characters: args.text.length, lines: args.text.split('\n').length });
+  const instrument = (name, execute) => ({ execute: async (args, exec) => {
+    toolCalls?.push({ tool: name, arguments: structuredClone(args) });
+    return execute(args, exec);
+  } });
   const tools = new Map([
-    ['evolution_canary_observe', { execute: (args, exec) => core.observeCanary(args, invoke(exec)) }],
+    ['evolution_canary_observe', { execute: (args, exec) => {
+      canaryCalls?.push(structuredClone(args));
+      return core.observeCanary(args, invoke(exec));
+    } }],
     ['evolution_revert', { execute: (args, exec) => core.revert(args, invoke(exec)) }],
-    [planValue.verification.targetTool, statsTool(toolCalls, planValue.verification.targetTool)],
-    ['official_stats', statsTool(toolCalls, 'official_stats')],
+    [planValue.verification.targetTool, instrument(planValue.verification.targetTool, candidateExecute ?? stats)],
+    ['official_stats', instrument('official_stats', controlExecute ?? stats)],
   ]);
   const ctx = {
     logger: { warn() {} },
@@ -962,6 +983,36 @@ async function seedWorkloadJournal(env, verification, observations = []) {
   journal.canary.startupVerified = observations.length > 0;
   await writeJournal(env.paths, journal);
   return journal;
+}
+
+async function prepareRestartWorkloadScenario(t, options = {}) {
+  const env = await scene(t, { dshHome: true });
+  const taskId = mintTaskId();
+  const ownerId = `desktop-task-${taskId}`;
+  const toolName = 'stats_tool';
+  const plan = workloadCanaryPlan(toolName);
+  const normalized = normalizeCanaryVerification({ workload: workloadDescriptorForTest(plan), observations: 2 });
+  const journal = await readJournal(env.paths);
+  const composition = await fs.readFile(env.paths.compositionPath, 'utf8');
+  journal.records[0].expectedAfter = createHash('sha256').update(composition).digest('hex');
+  journal.ownerId = ownerId;
+  journal.proposal = { ...journal.proposal, owner: ownerId };
+  journal.canary.verification = {
+    kind: 'candidate-workload', targetTool: toolName,
+    bindingDigest: normalized.bindingDigest, requiredObservations: 2,
+  };
+  await writeJournal(env.paths, journal);
+  const core = orchestratorFor(env);
+  const toolCalls = [];
+  const canaryCalls = [];
+  const ctx = kernelHostContext(core, plan, { toolCalls, canaryCalls, ...options });
+  const host = createDesktopTaskHost(ctx, { dshHome: env.root, scanIntervalMs: 0, settlePollMs: 1 });
+  t.after(() => host.dispose());
+  await writeHostTask(env.root, taskId, plan, normalized, 'canary-observing');
+  await host.internals.recoverPreviousTasks();
+  const state = JSON.parse(await fs.readFile(path.join(taskChannelPaths(env.root).state, `${taskId}.json`), 'utf8'));
+  const receipt = await readEvidenceSnapshot(env.paths.archiveDir, EXPERIMENT);
+  return { env, taskId, toolName, plan, normalized, core, toolCalls, canaryCalls, state, receipt };
 }
 
 test('a partial workload observation resumes without double counting and commits stable', async (t) => {
@@ -1001,7 +1052,10 @@ test('a partial workload observation resumes without double counting and commits
   assert.equal(receipt.canary?.observations?.length, 2, 'the committed partial observation is counted once');
   assert.deepEqual(receipt.canary.observations.map((entry) => entry.barrierId), ['live-1', `${taskId}-resume-workload-1`]);
   assert.ok(receipt.canary.observations.every((entry) => entry.verificationKind === 'workload'));
-  assert.deepEqual(toolCalls.map((entry) => entry.tool), ['stats_tool', 'stats_tool', 'official_stats'], 'the replay executed samples then both workload steps once');
+  const expectedObservationCalls = expectedWorkloadCallsForTest(plan);
+  assert.equal(expectedObservationCalls.length, 1 + 5 * 2, 'samples plus five repetitions of both workload steps');
+  assert.deepEqual(toolCalls, expectedObservationCalls,
+    'the replay executes samples once then every workload repetition in declared order with the same arguments');
   assert.equal(findConclusion(env).best?.decision, 'adopted');
   const memory = orchestratorFor(env).memory.data.entries;
   assert.equal(memory.some((entry) => entry.status === 'active'), false);
@@ -1057,45 +1111,78 @@ test('restart workload pipeline no-result and timeout leave the journal untouche
       && entry.evidence?.workloadCheck?.bindingDigest === normalized.bindingDigest));
     assert.equal(findConclusion(env).best?.decision, 'adopted');
     assert.equal(orchestratorFor(env).memory.data.entries.some((entry) => entry.status === 'active'), false);
-    assert.deepEqual(toolCalls.map((entry) => entry.tool), ['stats_tool', 'stats_tool', 'official_stats', 'stats_tool', 'stats_tool', 'official_stats'], 'the successful restart replays the complete verification for both observations');
+    const expectedObservationCalls = expectedWorkloadCallsForTest(plan);
+    assert.equal(expectedObservationCalls.length, 11);
+    assert.deepEqual(toolCalls, [...expectedObservationCalls, ...expectedObservationCalls],
+      'the successful restart repeats samples once and every workload repetition for both observations');
   }
 });
 
-test('a later workload step mismatch during restart rolls back and records negative learning', async (t) => {
-  const env = await scene(t, { dshHome: true });
-  const taskId = mintTaskId();
-  const ownerId = `desktop-task-${taskId}`;
-  const toolName = 'stats_tool';
-  const plan = workloadCanaryPlan(toolName, { lateMismatch: true });
-  const normalized = normalizeCanaryVerification({ workload: workloadDescriptorForTest(plan), observations: 2 });
-  const journal = await readJournal(env.paths);
-  const composition = await fs.readFile(env.paths.compositionPath, 'utf8');
-  journal.records[0].expectedAfter = createHash('sha256').update(composition).digest('hex');
-  journal.ownerId = ownerId;
-  journal.proposal = { ...journal.proposal, owner: ownerId };
-  journal.canary.verification = {
-    kind: 'candidate-workload', targetTool: toolName,
-    bindingDigest: normalized.bindingDigest, requiredObservations: 2,
-  };
-  await writeJournal(env.paths, journal);
-  const core = orchestratorFor(env);
-  const toolCalls = [];
-  const ctx = kernelHostContext(core, plan, { toolCalls });
-  const host = createDesktopTaskHost(ctx, { dshHome: env.root, scanIntervalMs: 0, settlePollMs: 1 });
-  t.after(() => host.dispose());
-  await writeHostTask(env.root, taskId, plan, normalized, 'canary-observing');
-  await host.internals.recoverPreviousTasks();
-  const state = JSON.parse(await fs.readFile(path.join(taskChannelPaths(env.root).state, `${taskId}.json`), 'utf8'));
+test('a wrong value in a later workload repetition rolls back and records the failed claim evidence', async (t) => {
+  let candidateCalls = 0;
+  const { env, normalized, toolCalls, canaryCalls, state, receipt } = await prepareRestartWorkloadScenario(t, {
+    candidateExecute: (args) => {
+      candidateCalls += 1;
+      return candidateCalls === 4
+        ? { characters: 99, lines: 1 }
+        : { characters: args.text.length, lines: args.text.split('\n').length };
+    },
+  });
   assert.equal(state.phase, 'interrupted');
   assert.equal(state.error.code, 'E_DESKTOP_HOST_LOST');
+  assert.equal(candidateCalls, 4, 'the third repetition target is the fourth candidate call after the sample');
+  assert.deepEqual(toolCalls, [
+    { tool: 'stats_tool', arguments: { text: 'abc' } },
+    { tool: 'stats_tool', arguments: { text: 'abc' } },
+    { tool: 'official_stats', arguments: { text: 'a\nb' } },
+    { tool: 'stats_tool', arguments: { text: 'abc' } },
+    { tool: 'official_stats', arguments: { text: 'a\nb' } },
+    { tool: 'stats_tool', arguments: { text: 'abc' } },
+  ], 'two complete repetitions run before the third repetition target mismatches');
   assert.equal(await exists(path.join(env.paths.promotionStateDir, 'journal.json')), false);
-  const receipt = await readEvidenceSnapshot(env.paths.archiveDir, EXPERIMENT);
   assert.equal(receipt.state, 'rolled-back');
   assert.equal(receipt.decision?.kind, 'regression');
   assert.equal(receipt.rollbackResult?.ok, true);
+  const regressionCall = canaryCalls.at(-1);
+  assert.equal(regressionCall.metricRegression, true);
+  assert.equal(regressionCall.verificationKind, 'workload');
+  assert.equal(regressionCall.evidence.workloadCheck.matched, false);
+  assert.equal(regressionCall.evidence.workloadCheck.bindingDigest, normalized.bindingDigest);
   assert.equal(findConclusion(env).best?.decision, 'regression');
   assert.ok(orchestratorFor(env).memory.data.entries.some((entry) => entry.status === 'active'));
-  assert.equal(toolCalls.length, 4, 'samples and both early workload steps ran before the later mismatch');
+});
+
+test('a wrong value in a later workload step of a later repetition rolls back and records the failed claim evidence', async (t) => {
+  let controlCalls = 0;
+  const { env, normalized, toolCalls, canaryCalls, state, receipt } = await prepareRestartWorkloadScenario(t, {
+    controlExecute: (args) => {
+      controlCalls += 1;
+      return controlCalls === 2
+        ? { characters: 3, lines: 99 }
+        : { characters: args.text.length, lines: args.text.split('\n').length };
+    },
+  });
+  assert.equal(state.phase, 'interrupted');
+  assert.equal(state.error.code, 'E_DESKTOP_HOST_LOST');
+  assert.equal(controlCalls, 2, 'the second repetition control is the second control call');
+  assert.deepEqual(toolCalls, [
+    { tool: 'stats_tool', arguments: { text: 'abc' } },
+    { tool: 'stats_tool', arguments: { text: 'abc' } },
+    { tool: 'official_stats', arguments: { text: 'a\nb' } },
+    { tool: 'stats_tool', arguments: { text: 'abc' } },
+    { tool: 'official_stats', arguments: { text: 'a\nb' } },
+  ], 'the second control step in the second repetition mismatches after the first repetition passed');
+  assert.equal(await exists(path.join(env.paths.promotionStateDir, 'journal.json')), false);
+  assert.equal(receipt.state, 'rolled-back');
+  assert.equal(receipt.decision?.kind, 'regression');
+  assert.equal(receipt.rollbackResult?.ok, true);
+  const regressionCall = canaryCalls.at(-1);
+  assert.equal(regressionCall.metricRegression, true);
+  assert.equal(regressionCall.verificationKind, 'workload');
+  assert.equal(regressionCall.evidence.workloadCheck.matched, false);
+  assert.equal(regressionCall.evidence.workloadCheck.bindingDigest, normalized.bindingDigest);
+  assert.equal(findConclusion(env).best?.decision, 'regression');
+  assert.ok(orchestratorFor(env).memory.data.entries.some((entry) => entry.status === 'active'));
 });
 
 test('a health shape that names the component failed rolls back', async (t) => {
