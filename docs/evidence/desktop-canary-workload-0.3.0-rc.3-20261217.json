@@ -1,7 +1,7 @@
 {
   "kind": "desktop-canary-workload-acceptance",
   "ok": true,
-  "scope": "isolated temporary DSH_HOME and Electron user-data-dir; fixture task evidence bound to the real host/source; official installer; real Desktop app, task host, Evolution kernel and shared experience store",
+  "scope": "isolated temp DSH_HOME + temp Electron user-data-dir; fixture task evidence; real Desktop, task host and kernel",
   "steps": [
     "desktop-profile-initialized",
     "official-installer-applied",
@@ -9,14 +9,20 @@
     "desktop-hard-killed-during-canary",
     "restart-replayed-workload-to-stable"
   ],
+  "verifiedSourceCommit": "84d6eb221b5173da6bc0ca76fcc713118c45b34e",
   "tarball": {
     "file": "dsh-evolution-0.4.0.tgz",
-    "sha256": "311e528b2b7b0d8572a918e6b7d45627f8f60cc4322bcd7481d8034bde1a65d1"
+    "sha256": "295e7c840b03967bb76554a57b8abb4ccf5609569dba871c478ea246baea3958",
+    "contentSha256": "35746af165e2b63870d5919dede66a32264162796b5a50e331b8ea662da1f63b"
   },
+  "callCounterProbe": "isolated desktop profile tools/execute counter for the candidate tool and read; logs timing/name only",
   "task": {
-    "taskId": "desktop-task-73e64751b7e6",
-    "tool": "read_complete_line_da4457ed",
+    "taskId": "desktop-task-7af8ca3214b5",
+    "tool": "read_complete_line_7174a4b4",
+    "planWorkloadSamples": 1,
     "planWorkloadSteps": 3,
+    "planWorkloadRepetitions": 5,
+    "expectedCallsPerObservation": 16,
     "observations": 2,
     "taskEvidence": "injected fixture bound to real host/source"
   },
@@ -31,7 +37,13 @@
     "journalPhase": "canary-observing",
     "committedObservations": 1,
     "obligationKind": "candidate-workload",
-    "obligationRequired": 2
+    "obligationRequired": 2,
+    "workloadDescriptorRepetitions": 5,
+    "liveVerificationCallsBeforeKill": {
+      "total": 17,
+      "candidateTool": 12,
+      "controlRead": 5
+    }
   },
   "restartHost": {
     "ready": true,
@@ -53,28 +65,51 @@
       "approvedProfiles": [
         "acp"
       ],
-      "stableCommittedAt": "2026-12-17T16:07:01.684Z"
+      "stableCommittedAt": "2026-12-17T16:30:43.682Z"
     },
     "activeFailureMemoryEntries": 0,
     "conclusion": {
       "best": "adopted",
       "matches": 1
+    },
+    "restartReplayCalls": {
+      "remainingObservations": 1,
+      "expectedTotal": 16,
+      "actualTotal": 16,
+      "actualCandidateTool": 11,
+      "actualControlRead": 5,
+      "actualPerObservation": 16
     }
   },
   "hostApp": {
     "dsh": "0.3.0-rc.3",
-    "electron": "24.22.3"
+    "electron": "44.11.5",
+    "node": "24.22.3"
   },
   "fixture": {
     "taskEvidence": "deterministic paired-session artifact written directly to the isolated channel (not a real model session)",
-    "candidateTool": "read-only bounded line reader; busy-waits after the trial/probe call budget only to widen the canary interruption window",
-    "faultInjection": "none inside the Desktop process; interruption is a real SIGKILL of the isolated Electron child after observing canary-observing"
+    "candidateTool": "read-only bounded line reader; busy-waits once on the first candidate call of the second canary observation so the test can SIGKILL after one durable observation commit; recovery runs in a fresh process",
+    "faultInjection": "none inside the Desktop process; interruption is a real SIGKILL of the isolated Electron process group after the journal showed one committed workload observation",
+    "callCounter": "isolated test-only profile probe on official tools/execute records only tool name and time for the candidate tool and read; counts show one completed observation (16 calls) plus one in-flight observation sample before kill (17 live calls total)"
+  },
+  "replayVerification": {
+    "samplesPerObservation": 1,
+    "workloadSteps": 3,
+    "workloadRepetitions": 5,
+    "expectedCallsPerObservation": 16,
+    "formula": "samples + repetitions * steps = 1 + 5 * 3 = 16",
+    "interruptionCommittedObservations": 1,
+    "remainingObservations": 1,
+    "restartActualCalls": 16,
+    "restartActualCandidateToolCalls": 11,
+    "restartActualControlReadCalls": 5,
+    "restartActualCallsPerObservation": 16
   },
   "unverified": [
     "The run used only Desktop host 0.3.0-rc.3 and the direct tool route; other supported host versions and the PTC/run_code route were not rerun on a real Electron host in this change.",
     "Tool-pipeline no-result and timeout classification is proven by injected host/kernel fixtures plus real Desktop state/journal integration tests, not by forcing the real Electron tools pipeline to fail.",
-    "The paired-session artifact is a deterministic fixture; this evidence proves the Desktop workload obligation, interruption recovery, observation counting and stable publication; rollback learning and unavailable no-result/timeout paths are proven by tests, and real-model task quality is not measured.",
+    "The paired-session artifact is a deterministic fixture; this evidence proves the reps-bound Desktop workload obligation, exact replay call count, interruption recovery, observation counting and stable publication; rollback learning and unavailable no-result/timeout paths are proven by tests, and real-model task quality is not measured.",
     "Legacy no-workload and context-policy single/multi-check behavior is covered by the repository test suite rather than a new real-host run."
   ],
-  "finishedAt": "2026-12-17T16:07:02.000Z"
+  "finishedAt": "2026-12-17T16:31:11Z"
 }
