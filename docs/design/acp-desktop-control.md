@@ -121,6 +121,7 @@ Desktop host 只在以下全部成立时把该确认转成 `evolution_promote({ 
    `observations` 次数，每次先执行验证样本（工具形态 workload 计划还按声明 repetitions 循环执行完整 ordered workload steps，外层 repetition、内层 steps）再用真实结果作
    barrier 证据；功能检查、工具形态 workload 与 `observations` 在 promotion 前作为内核义务持久化，健康观测不能完成它。
    工具管线明确无结果或超时只保留 `canary-observing` 与 `verificationPending`，不计数或提交观测；回归时按 kernel 规则回滚。
+   重启恢复仍以原任务 owner identity 执行验证：已持久化的官方会话以 `agents.resume({ resumeSessionId, setup })` 恢复并重新挂载同一 preset，而不是创建新的会话身份。
 7. 从 durable evidence / 发布索引读取 stable 事实，写终态结果；任何 Trial 之后的失败路径都尝试
    `evolution_revert`，清理失败如实记录但不覆盖原始错误。
 

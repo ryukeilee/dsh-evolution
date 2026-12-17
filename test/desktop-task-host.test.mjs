@@ -1998,7 +1998,24 @@ test('a restarted workload canary replays the complete candidate verification in
     kernel.state.workloadObligation = { bindingDigest: normalized.bindingDigest, requiredObservations: 2 };
     const toolCalls = [];
     const ctx = candidateCtx(kernel, plan, toolCalls);
-    ctx.get = (name) => name === 'agentPresets' ? { resolve: async () => ({ id: 'official-default' }), mount: async () => {} } : null;
+    let presetMounts = 0;
+    const presets = { resolve: async () => ({ id: 'official-default' }), mount: async () => { presetMounts += 1; } };
+    ctx.get = (name) => name === 'agentPresets' ? presets : null;
+    let createCalls = 0;
+    let resumeCalls = 0;
+    ctx.agents.create = async () => {
+      createCalls += 1;
+      const error = new Error(`session "desktop-task-${taskId}" already exists`);
+      error.name = 'SessionAlreadyExistsError';
+      throw error;
+    };
+    ctx.agents.resume = async (options) => {
+      resumeCalls += 1;
+      assert.equal(options.resumeSessionId, `desktop-task-${taskId}`);
+      assert.equal(typeof options.setup, 'function', 'resume keeps the same preset composition');
+      await options.setup({}, {});
+      return { agent: { id: options.resumeSessionId }, dispose: async () => {} };
+    };
     const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
     stopHost(t, host);
     await writeRecoveryTask(home, taskId, plan.plan, phase, {
@@ -2010,6 +2027,9 @@ test('a restarted workload canary replays the complete candidate verification in
     const state = await waitForState(home, taskId, (value) => value.phase === 'stable');
     assert.equal(state.error, null);
     assert.equal(state.verificationPending ?? null, null);
+    assert.equal(createCalls, 1, 'replay tries the official owner-session create first');
+    assert.equal(resumeCalls, 1, 'an already persisted owner session is resumed instead of minting another identity');
+    assert.equal(presetMounts, 1, 'the resumed owner session mounts the official preset');
     assert.equal(kernel.calls.filter((row) => row.name === 'evolution_probe').length, 0, 'replay never re-runs the baseline probe');
     const expectedObservationCalls = expectedWorkloadObservationCalls(plan.plan);
     assert.equal(expectedObservationCalls.length, 12, 'samples plus five repetitions of both workload steps');
@@ -2025,6 +2045,37 @@ test('a restarted workload canary replays the complete candidate verification in
     assert.ok(observations.every((row) => row.args.evidence.workloadCheck.bindingDigest === normalized.bindingDigest));
     assert.equal(JSON.stringify(observations).includes('"text"'), false, 'replayed evidence stays body-free');
   }
+});
+
+test('a restarted workload replay does not swallow an unrelated owner-session creation error', async (t) => {
+  const home = temporary(t);
+  const plan = workloadPlanFor();
+  const taskId = mintTaskId();
+  const normalized = normalizeCanaryVerification({ workload: workloadDescriptorInput(plan.plan.verification), observations: 2 });
+  const kernel = fakeKernel();
+  kernel.state.candidateVisible = true;
+  kernel.state.workloadObligation = { bindingDigest: normalized.bindingDigest, requiredObservations: 2 };
+  const toolCalls = [];
+  const ctx = candidateCtx(kernel, plan, toolCalls);
+  let resumeCalls = 0;
+  ctx.agents.create = async () => {
+    const error = new Error('persistence unavailable');
+    error.name = 'SessionPersistenceCorruptionError';
+    throw error;
+  };
+  ctx.agents.resume = async () => { resumeCalls += 1; return { agent: { id: `desktop-task-${taskId}` }, dispose: async () => {} }; };
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, host);
+  await writeRecoveryTask(home, taskId, plan.plan, 'canary-observing', {
+    kernel: publicWorkloadObligation(normalized),
+    workload: normalized.descriptor,
+    observations: 2,
+  });
+  assert.deepEqual(await host.internals.recoverPreviousTasks(), [taskId]);
+  const state = await waitForState(home, taskId, (value) => value.phase === 'interrupted');
+  assert.equal(state.error.code, 'E_DESKTOP_HOST_LOST');
+  assert.equal(resumeCalls, 0, 'only the official occupied-session error permits resume');
+  assert.equal(toolCalls.length, 0);
 });
 
 test('a tampered or incomplete restarted workload obligation is refused without executing tools', async (t) => {

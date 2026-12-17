@@ -304,7 +304,7 @@ test('every recorded surface is classified and its class matches the shipped pac
     'dynamicCordisRunner.snapshot()',
   ]);
   assert.deepEqual(advisoryUnavailable, [
-    'ctx.agentPresets.resolve()/mount() + agents.create({ setup })',
+    'ctx.agentPresets.resolve()/mount() + agents.create({ setup }) / agents.resume({ resumeSessionId, setup })',
     'ctx.tools.execute() / tools/result ToolExecution.rootCallId',
     "ctx.get('pluginPackages').packageOf() (resolved host packages)",
     "ctx.get('profileContext') (booted profile identity)",
