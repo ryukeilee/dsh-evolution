@@ -154,6 +154,12 @@ try {
     complete: true,
     baseline: { ...artifact.baseline, correct: 3 },
     candidate: { ...artifact.candidate, correct: 0 },
+    ...(Array.isArray(artifact.rounds?.candidate) ? {
+      rounds: {
+        baseline: artifact.rounds.baseline.map((row) => ({ ...row, correct: true })),
+        candidate: artifact.rounds.candidate.map((row) => ({ ...row, correct: false })),
+      },
+    } : {}),
   };
   const completeWrongVerdict = validateTaskBenefit(completeWrongArtifact, binding);
   const rawVariants = {

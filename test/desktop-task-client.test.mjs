@@ -1179,8 +1179,9 @@ test('audit obtains the shared experience store lazily and reports its absence h
   assert.equal(calls.filter((serviceName) => serviceName === 'evolutionExperience').length, 1);
 
   const storeCalls = [];
+  const discoverCalls = [];
   const storeServices = liveHostServices();
-  const store = { discover: () => ({ records: [], truncated: false }) };
+  const store = { discover: (options) => { discoverCalls.push(options); return { records: [], truncated: false }; } };
   const { tool: storeTool } = mount(home, {
     get: (serviceName) => {
       storeCalls.push(serviceName);
@@ -1193,6 +1194,8 @@ test('audit obtains the shared experience store lazily and reports its absence h
   assert.equal(present.experience.available, true);
   assert.deepEqual(present.experience.errors, []);
   assert.equal(present.experience.none.reason, 'no-failure-signal');
+  assert.equal(discoverCalls.length, 1);
+  assert.equal(discoverCalls[0]?.focus, 'timeout', 'the Desktop audit forwards focus to the bounded store read');
   assert.equal(storeCalls.filter((serviceName) => serviceName === 'evolutionExperience').length, 1);
   assert.deepEqual(await fs.readdir(home), [], 'audit never creates the channel or approval files');
 });

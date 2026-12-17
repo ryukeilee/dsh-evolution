@@ -907,6 +907,27 @@ test('no stable signal and no experience candidate compose to no-action instead 
   assert.deepEqual(composed.experience.none, { reason: 'no-failure-signal' });
 });
 
+test('reviewExperience passes focus to the bounded store read and resolves old targets', async (t) => {
+  const root = await scratch(t, 'experience-focus');
+  const store = openSharedExperience(root);
+  t.after(() => { try { store.close(); } catch { /* already closed */ } });
+  const versions = { dsh: '1.30.0', cordis: '4.1.0', evolution: '0.3.0' };
+  for (let index = 0; index < 5; index += 1) {
+    store.recordFailure({ id: sha256(`review-focus-target:${index}`), type: 'tool/error', code: 'E_TOOL_FAILED', target: 'tool:edge-cache' });
+  }
+  for (let index = 0; index < 600; index += 1) {
+    store.recordFailure({ id: sha256(`review-focus-noise:${index}`), type: 'tool/error', code: 'E_TOOL_FAILED', target: `tool:noise_${index}` });
+  }
+  const focused = reviewExperience({ store, versions, focus: 'tool:edge-cache', now: Date.now() + 60_000 });
+  assert.ok(focused.selected, `focused review must find the old target: ${JSON.stringify(focused.none)}`);
+  assert.equal(focused.selected.problemKey, 'tool edge-cache');
+  assert.equal(focused.selected.occurrences, 5);
+  assert.equal(focused.sources.truncated, false);
+  const unfocused = reviewExperience({ store, versions, now: Date.now() + 60_000 });
+  assert.equal(unfocused.selected, null);
+  assert.equal(unfocused.sources.truncated, true);
+});
+
 test('reviewExperience reuses the unified experience store and reports its absence explicitly', async (t) => {
   const root = await scratch(t, 'experience-store');
   const store = openSharedExperience(root);

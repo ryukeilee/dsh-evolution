@@ -253,6 +253,29 @@ test('the plan protocol accepts a task-coupled context policy', () => {
   assert.equal(result.ok, true, (result.issues ?? []).join('; '));
 });
 
+test('the plan protocol accepts bounded lossKinds and rejects invalid or unknown fields', () => {
+  const withKinds = contextPlan();
+  withKinds.plan.proposal.lossKinds = ['line-truncated', 'output-capped'];
+  const accepted = validateTaskRequest(withKinds);
+  assert.equal(accepted.ok, true, (accepted.issues ?? []).join('; '));
+  for (const lossKinds of [
+    'line-truncated',
+    [],
+    ['Line Truncated'],
+    ['line truncated'],
+    Array.from({ length: 9 }, (_, index) => `kind-${index}`),
+  ]) {
+    const plan = contextPlan();
+    plan.plan.proposal.lossKinds = lossKinds;
+    const rejected = validateTaskRequest(plan);
+    assert.equal(rejected.ok, false, JSON.stringify(lossKinds));
+    assert.match(rejected.issues.join(' '), /lossKinds/);
+  }
+  const unknown = contextPlan();
+  unknown.plan.proposal.unexpected = 'x';
+  assert.match(validateTaskRequest(unknown).issues.join(' '), /unexpected proposal field: unexpected/);
+});
+
 test('a context policy plan may declare a bounded set of functional checks and a structured answer mapping', () => {
   const checks = ['a.txt', 'b.txt', 'c.txt'].map((name) => ({
     tool: 'read',

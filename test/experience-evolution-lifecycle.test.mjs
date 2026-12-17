@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  EvolutionEventBridge,
   EvolutionOrchestrator,
   applicabilityFromVersions,
   applicabilityKnown,
@@ -290,6 +291,41 @@ function measuredObservation(overrides = {}) {
     cleanupEvidence: 'Cordis stop+undefine proved the Trial was disposed',
     regressionPassed: true,
     ...overrides,
+  };
+}
+
+/** A paired real-session artifact with explicit per-round attribution rows. */
+function perRoundTaskEvidenceFor(h, experimentId, mode) {
+  const record = h.orchestrator.requireOwned(experimentId, h.exec.agent);
+  assert.equal(typeof record.composition?.hostSha256, 'string', 'the Trial must bind its Host source');
+  const baselineRounds = [1, 2, 3].map((round) => ({
+    round, turns: 5, toolCalls: 5, correct: true, failures: 0, usedCandidate: false, exercised: false,
+  }));
+  const candidateRounds = mode === 'unattributed'
+    ? [
+      { round: 1, turns: 3, toolCalls: 3, correct: true, failures: 0, usedCandidate: false, exercised: false },
+      { round: 2, turns: 5, toolCalls: 5, correct: true, failures: 0, usedCandidate: true, exercised: false },
+      { round: 3, turns: 5, toolCalls: 5, correct: true, failures: 0, usedCandidate: true, exercised: false },
+    ]
+    : [
+      { round: 1, turns: 5, toolCalls: 5, correct: true, failures: 0, usedCandidate: false, exercised: false },
+      { round: 2, turns: 4, toolCalls: 4, correct: true, failures: 0, usedCandidate: true, exercised: false },
+      { round: 3, turns: 4, toolCalls: 4, correct: true, failures: 0, usedCandidate: true, exercised: false },
+    ];
+  return {
+    schemaVersion: 1,
+    kind: 'paired-real-session',
+    complete: true,
+    taskId: 'task-rounds-neutral',
+    task: { id: 'paired-rounds', promptSha256: sha256('prompt'), expectSha256: sha256('expect') },
+    candidateHostSha256: record.composition.hostSha256,
+    model: 'test-model',
+    host: { dsh: HOST_VERSIONS.host, cordis: HOST_VERSIONS.cordis },
+    runs: { baseline: 3, candidate: 3 },
+    baseline: { sessions: 3, correct: 3, failures: 0, turns: 15, toolCalls: 15, tokens: 90000, durationMs: 30000 },
+    candidate: { sessions: 3, correct: 3, failures: 0, turns: 13, toolCalls: 13, tokens: 80000, durationMs: 25000 },
+    adoption: { sessionsUsingCandidate: 2, sessionsExercised: 0 },
+    rounds: { baseline: baselineRounds, candidate: candidateRounds },
   };
 }
 
@@ -739,6 +775,99 @@ test('an invalid probe pair stays insufficient and never writes a strategy failu
   const recall = h.orchestrator.recallExperience({ target: TARGET, why: 'invalid pair recall' });
   assert.ok(recall, 'experience recall should still answer after an invalid revert');
   assert.equal((recall.records ?? []).filter((entry) => entry.source === 'failure-memory').length, 0);
+});
+
+test('unattributed per-round savings stay neutral, leave no failure memory, and allow re-propose with later success', async (t) => {
+  const events = [];
+  const h = await createHarness(t, 'task-rounds-neutral', { config: {
+    eventBridge: { emit: (type, record, payload) => { events.push({ type, learn: payload?.learn }); return { audit: { at: new Date().toISOString() } }; } },
+  } });
+  seedFailures(h.store, TARGET, 3);
+  const first = await proposeExperiment(h, { benefitModel: { kind: 'workflow' } });
+  await startTrial(h, first);
+  const measuredB = h.orchestrator.measure({
+    experimentId: first,
+    observation: measuredObservation({
+      orphanResources: ['none'],
+      taskBenefit: perRoundTaskEvidenceFor(h, first, 'unattributed'),
+    }),
+  }, h.exec);
+  assert.equal(measuredB.ok, true);
+  assert.equal(measuredB.decision.kind, 'insufficient-evidence');
+  assert.equal(measuredB.gates.eligible, false);
+  assert.equal(measuredB.gates.taskBenefit, false);
+  assert.equal(measuredB.observation.taskBenefit.efficiencyAttribution.unattributedSavings, true);
+
+  const gate = await h.orchestrator.promote({ experimentId: first, confirmation: true }, h.exec);
+  assert.equal(gate.ok, false);
+  assert.equal(gate.reason, 'promotion-gate');
+  assert.equal(gate.decision.kind, 'insufficient-evidence');
+  assert.ok(!events.some((event) => event.type === 'failure-learned'), 'unattributed savings must not emit failure-learned');
+  assert.equal(h.orchestrator.memory.data.entries.length, 0, 'unattributed savings must not write local failure memory');
+
+  const reverted = await h.orchestrator.revert({ experimentId: first, reason: 're-measure later' }, h.exec);
+  assert.equal(reverted.ok, true);
+  assert.equal(h.orchestrator.memory.data.entries.length, 0, 'revert must not turn unattributed savings into failure memory');
+  const found = h.store.findConclusions({ target: TARGET, applicability: APPLICABILITY, strategyFingerprint: strategyFingerprint(TARGET, STRATEGY) });
+  assert.equal(found.best?.decision, 'insufficient-evidence');
+
+  const again = h.orchestrator.propose({
+    target: TARGET, strategy: STRATEGY, rootCause: ROOT_CAUSE,
+    why: 're-measure the same hypothesis with per-round evidence',
+    impactScope: ['test'], successMetrics: ['successRate'],
+    benefitModel: { kind: 'workflow' },
+  }, h.exec);
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.equal(again.phase, 'proposed');
+  await startTrial(h, again.experimentId);
+  const measuredA = h.orchestrator.measure({
+    experimentId: again.experimentId,
+    observation: measuredObservation({
+      orphanResources: ['none'],
+      taskBenefit: perRoundTaskEvidenceFor(h, again.experimentId, 'attributed'),
+    }),
+  }, h.exec);
+  assert.equal(measuredA.ok, true);
+  assert.equal(measuredA.decision.kind, 'benefit');
+  assert.equal(measuredA.observation.taskBenefit.efficiencyAttribution.attributed, true);
+  assert.equal(measuredA.gates.taskBenefit, true);
+  await h.orchestrator.revert({ experimentId: again.experimentId, reason: 'test complete' }, h.exec);
+});
+
+test('proposal lossKinds propagate to adopted conclusions and canary-passed events', async (t) => {
+  const h = await createHarness(t, 'loss-kind-propagation');
+  seedFailures(h.store, TARGET, 3);
+  const proposed = h.orchestrator.propose({
+    why: 'fix the truncated read line', target: TARGET, strategy: STRATEGY, rootCause: ROOT_CAUSE,
+    impactScope: ['test'], successMetrics: ['successRate'], lossKinds: ['line-truncated'],
+  }, h.exec);
+  assert.equal(proposed.ok, true);
+  const record = h.orchestrator.experiments.get(proposed.experimentId);
+  assert.deepEqual(record.proposal.lossKinds, ['line-truncated']);
+  assert.throws(() => h.orchestrator.propose({
+    why: 'bad scope', target: TARGET, impactScope: ['test'], successMetrics: ['successRate'],
+    lossKinds: ['Not A Kind'],
+  }, h.exec), /lossKinds must contain 1 through 8 bounded degradation kinds/);
+  assert.throws(() => h.orchestrator.propose({
+    why: 'empty scope', target: TARGET, impactScope: ['test'], successMetrics: ['successRate'],
+    lossKinds: [],
+  }, h.exec), /lossKinds must contain 1 through 8 bounded degradation kinds/);
+
+  h.orchestrator.publishConclusion(record, 'adopted', 'canary-passed');
+  const conclusion = h.store.discover({ window: 500 }).records.find((row) => row.issueType === 'experiment-conclusion');
+  assert.ok(conclusion);
+  assert.deepEqual(conclusion.verifiedLossKinds, ['line-truncated']);
+  assert.deepEqual(conclusion.verifiedLossScopes[0].applicability, APPLICABILITY);
+
+  const bridge = new EvolutionEventBridge({ key: 'k'.repeat(64) });
+  const event = bridge.project('canary-passed', record, {
+    status: 'stable', applicability: APPLICABILITY, verifiedLossKinds: ['line-truncated'],
+  });
+  assert.deepEqual(event.verifiedLossKinds, ['line-truncated']);
+  assert.deepEqual(event.applicability, APPLICABILITY);
+  const legacyEvent = bridge.project('canary-passed', { id: 'exp-legacy', proposal: { target: 'tool:x' } }, {});
+  assert.equal(Object.hasOwn(legacyEvent, 'verifiedLossKinds'), false);
+  assert.equal(Object.hasOwn(legacyEvent, 'applicability'), false);
 });
 
 test('an advisory veto cannot overwrite a real measured regression verdict', async (t) => {
@@ -1631,6 +1760,66 @@ test('plan boundaries: no failure signal and a non-matching focus return no cand
   assert.equal(focused.selected, null);
   assert.equal(focused.focus, 'unrelated-topic');
   assert.ok(focused.none);
+});
+
+test('focused plan and review reach an old target crowded out by 600 newer unrelated facts', async (t) => {
+  const h = await createHarness(t, 'plan-focus-old-target');
+  seedFailures(h.store, TARGET, 5);
+  for (let index = 0; index < 600; index += 1) {
+    h.store.recordFailure({
+      id: sha256(`noise-focus:${index}`), type: 'tool/error', code: 'E_UNRELATED', target: `tool:unrelated-${index}`,
+    });
+  }
+  const unfocused = h.orchestrator.plan({}, h.exec);
+  assert.notEqual(unfocused.selected?.problemKey, PROBLEM_KEY, 'the old target must fall outside the unfocused window');
+  assert.equal(unfocused.sources.truncated, true);
+
+  const focused = h.orchestrator.plan({ focus: TARGET }, h.exec);
+  assert.equal(focused.ok, true);
+  assert.equal(focused.selected?.problemKey, PROBLEM_KEY);
+  assert.equal(focused.selected.occurrences, 5);
+  assert.equal(focused.sources.truncated, false);
+  assert.ok(focused.sources.shared >= 1);
+
+  const reviewed = await h.orchestrator.reviewSelfEvolution({ focus: TARGET }, h.exec);
+  assert.equal(reviewed.selected?.problemKey, PROBLEM_KEY);
+  assert.ok(reviewed.selfEvolution.nextActions.some((action) => action.action === 'experience-candidate' && action.problemKey === PROBLEM_KEY));
+});
+
+test('focused plan and review see a same-version scoped success and reject an already-resolved target', async (t) => {
+  const h = await createHarness(t, 'plan-focus-scoped-resolution');
+  const at = new Date(Date.now() + 60_000).toISOString();
+  for (let index = 0; index < 5; index += 1) {
+    h.store.recordDegradation({ id: sha256(`focus-line:${index}`), target: 'tool:read', kind: 'line-truncated', recoveryTool: 'bash', recoveryCalls: 1 });
+  }
+  for (let index = 0; index < 3; index += 1) {
+    h.store.recordDegradation({ id: sha256(`focus-capped:${index}`), target: 'tool:read', kind: 'output-capped', recoveryTool: 'run_code', recoveryCalls: 1 });
+  }
+  h.store.recordConclusion({
+    experimentId: 'exp-focus-line', target: 'tool:read', strategy: 'fix line',
+    strategyFingerprint: 'abcdef0123456789', rootCause: '', failureMode: '', decision: 'adopted',
+    applicability: APPLICABILITY, verifiedLossKinds: ['line-truncated'], occurredAt: at,
+  }, 'focus-origin');
+  for (let index = 0; index < 600; index += 1) {
+    h.store.recordFailure({ id: sha256(`focus-noise:${index}`), type: 'tool/error', code: 'E_UNRELATED', target: `tool:unrelated-${index}` });
+  }
+  const partial = h.orchestrator.plan({ focus: 'tool:read' }, h.exec);
+  assert.equal(partial.selected?.problemKey, 'tool read');
+  assert.deepEqual(partial.selected.loss.kinds, ['output-capped']);
+  assert.equal(partial.selected.loss.occurrences, 3);
+
+  h.store.recordConclusion({
+    experimentId: 'exp-focus-capped', target: 'tool:read', strategy: 'fix capped',
+    strategyFingerprint: 'abcdef0123456790', rootCause: '', failureMode: '', decision: 'adopted',
+    applicability: APPLICABILITY, verifiedLossKinds: ['output-capped'], occurredAt: new Date(Date.now() + 120_000).toISOString(),
+  }, 'focus-origin');
+  const resolvedPlan = h.orchestrator.plan({ focus: 'tool:read' }, h.exec);
+  assert.deepEqual(resolvedPlan.candidates, []);
+  assert.equal(resolvedPlan.none?.reason, 'already-resolved');
+  assert.ok(resolvedPlan.rejected.some((row) => row.problemKey === 'tool read' && row.reason === 'already-resolved'));
+  const resolvedReview = await h.orchestrator.reviewSelfEvolution({ focus: 'tool:read' }, h.exec);
+  assert.equal(resolvedReview.selected, null);
+  assert.ok(resolvedReview.rejected.some((row) => row.problemKey === 'tool read' && row.reason === 'already-resolved'));
 });
 
 test('plan boundaries: a resolved target is rejected instead of re-planned', async (t) => {
