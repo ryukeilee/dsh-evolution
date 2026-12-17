@@ -666,6 +666,203 @@ test('a successful re-read of the same path is an associated recovery', async (t
   }
 });
 
+// ---------------------------------------------------------------------------
+// Scoped success facts resolve only the loss kinds they verified
+// ---------------------------------------------------------------------------
+
+const SCOPED_VERSIONS = Object.freeze({ dsh: '3.1.0', cordis: '0.2.5', evolution: '0.2.3' });
+
+function seedTwoLossKinds(store) {
+  for (let index = 0; index < 5; index += 1) {
+    store.recordDegradation({
+      id: experienceEventId('scoped-line', index),
+      target: 'tool:read',
+      kind: 'line-truncated',
+      recoveryTool: 'bash',
+      recoveryCalls: 1,
+    });
+  }
+  for (let index = 0; index < 3; index += 1) {
+    store.recordDegradation({
+      id: experienceEventId('scoped-capped', index),
+      target: 'tool:read',
+      kind: 'output-capped',
+      recoveryTool: 'run_code',
+      recoveryCalls: 1,
+    });
+  }
+}
+
+function planToolRead(store, versions = SCOPED_VERSIONS, now = Date.now() + 60_000) {
+  return planEvolutionCandidates({ knowledge: store.discover({ window: 500 }).records, failureMemory: [], versions }, {
+    now,
+    minOccurrences: 3,
+  });
+}
+
+function toolReadCandidate(plan) {
+  return plan.candidates.find((candidate) => candidate.problemKey === 'tool read') ?? null;
+}
+
+test('a scoped adopted conclusion resolves only its verified loss kind (store roundtrip)', (t) => {
+  const store = openSharedExperience(temporary(t));
+  t.after(() => store.close());
+  seedTwoLossKinds(store);
+  const before = toolReadCandidate(planToolRead(store));
+  assert.ok(before);
+  assert.deepEqual(before.loss.breakdown.map((row) => row.kind).sort(), ['line-truncated', 'output-capped']);
+  assert.equal(before.loss.occurrences, 8);
+
+  const firstSuccessAt = new Date(Date.now() + 30_000).toISOString();
+  store.recordConclusion({
+    experimentId: 'exp-scoped-line',
+    target: 'tool:read',
+    strategy: 'complete the truncated line',
+    strategyFingerprint: 'abcdef0123456789',
+    rootCause: '',
+    failureMode: '',
+    decision: 'adopted',
+    applicability: SCOPED_VERSIONS,
+    verifiedLossKinds: ['line-truncated'],
+    occurredAt: firstSuccessAt,
+  }, 'scoped-origin');
+  const afterLine = toolReadCandidate(planToolRead(store));
+  assert.ok(afterLine, 'output-capped must remain a candidate when only line-truncated was verified');
+  assert.deepEqual(afterLine.loss.kinds, ['output-capped']);
+  assert.equal(afterLine.loss.occurrences, 3);
+  assert.equal(afterLine.loss.recoveryCalls, 3);
+  assert.deepEqual(afterLine.loss.breakdown.map((row) => row.kind), ['output-capped']);
+  assert.equal(afterLine.failureModes.includes('line-truncated'), false);
+
+  // A capped loss happening again grows/reopens only capped; the resolved line
+  // kind stays resolved.
+  store.recordDegradation({
+    id: experienceEventId('scoped-capped-reopen', 0),
+    target: 'tool:read',
+    kind: 'output-capped',
+    recoveryTool: 'run_code',
+    recoveryCalls: 1,
+  });
+  const afterRecurrence = toolReadCandidate(planToolRead(store));
+  assert.ok(afterRecurrence);
+  assert.deepEqual(afterRecurrence.loss.kinds, ['output-capped']);
+  assert.equal(afterRecurrence.loss.occurrences, 4);
+  assert.equal(afterRecurrence.loss.recoveryCalls, 4);
+
+  // Verifying the second kind closes the target: all declared kinds resolved.
+  store.recordConclusion({
+    experimentId: 'exp-scoped-capped',
+    target: 'tool:read',
+    strategy: 'complete the capped output',
+    strategyFingerprint: 'abcdef0123456790',
+    rootCause: '',
+    failureMode: '',
+    decision: 'adopted',
+    applicability: SCOPED_VERSIONS,
+    verifiedLossKinds: ['output-capped'],
+    occurredAt: new Date(Date.now() + 40_000).toISOString(),
+  }, 'scoped-origin');
+  const resolved = planToolRead(store);
+  assert.equal(resolved.candidates.some((candidate) => candidate.problemKey === 'tool read'), false);
+  assert.equal(resolved.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+
+  // A success fact for another version triple cannot close this version's kinds.
+  const otherVersion = planToolRead(store, { ...SCOPED_VERSIONS, dsh: '9.9.9' });
+  const otherCandidate = toolReadCandidate(otherVersion);
+  assert.ok(otherCandidate, 'another version keeps the target open');
+  assert.deepEqual(otherCandidate.loss.kinds.sort(), ['line-truncated', 'output-capped']);
+  assert.equal(otherCandidate.loss.occurrences, 9);
+});
+
+test('a scoped canary-passed promotion fact resolves only its verified loss kind (store roundtrip)', (t) => {
+  const store = openSharedExperience(temporary(t));
+  t.after(() => store.close());
+  seedTwoLossKinds(store);
+  const firstAt = new Date(Date.now() + 30_000).toISOString();
+  const first = store.recordEvolution({
+    eventType: 'canary-passed',
+    eventId: 'scoped-canary-line',
+    target: 'tool:read',
+    applicability: SCOPED_VERSIONS,
+    verifiedLossKinds: ['line-truncated'],
+    audit: { at: firstAt },
+  }, 'scoped-origin', { sequence: 1, writer: 'scoped-writer' });
+  assert.equal(first.committed, true);
+  const afterLine = toolReadCandidate(planToolRead(store));
+  assert.ok(afterLine, 'output-capped must stay open after a line-scoped canary success');
+  assert.deepEqual(afterLine.loss.kinds, ['output-capped']);
+  assert.equal(afterLine.loss.occurrences, 3);
+
+  store.recordDegradation({
+    id: experienceEventId('scoped-canary-capped-reopen', 0),
+    target: 'tool:read',
+    kind: 'output-capped',
+    recoveryTool: 'run_code',
+    recoveryCalls: 1,
+  });
+  const reopened = toolReadCandidate(planToolRead(store));
+  assert.ok(reopened);
+  assert.deepEqual(reopened.loss.kinds, ['output-capped']);
+  assert.equal(reopened.loss.occurrences, 4);
+
+  const second = store.recordEvolution({
+    eventType: 'canary-passed',
+    eventId: 'scoped-canary-capped',
+    target: 'tool:read',
+    applicability: SCOPED_VERSIONS,
+    verifiedLossKinds: ['output-capped'],
+    audit: { at: new Date(Date.now() + 40_000).toISOString() },
+  }, 'scoped-origin', { sequence: 2, writer: 'scoped-writer' });
+  assert.equal(second.committed, true);
+  const resolved = planToolRead(store);
+  assert.equal(resolved.candidates.some((candidate) => candidate.problemKey === 'tool read'), false);
+  assert.equal(resolved.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+
+  const other = toolReadCandidate(planToolRead(store, { ...SCOPED_VERSIONS, cordis: '9.9.9' }));
+  assert.ok(other);
+  assert.deepEqual(other.loss.kinds.sort(), ['line-truncated', 'output-capped']);
+  assert.equal(other.loss.occurrences, 9);
+});
+
+test('scoped success validation refuses invalid kinds and legacy rows keep no new fields', (t) => {
+  const store = openSharedExperience(temporary(t));
+  t.after(() => store.close());
+  seedTwoLossKinds(store);
+  const base = {
+    experimentId: 'exp-scoped-invalid',
+    target: 'tool:read',
+    strategy: 'bad scope',
+    strategyFingerprint: 'abcdef0123456789',
+    decision: 'adopted',
+    applicability: SCOPED_VERSIONS,
+    occurredAt: new Date(Date.now() + 30_000).toISOString(),
+  };
+  assert.throws(() => store.recordConclusion({ ...base, verifiedLossKinds: ['Line Truncated'] }, 'scope'), /E_EXPERIENCE_CONCLUSION_LOSS_KINDS/);
+  assert.throws(() => store.recordConclusion({ ...base, verifiedLossKinds: [] }, 'scope'), /E_EXPERIENCE_CONCLUSION_LOSS_KINDS/);
+  assert.throws(() => store.recordConclusion({ ...base, verifiedLossKinds: Array.from({ length: 9 }, (_, index) => `kind-${index}`) }, 'scope'), /E_EXPERIENCE_CONCLUSION_LOSS_KINDS/);
+  const ignored = store.recordEvolution({
+    eventType: 'canary-passed', eventId: 'scoped-invalid', target: 'tool:read',
+    applicability: SCOPED_VERSIONS, verifiedLossKinds: ['not a kind'], audit: { at: new Date().toISOString() },
+  }, 'scope', { sequence: 1, writer: 'w' });
+  assert.deepEqual(ignored, { ignored: true, reason: 'invalid-verification-scope' });
+
+  // A legacy success row without scope stores no scope fields and still
+  // resolves the whole target through the old contract.
+  store.recordConclusion({
+    experimentId: 'exp-legacy-success', target: 'tool:read', strategy: 'legacy fix',
+    strategyFingerprint: 'fedcba9876543210', decision: 'adopted', applicability: SCOPED_VERSIONS,
+    occurredAt: new Date(Date.now() + 50_000).toISOString(),
+  }, 'scope');
+  const conclusionRows = store.discover({ window: 500 }).records.filter((row) =>
+    row.issueType === 'experiment-conclusion');
+  assert.equal(conclusionRows.length, 1);
+  assert.equal(Object.hasOwn(conclusionRows[0], 'verifiedLossKinds'), false);
+  assert.equal(Object.hasOwn(conclusionRows[0], 'verifiedLossScopes'), false);
+  assert.equal(Object.hasOwn(conclusionRows[0], 'applicability'), false);
+  const resolved = planToolRead(store);
+  assert.equal(resolved.candidates.some((candidate) => candidate.problemKey === 'tool read'), false);
+});
+
 test('a re-read settles only its own path and keeps the other loss pending', async (t) => {
   const { Context } = await import('@deepseek-ai/cordis');
   const { apply: applyCollector } = await import('../lib/experience-collector.js');

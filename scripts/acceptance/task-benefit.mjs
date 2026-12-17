@@ -1055,6 +1055,18 @@ export function classifyRepairRun({ artifact, admission, sessions } = {}) {
  * Build the artifact the kernel validates. `taskId` is the Desktop task
  * identity; `candidateHost` is the exact Host source the Trial will mount.
  */
+function sessionRounds(rows) {
+  return (Array.isArray(rows) ? rows : []).map((row, index) => ({
+    round: index + 1,
+    turns: Number.isFinite(row?.turns) ? Math.max(0, Math.trunc(row.turns)) : 0,
+    toolCalls: Number.isFinite(row?.toolCalls) ? Math.max(0, Math.trunc(row.toolCalls)) : 0,
+    correct: row?.correct === true,
+    failures: Number.isFinite(row?.failures) && row.failures > 0 ? Math.trunc(row.failures) : 0,
+    usedCandidate: row?.usedCandidate === true,
+    exercised: row?.exercised === true,
+  }));
+}
+
 export function buildTaskBenefitArtifact({ taskId, task, candidateHost, model, host, runs, baseline, candidate, adoption }) {
   const baselineSummary = aggregateSessions(baseline);
   const candidateSummary = aggregateSessions(candidate);
@@ -1077,6 +1089,13 @@ export function buildTaskBenefitArtifact({ taskId, task, candidateHost, model, h
     baseline: baselineSummary,
     candidate: candidateSummary,
     adoption,
+    // Bounded per-round attribution data: tool-form effect is `usedCandidate`
+    // per round; context-policy effect is `exercised` per round. No extra run
+    // or model turn is added; the same paired sessions are projected.
+    rounds: {
+      baseline: sessionRounds(baseline),
+      candidate: sessionRounds(candidate),
+    },
     // Provenance is intentional and ignored by the validator: it makes the
     // artifact's token basis auditable without weakening the contract. Raw
     // transcripts and tool output deliberately stay in the harness report, not

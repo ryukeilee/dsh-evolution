@@ -6,7 +6,6 @@
 // pins the artifact contract, the derived verdict, and the gate/plan rules that
 // keep a capability self-test from standing in for it.
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -16,9 +15,13 @@ import { fileURLToPath } from 'node:url';
 import {
   EvolutionOrchestrator,
   TASK_BENEFIT_MODES,
+  classifyExperimentDecision,
   conclusionMetrics,
+  hydrateRecordFromSnapshot,
+  mergeMeasurement,
   normalizeImprovement,
   promotionGates,
+  snapshotEvidenceFromRecord,
   validateTaskBenefit,
 } from '../lib/orchestrator.js';
 import { TASK_MODES, validateTaskRequest } from '../lib/desktop-task-protocol.js';
@@ -29,6 +32,19 @@ import {
 const HOST_SHA = 'a'.repeat(64);
 const PROMPT_SHA = 'b'.repeat(64);
 const EXPECT_SHA = 'c'.repeat(64);
+
+function defaultRounds() {
+  return {
+    baseline: [4, 4, 4, 4, 4].map((turns, index) => ({
+      round: index + 1, turns, toolCalls: 6, correct: true, failures: index === 0 ? 1 : 0,
+      usedCandidate: false, exercised: false,
+    })),
+    candidate: [3, 3, 3, 3, 3].map((turns, index) => ({
+      round: index + 1, turns, toolCalls: 4, correct: true, failures: index === 0 ? 1 : 0,
+      usedCandidate: false, exercised: true,
+    })),
+  };
+}
 
 function artifact(overrides = {}) {
   return {
@@ -44,6 +60,7 @@ function artifact(overrides = {}) {
     baseline: { sessions: 5, correct: 5, failures: 1, turns: 20, toolCalls: 30, tokens: 100000, durationMs: 60000 },
     candidate: { sessions: 5, correct: 5, failures: 1, turns: 15, toolCalls: 20, tokens: 70000, durationMs: 50000 },
     adoption: { sessionsUsingCandidate: 0, sessionsExercised: 5 },
+    rounds: defaultRounds(),
     ...overrides,
   };
 }
@@ -61,16 +78,29 @@ test('a paired real-session artifact proves a context policy that actually ran',
 
 test('a tool-form candidate still needs the model to choose it', () => {
   const unused = validateTaskBenefit(artifact(), toolForm);
-  assert.equal(unused.ok, true);
+  assert.equal(unused.ok, true, unused.issues.join('; '));
   assert.equal(unused.benefit, false);
   assert.match(unused.artifact.issues.join(' '), /never chose the candidate tool/);
-  const used = validateTaskBenefit(artifact({ adoption: { sessionsUsingCandidate: 2, sessionsExercised: 0 } }), toolForm);
-  assert.equal(used.ok, true);
+  const usedRounds = defaultRounds();
+  usedRounds.candidate = usedRounds.candidate.map((row, index) => ({
+    ...row, usedCandidate: index < 2, exercised: false,
+  }));
+  const used = validateTaskBenefit(artifact({
+    adoption: { sessionsUsingCandidate: 2, sessionsExercised: 0 },
+    rounds: usedRounds,
+  }), toolForm);
+  assert.equal(used.ok, true, used.issues.join('; '));
   assert.equal(used.benefit, true);
 });
 
 test('a context policy that never transformed a step is not attributable', () => {
-  const result = validateTaskBenefit(artifact({ adoption: { sessionsUsingCandidate: 0, sessionsExercised: 0 } }), contextPolicy);
+  const untransformed = defaultRounds();
+  untransformed.candidate = untransformed.candidate.map((row) => ({ ...row, exercised: false }));
+  const result = validateTaskBenefit(artifact({
+    adoption: { sessionsUsingCandidate: 0, sessionsExercised: 0 },
+    rounds: untransformed,
+  }), contextPolicy);
+  assert.equal(result.ok, true, result.issues.join('; '));
   assert.equal(result.benefit, false);
   assert.match(result.artifact.issues.join(' '), /never transformed a step/);
 });
@@ -142,8 +172,11 @@ test('a canary/restart measurement merge keeps the task evidence', async () => {
 });
 
 test('no improvement or a material regression cannot pass', () => {
+  const flatRounds = defaultRounds();
+  flatRounds.candidate = flatRounds.baseline.map((row) => ({ ...row, exercised: true }));
   const flat = validateTaskBenefit(artifact({
     candidate: { sessions: 5, correct: 5, failures: 1, turns: 20, toolCalls: 30, tokens: 70000, durationMs: 50000 },
+    rounds: flatRounds,
   }), contextPolicy);
   assert.equal(flat.benefit, false);
   assert.equal(flat.ok, true, 'a negative verdict is not a contract violation');
@@ -251,6 +284,29 @@ function contextPlan(overrides = {}) {
 test('the plan protocol accepts a task-coupled context policy', () => {
   const result = validateTaskRequest(contextPlan());
   assert.equal(result.ok, true, (result.issues ?? []).join('; '));
+});
+
+test('the plan protocol accepts bounded lossKinds and rejects invalid or unknown fields', () => {
+  const withKinds = contextPlan();
+  withKinds.plan.proposal.lossKinds = ['line-truncated', 'output-capped'];
+  const accepted = validateTaskRequest(withKinds);
+  assert.equal(accepted.ok, true, (accepted.issues ?? []).join('; '));
+  for (const lossKinds of [
+    'line-truncated',
+    [],
+    ['Line Truncated'],
+    ['line truncated'],
+    Array.from({ length: 9 }, (_, index) => `kind-${index}`),
+  ]) {
+    const plan = contextPlan();
+    plan.plan.proposal.lossKinds = lossKinds;
+    const rejected = validateTaskRequest(plan);
+    assert.equal(rejected.ok, false, JSON.stringify(lossKinds));
+    assert.match(rejected.issues.join(' '), /lossKinds/);
+  }
+  const unknown = contextPlan();
+  unknown.plan.proposal.unexpected = 'x';
+  assert.match(validateTaskRequest(unknown).issues.join(' '), /unexpected proposal field: unexpected/);
 });
 
 test('a context policy plan may declare a bounded set of functional checks and a structured answer mapping', () => {
@@ -458,6 +514,29 @@ function repairArtifact(overrides = {}) {
   };
 }
 
+function efficiencyRounds({
+  baselineTurns = [4, 4, 4, 4, 4],
+  baselineToolCalls = [6, 6, 6, 6, 6],
+  baselineCorrect = [true, true, true, true, true],
+  candidateTurns = [3, 3, 3, 3, 3],
+  candidateToolCalls = [4, 4, 4, 4, 4],
+  candidateCorrect = [true, true, true, true, true],
+} = {}) {
+  const rows = (turnsList, callsList, correctList, exercised) => turnsList.map((turns, index) => ({
+    round: index + 1,
+    turns,
+    toolCalls: callsList[index],
+    correct: correctList[index],
+    failures: 0,
+    usedCandidate: false,
+    exercised,
+  }));
+  return {
+    baseline: rows(baselineTurns, baselineToolCalls, baselineCorrect, false),
+    candidate: rows(candidateTurns, candidateToolCalls, candidateCorrect, true),
+  };
+}
+
 test('E1 a declared repair proves a quality benefit without any cost gain', () => {
   const result = validateTaskBenefit(repairArtifact(), contextPolicy);
   assert.equal(result.ok, true, result.issues.join('; '));
@@ -488,7 +567,14 @@ test('E3 a partially failing baseline is refused instead of being read as a repa
 });
 
 test('E4 the efficiency contract keeps its exact wording for a failing baseline', () => {
-  const efficiency = repairArtifact({ task: { id: 'read-long-line', promptSha256: PROMPT_SHA, expectSha256: EXPECT_SHA } });
+  const efficiency = repairArtifact({
+    task: { id: 'read-long-line', promptSha256: PROMPT_SHA, expectSha256: EXPECT_SHA },
+    rounds: efficiencyRounds({
+      baselineCorrect: [false, false, false, false, false],
+      candidateTurns: [4, 4, 4, 4, 4],
+      candidateToolCalls: [6, 6, 6, 6, 6],
+    }),
+  });
   const result = validateTaskBenefit(efficiency, contextPolicy);
   assert.equal(result.ok, false);
   assert.equal(result.benefit, false);
@@ -512,6 +598,7 @@ test('E5 the declared mode is a bounded two-value contract', () => {
     task: { ...repairArtifact().task, mode: 'efficiency' },
     baseline: { ...repairArtifact().baseline, correct: 5 },
     candidate: { ...repairArtifact().candidate, turns: 15, toolCalls: 20 },
+    rounds: efficiencyRounds(),
   }), contextPolicy);
   assert.equal(efficiency.ok, true);
   assert.equal(efficiency.benefit, true, 'an explicit efficiency mode keeps the original contract');
@@ -604,6 +691,7 @@ test('E6 an efficiency task artifact keeps the old repeatability rule byte for b
     task: { id: 'read-long-line', promptSha256: PROMPT_SHA, expectSha256: EXPECT_SHA },
     baseline: { sessions: 5, correct: 5, failures: 0, turns: 20, toolCalls: 30, tokens: 100000, durationMs: 60000 },
     candidate: { sessions: 5, correct: 5, failures: 0, turns: 15, toolCalls: 20, tokens: 90000, durationMs: 50000 },
+    rounds: efficiencyRounds(),
   });
   const measured = core.measure({
     experimentId: record.id,
@@ -697,48 +785,124 @@ test('E7 the shared conclusion projects the correction delta only for a repair b
   assert.deepEqual(Object.keys(efficiency), ['failuresDelta', 'turnsDelta', 'toolCallsDelta', 'tokensDelta', 'durationMsDelta']);
 });
 
-// Every artifact that ships in docs/evidence was produced under the efficiency
-// contract. Re-running the validator over all of them, and pinning the bytes it
-// projects, is the differential that proves the repair channel added a mode
-// instead of relaxing the old one.
-const EVIDENCE_PINS = [
-  ['task-benefit-0.2.12-20261118.json', true, true, 0, [], [], '6f3a95c97bfd8c2ab9af35cc6cf16e0f6014c6ce47ec639f18e9f926423819fe'],
-  ['task-benefit-0.2.16-adoption-chain-20261123.json', true, true, 0, [], [], 'a9ee7ca54e1083719c320cb469c81da54c78aa01c00812f836920c5fa21e3ea0'],
-  ['task-benefit-0.2.16-capped-tail-20261124-run1-incomplete.json', false, false, 1, ['taskBenefit.complete must be true; an incomplete run is unknown, not zero'], ['the candidate side regressed failures, tokens or wall time beyond the budget'], '8de49e2614be222eaa8aec4e4091f468352ca00387fa10a4238ec1804e727dcb'],
-  ['task-benefit-0.2.16-capped-tail-20261124-run10-debug-source.json', true, true, 0, [], [], 'ad6535b9d1cc43bccc2809075ffa47724da49a7ed944bc78b99bb8bdd2329522'],
-  ['task-benefit-0.2.16-capped-tail-20261124-run11-pre-review.json', true, true, 0, [], [], '04b22291c93cb4a93e317ebfea67a231c5d23aac5a1fcff8ea44a1b00613f4fc'],
-  ['task-benefit-0.2.16-capped-tail-20261124-run12-pilot-turn.json', false, false, 1, ['taskBenefit.complete must be true; an incomplete run is unknown, not zero'], ['the candidate side regressed failures, tokens or wall time beyond the budget'], 'dc7b6855c576b326865ebc31b436a5238733dfa5a4a438ae9632f4d5fcf5a637'],
-  ['task-benefit-0.2.16-capped-tail-20261124-run14-pilot-turn.json', false, false, 1, ['taskBenefit.complete must be true; an incomplete run is unknown, not zero'], [], '2270c14f7e25c9301846cc0893a220aa29bf6f87745a15872a9ad5ec837d0439'],
-  ['task-benefit-0.2.16-capped-tail-20261124-run2-functional-check.json', true, true, 0, [], [], '64b48fa2ad93d33ffe85a7bb36159da365eaf8db71efe5f47c65a73e7c8328c1'],
-  ['task-benefit-0.2.16-capped-tail-20261124-run4-trial-check.json', true, false, 0, [], ['the candidate side regressed failures, tokens or wall time beyond the budget'], '0908daab078bd0bf020e7e350f12bc1d700b47463d2a47101085b58eef28f65e'],
-  ['task-benefit-0.2.16-capped-tail-20261124-run5-pilot-turn.json', false, false, 1, ['taskBenefit.complete must be true; an incomplete run is unknown, not zero'], [], 'f59dc4f074dae5eb77b0e15fe430f39570d0a845f3859ff3c7bb0e7001e7ea92'],
-  ['task-benefit-0.2.16-capped-tail-20261124.json', true, true, 0, [], [], 'aa6c807b4371dab69fd100662c9b9583594b0d7d89b67f7171d9531178842fbc'],
-  ['task-benefit-0.2.16-plan-driven-form-final-20261124.json', true, true, 0, [], [], '364a75793dcef1c7f3ddbd8026266a23f67e2a67daf2771cffa6c3769a9645e6'],
-  ['task-benefit-0.2.2-rc.3-20261118.json', true, true, 0, [], [], '152b3c4c91da97c505f6c2ba93bf14983d59c93ab1f2dbdcd4fdc62bbd4cfa80'],
-  ['task-benefit-0.2.2-rc.5-20261119.json', true, true, 0, [], [], '459ebb7aaf85740ff1410da55e8c96b909de3f9d8adeb4c293ef6cfa8813251f'],
-  ['task-benefit-0.2.2-rc.5-ptc-0.2.15-20261120.json', true, true, 0, [], [], 'd350503a6f77f3692e1f162f802234e48dccde64bcd28d483f30342f9d03579c'],
-  ['task-benefit-0.2.2-rc.5-ptc-20261120.json', true, true, 0, [], [], '85449fae855bd752158e758a39f1935113557d6e01eb41d36ecf9915acfd7764'],
+test('historical stored taskBenefit observations without per-round rows stay readable and explainable', () => {
+  const { rounds: _rounds, ...stored } = artifact();
+  const legacyStored = {
+    ...stored,
+    improvement: 'context-policy',
+    correctness: { baseline: true, candidate: true },
+    improved: true,
+    regression: false,
+    mechanismRan: true,
+    benefit: true,
+    issues: [],
+  };
+  assert.equal(Object.hasOwn(legacyStored, 'rounds'), false);
+  assert.equal(Object.hasOwn(legacyStored, 'efficiencyAttribution'), false);
+  const observation = {
+    at: '2026-01-02T00:00:00.000Z',
+    solvesProblem: true,
+    sideEffects: [],
+    orphanResources: ['none'],
+    reversible: true,
+    cleanupEvidence: 'disposed',
+    repeatable: true,
+    regressionPassed: true,
+    evidenceKind: 'task-coupled',
+    metrics: { taskSessions: 5, taskTurns: 15, taskToolCalls: 20, taskBenefit: 1 },
+    beforeMetrics: { sessions: 5, correct: 5, failures: 1, turns: 20, toolCalls: 30, tokens: 100000, durationMs: 60000 },
+    afterMetrics: { sessions: 5, correct: 5, failures: 1, turns: 15, toolCalls: 20, tokens: 70000, durationMs: 50000 },
+    observationWindow: 'task:read-long-line',
+    sampleCount: 5,
+    taskBenefit: legacyStored,
+  };
+  const record = {
+    runtimeRecovered: true,
+    proposal: { improvement: 'context-policy', benefitModel: { kind: 'workflow' }, target: 'read-long-line' },
+    latestObservation: observation,
+    observations: [observation],
+  };
+  const gates = promotionGates(record);
+  assert.equal(gates.taskBenefit, true);
+  assert.equal(gates.workflowBenefit, true);
+  assert.equal(gates.eligible, true);
+  const decision = classifyExperimentDecision(record, { source: 'restored' });
+  assert.equal(decision.kind, 'benefit');
+  assert.equal(decision.eligible, true);
+
+  const merged = mergeMeasurement(
+    { at: 'now', solvesProblem: true, evidenceKind: 'task-coupled', taskBenefit: legacyStored },
+    { at: 'then', reversible: true },
+  );
+  assert.deepEqual(merged.taskBenefit, legacyStored);
+  assert.equal(Object.hasOwn(merged.taskBenefit, 'rounds'), false);
+  const snapshot = snapshotEvidenceFromRecord(record);
+  const hydrated = hydrateRecordFromSnapshot({ id: 'exp-legacy-stored' }, snapshot);
+  assert.deepEqual(hydrated.latestObservation.taskBenefit, legacyStored);
+  assert.equal(promotionGates({ ...record, latestObservation: hydrated.latestObservation }).taskBenefit, true);
+
+  // The same stored shape is not accepted as a new efficiency submission.
+  const resubmitted = validateTaskBenefit(legacyStored, contextPolicy);
+  assert.equal(resubmitted.ok, false);
+  assert.equal(resubmitted.benefit, false);
+  assert.match(resubmitted.issues.join(' '), /taskBenefit\.rounds is required for efficiency evidence/);
+});
+
+test('repair evidence with supplied per-round rows still validates their consistency', () => {
+  const invalid = repairArtifact({
+    rounds: {
+      baseline: defaultRounds().baseline,
+      candidate: defaultRounds().candidate,
+    },
+  });
+  // The repair sample has zero correct baseline sessions; the supplied rows
+  // claim every baseline round was correct, so round consistency rejects it.
+  const result = validateTaskBenefit(invalid, contextPolicy);
+  assert.equal(result.ok, false);
+  assert.equal(result.benefit, false);
+  assert.match(result.issues.join(' '), /rounds\.baseline correct must equal the aggregate/);
+});
+
+// Every artifact that ships in docs/evidence predates per-round attribution.
+// It remains historical evidence on disk, but it must not be accepted as a new
+// efficiency submission; historical read paths are covered above without
+// re-running the new-submission validator.
+const LEGACY_EVIDENCE_FILES = [
+  'task-benefit-0.2.12-20261118.json',
+  'task-benefit-0.2.16-adoption-chain-20261123.json',
+  'task-benefit-0.2.16-capped-tail-20261124-run1-incomplete.json',
+  'task-benefit-0.2.16-capped-tail-20261124-run10-debug-source.json',
+  'task-benefit-0.2.16-capped-tail-20261124-run11-pre-review.json',
+  'task-benefit-0.2.16-capped-tail-20261124-run12-pilot-turn.json',
+  'task-benefit-0.2.16-capped-tail-20261124-run14-pilot-turn.json',
+  'task-benefit-0.2.16-capped-tail-20261124-run2-functional-check.json',
+  'task-benefit-0.2.16-capped-tail-20261124-run4-trial-check.json',
+  'task-benefit-0.2.16-capped-tail-20261124-run5-pilot-turn.json',
+  'task-benefit-0.2.16-capped-tail-20261124.json',
+  'task-benefit-0.2.16-plan-driven-form-final-20261124.json',
+  'task-benefit-0.2.2-rc.3-20261118.json',
+  'task-benefit-0.2.2-rc.5-20261119.json',
+  'task-benefit-0.2.2-rc.5-ptc-0.2.15-20261120.json',
+  'task-benefit-0.2.2-rc.5-ptc-20261120.json',
 ];
 
-test('E11 every shipped task-benefit artifact keeps its verdict and projection bytes', () => {
+test('E11 shipped legacy task-benefit artifacts cannot be resubmitted as new efficiency evidence', () => {
   const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'evidence');
-  for (const [file, ok, benefit, issueCount, issues, verdictIssues, digest] of EVIDENCE_PINS) {
+  for (const file of LEGACY_EVIDENCE_FILES) {
     const doc = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
     const artifact = doc?.producer?.artifact;
     assert.ok(artifact, `${file} must still carry the produced artifact`);
+    assert.equal(artifact.schemaVersion, 1, file);
+    assert.equal(Object.hasOwn(artifact, 'rounds'), false, `${file} is historical evidence without rounds`);
     const result = validateTaskBenefit(artifact, {
       hostSha256: artifact.candidateHostSha256 ?? null,
       taskId: artifact.taskId ?? null,
       improvement: artifact.improvement ?? 'context-policy',
       applicability: artifact.host ?? null,
     });
-    assert.equal(result.ok, ok, `${file}: ${result.issues.join('; ')}`);
-    assert.equal(result.benefit, benefit, file);
-    assert.equal(result.issues.length, issueCount, `${file}: ${result.issues.join('; ')}`);
-    assert.deepEqual(result.issues.slice(0, issues.length), issues, file);
-    assert.deepEqual(result.verdictIssues.slice(0, verdictIssues.length), verdictIssues, file);
-    const stable = crypto.createHash('sha256').update(JSON.stringify(result.artifact)).digest('hex');
-    assert.equal(stable, digest, `${file} projection changed; the efficiency contract must stay byte-identical`);
-    assert.equal(rangeMissing(result.artifact), true, `${file} must not gain the repair keys`);
+    assert.equal(result.ok, false, `${file} must be rejected as a new efficiency submission`);
+    assert.equal(result.benefit, false, file);
+    assert.match(result.issues.join(' '), /taskBenefit\.rounds is required for efficiency evidence/, file);
+    assert.equal(rangeMissing(result.artifact), true, `${file} must not grow new keys`);
   }
 });

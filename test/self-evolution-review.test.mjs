@@ -907,6 +907,27 @@ test('no stable signal and no experience candidate compose to no-action instead 
   assert.deepEqual(composed.experience.none, { reason: 'no-failure-signal' });
 });
 
+test('reviewExperience passes focus to the bounded store read and resolves old targets', async (t) => {
+  const root = await scratch(t, 'experience-focus');
+  const store = openSharedExperience(root);
+  t.after(() => { try { store.close(); } catch { /* already closed */ } });
+  const versions = { dsh: '1.30.0', cordis: '4.1.0', evolution: '0.3.0' };
+  for (let index = 0; index < 5; index += 1) {
+    store.recordFailure({ id: sha256(`review-focus-target:${index}`), type: 'tool/error', code: 'E_TOOL_FAILED', target: 'tool:edge-cache' });
+  }
+  for (let index = 0; index < 600; index += 1) {
+    store.recordFailure({ id: sha256(`review-focus-noise:${index}`), type: 'tool/error', code: 'E_TOOL_FAILED', target: `tool:noise_${index}` });
+  }
+  const focused = reviewExperience({ store, versions, focus: 'tool:edge-cache', now: Date.now() + 60_000 });
+  assert.ok(focused.selected, `focused review must find the old target: ${JSON.stringify(focused.none)}`);
+  assert.equal(focused.selected.problemKey, 'tool edge-cache');
+  assert.equal(focused.selected.occurrences, 5);
+  assert.equal(focused.sources.truncated, false);
+  const unfocused = reviewExperience({ store, versions, now: Date.now() + 60_000 });
+  assert.equal(unfocused.selected, null);
+  assert.equal(unfocused.sources.truncated, true);
+});
+
 test('reviewExperience reuses the unified experience store and reports its absence explicitly', async (t) => {
   const root = await scratch(t, 'experience-store');
   const store = openSharedExperience(root);
@@ -1481,6 +1502,41 @@ test('a context-policy capability reports its paired workflow benefit instead of
   const reasons = record.value.reasons.join(' ');
   assert.match(reasons, /registers no tool/);
   assert.match(reasons, /mechanism ran in 3 session\(s\), with the model selecting it in 0 session\(s\)/);
+});
+
+test('historical stored taskBenefit observations without rounds stay readable by benefit provenance', async (t) => {
+  const env = await fixture(t, 'provenance-legacy-task-benefit');
+  await writeConsumers(env);
+  await writeEvidence(env, {
+    solvesProblem: true,
+    observationWindow: 'task:read-long-config-line',
+    taskBenefit: {
+      schemaVersion: 1,
+      kind: 'paired-real-session',
+      complete: true,
+      taskId: 'task-legacy-stored',
+      improvement: 'context-policy',
+      mechanismRan: true,
+      benefit: true,
+      regression: false,
+      adoption: { sessionsUsingCandidate: 0, sessionsExercised: 3 },
+      // Historical projected observation from before per-round rows existed.
+      improved: true,
+      correctness: { baseline: true, candidate: true },
+      issues: [],
+    },
+  });
+  const usage = { source: 'session-evidence', coverage: USAGE_COVERAGE, complete: true, recordsComplete: true, records: { [RECORD_ID]: {
+    workflowInvocations: null, verificationInvocations: null, unattributedInvocations: null,
+    measurement: 'no-tool-surface', capabilityAssessment: 'unknown',
+  } } };
+  const result = await readPublishedPluginReview({ paths: env.paths, host: CURRENT_HOST, usage });
+  const [record] = result.records;
+  assert.equal(record.value.benefitProvenance, 'paired-workflow');
+  assert.equal(record.value.experimentBenefit, true);
+  assert.equal(record.value.tier, 'experiment-benefit');
+  assert.equal(result.valueSummary.experimentBenefit, 1);
+  assert.match(record.value.reasons.join(' '), /mechanism ran in 3 session\(s\), with the model selecting it in 0 session\(s\)/);
 });
 
 test('a no-tool-surface capability without paired evidence is unknown, never a retirement candidate', async (t) => {

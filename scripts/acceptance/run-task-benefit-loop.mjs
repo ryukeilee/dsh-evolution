@@ -444,6 +444,7 @@ function planFor(options = {}) {
       impactScope: ['acp', 'desktop'],
       successMetrics: ['fewer turns and tool calls on the same three-file task', 'all three sentinels answered correctly'],
       improvement: selected.improvement,
+      lossKinds: scenarioKinds,
       benefitModel: { kind: 'workflow' },
       rootCause: 'observed ' + scenarioKinds.join('/') + ' recovered by ' + scenarioTools.join('/') + '; the sentinel is outside the first model-visible read result',
   };
@@ -522,8 +523,22 @@ async function runNegativeControls({ artifact, planTarget, selection }) {
   const variants = [
     { label: 'missing', artifact: null, code: 'E_DESKTOP_TASK_EVIDENCE_MISSING' },
     { label: 'mismatch', artifact: (copy) => { copy.candidateHostSha256 = 'd'.repeat(64); }, code: 'E_DESKTOP_TASK_EVIDENCE_MISMATCH' },
-    { label: 'no-benefit', artifact: (copy) => { copy.candidate.turns = copy.baseline.turns; copy.candidate.toolCalls = copy.baseline.toolCalls; }, code: 'E_DESKTOP_BENEFIT_UNPROVEN' },
-    { label: 'unadopted', artifact: (copy) => { copy.adoption.sessionsExercised = 0; }, code: 'E_DESKTOP_BENEFIT_UNPROVEN' },
+    { label: 'no-benefit', artifact: (copy) => {
+      copy.candidate.turns = copy.baseline.turns;
+      copy.candidate.toolCalls = copy.baseline.toolCalls;
+      // Keep the per-round rows internally consistent with the aggregate.
+      const baselineByRound = new Map((copy.rounds?.baseline ?? []).map((row) => [row.round, row]));
+      for (const row of copy.rounds?.candidate ?? []) {
+        const base = baselineByRound.get(row.round);
+        if (!base) continue;
+        row.turns = base.turns;
+        row.toolCalls = base.toolCalls;
+      }
+    }, code: 'E_DESKTOP_BENEFIT_UNPROVEN' },
+    { label: 'unadopted', artifact: (copy) => {
+      copy.adoption.sessionsExercised = 0;
+      for (const row of copy.rounds?.candidate ?? []) row.exercised = false;
+    }, code: 'E_DESKTOP_BENEFIT_UNPROVEN' },
   ];
   for (const variant of variants) {
     const negativeTaskId = mintTaskId();

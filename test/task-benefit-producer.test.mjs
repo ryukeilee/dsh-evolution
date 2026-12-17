@@ -2339,3 +2339,195 @@ test('E10 normalizeTask validates repair mode and requires reads', () => {
   assert.equal(task.mode, 'repair');
   assert.equal(task.reads.length, 1);
 });
+
+// ---------------------------------------------------------------------------
+// Per-round attribution for paired task evidence
+// ---------------------------------------------------------------------------
+
+const ROUND_TASK = {
+  id: 'read-files-rounds',
+  prompt: 'read a.json b.json c.json',
+  expect: JSON.stringify(TOKENS),
+};
+const ROUND_HOST = 'return { name: "complete-line", inject: ["tools"], apply(ctx) {} };';
+const ROUND_VERSIONS = { dsh: '0.2.2-rc.3', cordis: '4.1.0' };
+
+function roundRow(side, turns, toolCalls, extra = {}) {
+  return sessionRow({
+    side, turns, toolCalls, tokens: 10000 + turns, durationMs: 1000 + turns,
+    ...extra,
+  });
+}
+
+function roundArtifact({ baseline, candidate, adoption, task = ROUND_TASK }) {
+  return buildTaskBenefitArtifact({
+    taskId: 'task-rounds',
+    task,
+    candidateHost: ROUND_HOST,
+    model: 'opencode-go/deepseek-v4.1-flash',
+    host: ROUND_VERSIONS,
+    runs: 3,
+    baseline,
+    candidate,
+    adoption,
+  });
+}
+
+function roundBinding(artifact, improvement = 'context-policy') {
+  return {
+    hostSha256: artifact.candidateHostSha256,
+    taskId: 'task-rounds',
+    improvement,
+    applicability: ROUND_VERSIONS,
+  };
+}
+
+test('efficiency benefit is attributed only to paired rounds where the candidate took effect (context-policy)', () => {
+  const baseline = [5, 5, 5].map((turns) => roundRow('baseline', turns, turns, { exercised: false }));
+  const candidateA = [
+    roundRow('candidate', 5, 5, { exercised: false }),
+    roundRow('candidate', 4, 4, { exercised: true }),
+    roundRow('candidate', 4, 4, { exercised: true }),
+  ];
+  const candidateB = [
+    roundRow('candidate', 3, 3, { exercised: false }),
+    roundRow('candidate', 5, 5, { exercised: true }),
+    roundRow('candidate', 5, 5, { exercised: true }),
+  ];
+  const artifactA = roundArtifact({ baseline, candidate: candidateA, adoption: { sessionsUsingCandidate: 0, sessionsExercised: 2 } });
+  const artifactB = roundArtifact({ baseline, candidate: candidateB, adoption: { sessionsUsingCandidate: 0, sessionsExercised: 2 } });
+  // Both aggregate to baseline 15 vs candidate 13; only A saves on the rounds
+  // where the policy actually transformed a step.
+  assert.equal(artifactA.baseline.turns, artifactB.baseline.turns);
+  assert.equal(artifactA.candidate.turns, artifactB.candidate.turns);
+  const verdictA = validateTaskBenefit(artifactA, roundBinding(artifactA));
+  assert.equal(verdictA.ok, true, verdictA.issues.join('; '));
+  assert.equal(verdictA.benefit, true);
+  assert.deepEqual(verdictA.artifact.efficiencyAttribution, {
+    basis: 'paired-effective-rounds',
+    effectiveRounds: [2, 3],
+    turnsSaved: 2,
+    toolCallsSaved: 2,
+    attributed: true,
+    unattributedSavings: false,
+  });
+
+  const verdictB = validateTaskBenefit(artifactB, roundBinding(artifactB));
+  assert.equal(verdictB.ok, true, verdictB.issues.join('; '));
+  assert.equal(verdictB.benefit, false);
+  assert.equal(verdictB.artifact.efficiencyAttribution.attributed, false);
+  assert.equal(verdictB.artifact.efficiencyAttribution.unattributedSavings, true);
+  assert.match(verdictB.artifact.issues.join(' '), /not observed on rounds where it took effect/);
+});
+
+test('tool-form per-round attribution uses usedCandidate, not aggregate adoption totals', () => {
+  const baseline = [5, 5, 5].map((turns) => roundRow('baseline', turns, turns, { usedCandidate: false }));
+  const candidateA = [
+    roundRow('candidate', 5, 5, { usedCandidate: false }),
+    roundRow('candidate', 4, 4, { usedCandidate: true }),
+    roundRow('candidate', 4, 4, { usedCandidate: true }),
+  ];
+  const candidateB = [
+    roundRow('candidate', 3, 3, { usedCandidate: false }),
+    roundRow('candidate', 5, 5, { usedCandidate: true }),
+    roundRow('candidate', 5, 5, { usedCandidate: true }),
+  ];
+  const artifactA = roundArtifact({ baseline, candidate: candidateA, adoption: { sessionsUsingCandidate: 2, sessionsExercised: 0 } });
+  const artifactB = roundArtifact({ baseline, candidate: candidateB, adoption: { sessionsUsingCandidate: 2, sessionsExercised: 0 } });
+  const verdictA = validateTaskBenefit(artifactA, roundBinding(artifactA, 'tool'));
+  assert.equal(verdictA.ok, true, verdictA.issues.join('; '));
+  assert.equal(verdictA.benefit, true);
+  assert.deepEqual(verdictA.artifact.efficiencyAttribution.effectiveRounds, [2, 3]);
+  const verdictB = validateTaskBenefit(artifactB, roundBinding(artifactB, 'tool'));
+  assert.equal(verdictB.ok, true, verdictB.issues.join('; '));
+  assert.equal(verdictB.benefit, false);
+  assert.equal(verdictB.artifact.efficiencyAttribution.unattributedSavings, true);
+});
+
+test('per-round rows are validated for shape, duplicate/missing rounds, aggregates and adoption counts', () => {
+  const baseline = [5, 5, 5].map((turns) => roundRow('baseline', turns, turns, { exercised: false }));
+  const candidate = [
+    roundRow('candidate', 5, 5, { exercised: false }),
+    roundRow('candidate', 4, 4, { exercised: true }),
+    roundRow('candidate', 4, 4, { exercised: true }),
+  ];
+  const artifact = roundArtifact({ baseline, candidate, adoption: { sessionsUsingCandidate: 0, sessionsExercised: 2 } });
+  const binding = roundBinding(artifact);
+  const mutate = (change) => {
+    const copy = JSON.parse(JSON.stringify(artifact));
+    change(copy);
+    const verdict = validateTaskBenefit(copy, binding);
+    assert.equal(verdict.ok, false, JSON.stringify(change));
+    assert.equal(verdict.benefit, false);
+    return verdict;
+  };
+  assert.match(mutate((copy) => { copy.rounds.baseline[1].round = 1; }).issues.join(' '), /duplicate round 1/);
+  assert.match(mutate((copy) => { copy.rounds.candidate[2].round = 4; }).issues.join(' '), /missing round\(s\) 3/);
+  assert.match(mutate((copy) => { copy.rounds.candidate[1].turns = 1; }).issues.join(' '), /turns must equal the aggregate/);
+  assert.match(mutate((copy) => { copy.rounds.candidate[2].toolCalls = 1; }).issues.join(' '), /toolCalls must equal the aggregate/);
+  assert.match(mutate((copy) => { copy.rounds.candidate[0].correct = false; }).issues.join(' '), /correct must equal the aggregate/);
+  assert.match(mutate((copy) => { copy.rounds.baseline[0].failures = 1; }).issues.join(' '), /failures must equal the aggregate/);
+  assert.match(mutate((copy) => { copy.adoption.sessionsExercised = 1; }).issues.join(' '), /exercised count must equal/);
+  assert.match(mutate((copy) => { copy.rounds.candidate[1].exercised = 'yes'; }).issues.join(' '), /must be a boolean/);
+  assert.match(mutate((copy) => { copy.rounds.candidate.pop(); }).issues.join(' '), /must contain 3 through 10 rounds|same number of rounds/);
+  assert.match(mutate((copy) => { copy.rounds = null; }).issues.join(' '), /rounds must be an object/);
+  // Binding checks still bind the whole artifact, including per-round rows.
+  const wrongBinding = validateTaskBenefit(artifact, { ...binding, hostSha256: 'd'.repeat(64) });
+  assert.equal(wrongBinding.ok, false);
+  assert.equal(wrongBinding.benefit, false);
+});
+
+test('efficiency artifacts without per-round rows are rejected; repair keeps the quality contract', () => {
+  const baseline = [5, 5, 5].map((turns) => roundRow('baseline', turns, turns, { exercised: false }));
+  const candidate = [
+    roundRow('candidate', 3, 3, { exercised: false }),
+    roundRow('candidate', 5, 5, { exercised: true }),
+    roundRow('candidate', 5, 5, { exercised: true }),
+  ];
+  const artifact = roundArtifact({ baseline, candidate, adoption: { sessionsUsingCandidate: 0, sessionsExercised: 2 } });
+  delete artifact.rounds;
+  const verdict = validateTaskBenefit(artifact, roundBinding(artifact));
+  assert.equal(verdict.ok, false);
+  assert.equal(verdict.benefit, false, 'an unrounded efficiency artifact is no longer accepted as legacy aggregate evidence');
+  assert.match(verdict.issues.join(' '), /taskBenefit\.rounds is required for efficiency evidence/);
+  assert.equal(Object.hasOwn(verdict.artifact, 'rounds'), false);
+  assert.equal(Object.hasOwn(verdict.artifact, 'efficiencyAttribution'), false);
+
+  // Repair evidence keeps its correctness-based qualityBenefit contract even
+  // without rounds; a supplied rounds block is still consistency-checked.
+  const repairTask = normalizeTask({
+    id: 'repair-no-rounds', prompt: 'read the files', expect: JSON.stringify(['sentinel-a']),
+    reads: [{ path: '/tmp/a.json', token: 'sentinel-a' }], mode: 'repair',
+  });
+  const repairBaseline = [0, 1, 2].map(() => roundRow('baseline', 5, 3, { correct: false, exercised: true }));
+  const repairCandidate = [0, 1, 2].map(() => roundRow('candidate', 5, 3, { correct: true, exercised: true }));
+  const repair = roundArtifact({
+    baseline: repairBaseline, candidate: repairCandidate,
+    adoption: { sessionsUsingCandidate: 0, sessionsExercised: 3 }, task: repairTask,
+  });
+  delete repair.rounds;
+  const repairVerdict = validateTaskBenefit(repair, roundBinding(repair));
+  assert.equal(repairVerdict.ok, true, repairVerdict.issues.join('; '));
+  assert.equal(repairVerdict.benefit, true);
+  assert.equal(repairVerdict.artifact.qualityBenefit, true);
+});
+
+test('repair artifacts keep the qualityBenefit contract even when efficiency rounds show no savings', () => {
+  const task = normalizeTask({
+    id: 'repair-rounds', prompt: 'read the files', expect: JSON.stringify(['sentinel-a']),
+    reads: [{ path: '/tmp/a.json', token: 'sentinel-a' }], mode: 'repair',
+  });
+  const baseline = [0, 1, 2].map(() => roundRow('baseline', 5, 3, { correct: false, exercised: true }));
+  const candidate = [
+    roundRow('candidate', 5, 3, { correct: true, exercised: true }),
+    roundRow('candidate', 5, 3, { correct: true, exercised: false }),
+    roundRow('candidate', 5, 3, { correct: true, exercised: false }),
+  ];
+  const artifact = roundArtifact({ baseline, candidate, adoption: { sessionsUsingCandidate: 0, sessionsExercised: 1 }, task });
+  const verdict = validateTaskBenefit(artifact, roundBinding(artifact));
+  assert.equal(verdict.ok, true, verdict.issues.join('; '));
+  assert.equal(verdict.benefit, true);
+  assert.equal(verdict.artifact.qualityBenefit, true);
+  assert.equal(verdict.artifact.improved, false);
+  assert.equal(Object.hasOwn(verdict.artifact, 'efficiencyAttribution'), false);
+});

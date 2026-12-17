@@ -352,6 +352,45 @@ test('a metrics-bearing failure keeps the frozen opener replay digest', t => {
   assert.equal(store.recordFailure({ id, type: 'tool/error', code: 'ENOENT', target: 'tool:read_file' }).duplicate, true);
 });
 
+test('discover focus is bounded to the newest scan range and reports truncation honestly', t => {
+  const store = openSharedExperience(temporary(t));
+  t.after(() => store.close());
+  for (let index = 0; index < 5; index += 1) {
+    store.recordFailure({ id: experienceEventId('focus-target', index), type: 'tool/error', code: 'ENOENT', target: 'tool:read' });
+  }
+  for (let index = 0; index < 600; index += 1) {
+    store.recordFailure({ id: experienceEventId('focus-noise', index), type: 'tool/error', code: 'ENOENT', target: `tool:noise_${index}` });
+  }
+  // No focus keeps the original 500-row window and truncation semantics.
+  const unfocused = store.discover({ window: 500 });
+  assert.equal(unfocused.records.length, 500);
+  assert.equal(unfocused.considered, 500);
+  assert.equal(unfocused.truncated, true);
+  assert.equal(unfocused.records.some((row) => row.scope === 'tool read'), false);
+
+  // Focus scans the bounded newest range and finds the older target.
+  const focused = store.discover({ window: 500, focus: 'tool:read' });
+  assert.equal(focused.records.length, 1);
+  assert.equal(focused.records[0].scope, 'tool read');
+  assert.equal(focused.truncated, false);
+  assert.equal(focused.considered, 1);
+
+  const none = store.discover({ window: 500, focus: 'no-such-target' });
+  assert.deepEqual(none.records, []);
+  assert.equal(none.truncated, false);
+  assert.equal(none.considered, 0);
+
+  // Push the old target outside the bounded scan range: the focused read must
+  // stop at its scan limit and report the incomplete result instead of
+  // scanning the whole table or claiming no signal.
+  for (let index = 0; index < 2100; index += 1) {
+    store.recordFailure({ id: experienceEventId('focus-overflow', index), type: 'tool/error', code: 'ENOENT', target: `tool:overflow_${index}` });
+  }
+  const overflow = store.discover({ window: 500, focus: 'tool:read' });
+  assert.deepEqual(overflow.records, []);
+  assert.equal(overflow.truncated, true, 'rows outside the bounded scan range make the focused answer incomplete');
+});
+
 test('promotion facts accept the canonical problem identity evolution_plan emits', t => {
   const root = temporary(t);
   const store = openSharedExperience(path.join(root, 'shared'));
