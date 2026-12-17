@@ -9,16 +9,16 @@
     "desktop-hard-killed-during-canary",
     "restart-replayed-workload-to-stable"
   ],
-  "verifiedSourceCommit": "84d6eb221b5173da6bc0ca76fcc713118c45b34e",
+  "verifiedSourceCommit": "3e537427492dbdc3a75baa23a4c17ef54a2975ed",
   "tarball": {
     "file": "dsh-evolution-0.4.0.tgz",
-    "sha256": "295e7c840b03967bb76554a57b8abb4ccf5609569dba871c478ea246baea3958",
-    "contentSha256": "35746af165e2b63870d5919dede66a32264162796b5a50e331b8ea662da1f63b"
+    "sha256": "53d7fb8a2ca8fa1cb076499e4a63f5451aed6479a9ccb748305f117a682e8a4b",
+    "contentSha256": "3bab8c322c91d22899be524bcd0c8d9a14089e7d082275c4c4a2bdc1c83b45d8"
   },
   "callCounterProbe": "isolated desktop profile tools/execute counter for the candidate tool and read; logs timing/name only",
   "task": {
-    "taskId": "desktop-task-7af8ca3214b5",
-    "tool": "read_complete_line_7174a4b4",
+    "taskId": "desktop-task-5a05ff87fd50",
+    "tool": "read_complete_line_1c2654ad",
     "planWorkloadSamples": 1,
     "planWorkloadSteps": 3,
     "planWorkloadRepetitions": 5,
@@ -65,7 +65,7 @@
       "approvedProfiles": [
         "acp"
       ],
-      "stableCommittedAt": "2026-12-17T16:30:43.682Z"
+      "stableCommittedAt": "2026-12-17T16:57:59.915Z"
     },
     "activeFailureMemoryEntries": 0,
     "conclusion": {
@@ -107,9 +107,10 @@
   },
   "unverified": [
     "The run used only Desktop host 0.3.0-rc.3 and the direct tool route; other supported host versions and the PTC/run_code route were not rerun on a real Electron host in this change.",
+    "This real Desktop run exercised the workload obligation and restart replay path on the final package content. The new task-only samples-only obligation, startup-health non-completion, unavailable no-result/timeout recovery, descriptor refusal and rollback learning are proven by integrated real-kernel/host tests (including the task-coupled artifact path) plus fixtures, not by a separate real Electron run.",
     "Tool-pipeline no-result and timeout classification is proven by injected host/kernel fixtures plus real Desktop state/journal integration tests, not by forcing the real Electron tools pipeline to fail.",
     "The paired-session artifact is a deterministic fixture; this evidence proves the reps-bound Desktop workload obligation, exact replay call count, interruption recovery, observation counting and stable publication; rollback learning and unavailable no-result/timeout paths are proven by tests, and real-model task quality is not measured.",
-    "Legacy no-workload and context-policy single/multi-check behavior is covered by the repository test suite rather than a new real-host run."
+    "Legacy no-workload/obsolete health-only records and context-policy single/multi-check behavior are covered by the repository test suite rather than a new real-host run."
   ],
-  "finishedAt": "2026-12-17T16:31:11Z"
+  "finishedAt": "2026-12-17T16:58:19Z"
 }
