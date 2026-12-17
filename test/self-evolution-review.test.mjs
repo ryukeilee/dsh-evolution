@@ -1504,6 +1504,41 @@ test('a context-policy capability reports its paired workflow benefit instead of
   assert.match(reasons, /mechanism ran in 3 session\(s\), with the model selecting it in 0 session\(s\)/);
 });
 
+test('historical stored taskBenefit observations without rounds stay readable by benefit provenance', async (t) => {
+  const env = await fixture(t, 'provenance-legacy-task-benefit');
+  await writeConsumers(env);
+  await writeEvidence(env, {
+    solvesProblem: true,
+    observationWindow: 'task:read-long-config-line',
+    taskBenefit: {
+      schemaVersion: 1,
+      kind: 'paired-real-session',
+      complete: true,
+      taskId: 'task-legacy-stored',
+      improvement: 'context-policy',
+      mechanismRan: true,
+      benefit: true,
+      regression: false,
+      adoption: { sessionsUsingCandidate: 0, sessionsExercised: 3 },
+      // Historical projected observation from before per-round rows existed.
+      improved: true,
+      correctness: { baseline: true, candidate: true },
+      issues: [],
+    },
+  });
+  const usage = { source: 'session-evidence', coverage: USAGE_COVERAGE, complete: true, recordsComplete: true, records: { [RECORD_ID]: {
+    workflowInvocations: null, verificationInvocations: null, unattributedInvocations: null,
+    measurement: 'no-tool-surface', capabilityAssessment: 'unknown',
+  } } };
+  const result = await readPublishedPluginReview({ paths: env.paths, host: CURRENT_HOST, usage });
+  const [record] = result.records;
+  assert.equal(record.value.benefitProvenance, 'paired-workflow');
+  assert.equal(record.value.experimentBenefit, true);
+  assert.equal(record.value.tier, 'experiment-benefit');
+  assert.equal(result.valueSummary.experimentBenefit, 1);
+  assert.match(record.value.reasons.join(' '), /mechanism ran in 3 session\(s\), with the model selecting it in 0 session\(s\)/);
+});
+
 test('a no-tool-surface capability without paired evidence is unknown, never a retirement candidate', async (t) => {
   const env = await fixture(t, 'provenance-no-tool-surface-unproven');
   await writeConsumers(env);

@@ -336,6 +336,14 @@ async function writeEvidence(homeDir, taskId, planValue) {
     baseline: { sessions: 3, correct: 3, failures: 0, turns: 9, toolCalls: 6, tokens: 1000, durationMs: 1000 },
     candidate: { sessions: 3, correct: 3, failures: 0, turns: 6, toolCalls: 3, tokens: 1000, durationMs: 1000 },
     adoption: { sessionsUsingCandidate: 0, sessionsExercised: 3 },
+    rounds: {
+      baseline: [1, 2, 3].map((round) => ({
+        round, turns: 3, toolCalls: 2, correct: true, failures: 0, usedCandidate: false, exercised: false,
+      })),
+      candidate: [1, 2, 3].map((round) => ({
+        round, turns: 2, toolCalls: 1, correct: true, failures: 0, usedCandidate: false, exercised: true,
+      })),
+    },
   };
   const dir = taskChannelPaths(homeDir).taskEvidence;
   await fs.mkdir(dir, { recursive: true });

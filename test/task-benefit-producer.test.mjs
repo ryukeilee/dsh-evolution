@@ -2477,7 +2477,7 @@ test('per-round rows are validated for shape, duplicate/missing rounds, aggregat
   assert.equal(wrongBinding.benefit, false);
 });
 
-test('legacy artifacts without per-round rows keep the aggregate-only contract', () => {
+test('efficiency artifacts without per-round rows are rejected; repair keeps the quality contract', () => {
   const baseline = [5, 5, 5].map((turns) => roundRow('baseline', turns, turns, { exercised: false }));
   const candidate = [
     roundRow('candidate', 3, 3, { exercised: false }),
@@ -2487,10 +2487,29 @@ test('legacy artifacts without per-round rows keep the aggregate-only contract',
   const artifact = roundArtifact({ baseline, candidate, adoption: { sessionsUsingCandidate: 0, sessionsExercised: 2 } });
   delete artifact.rounds;
   const verdict = validateTaskBenefit(artifact, roundBinding(artifact));
-  assert.equal(verdict.ok, true, verdict.issues.join('; '));
-  assert.equal(verdict.benefit, true, 'without per-round evidence the legacy aggregate rule is unchanged');
+  assert.equal(verdict.ok, false);
+  assert.equal(verdict.benefit, false, 'an unrounded efficiency artifact is no longer accepted as legacy aggregate evidence');
+  assert.match(verdict.issues.join(' '), /taskBenefit\.rounds is required for efficiency evidence/);
   assert.equal(Object.hasOwn(verdict.artifact, 'rounds'), false);
   assert.equal(Object.hasOwn(verdict.artifact, 'efficiencyAttribution'), false);
+
+  // Repair evidence keeps its correctness-based qualityBenefit contract even
+  // without rounds; a supplied rounds block is still consistency-checked.
+  const repairTask = normalizeTask({
+    id: 'repair-no-rounds', prompt: 'read the files', expect: JSON.stringify(['sentinel-a']),
+    reads: [{ path: '/tmp/a.json', token: 'sentinel-a' }], mode: 'repair',
+  });
+  const repairBaseline = [0, 1, 2].map(() => roundRow('baseline', 5, 3, { correct: false, exercised: true }));
+  const repairCandidate = [0, 1, 2].map(() => roundRow('candidate', 5, 3, { correct: true, exercised: true }));
+  const repair = roundArtifact({
+    baseline: repairBaseline, candidate: repairCandidate,
+    adoption: { sessionsUsingCandidate: 0, sessionsExercised: 3 }, task: repairTask,
+  });
+  delete repair.rounds;
+  const repairVerdict = validateTaskBenefit(repair, roundBinding(repair));
+  assert.equal(repairVerdict.ok, true, repairVerdict.issues.join('; '));
+  assert.equal(repairVerdict.benefit, true);
+  assert.equal(repairVerdict.artifact.qualityBenefit, true);
 });
 
 test('repair artifacts keep the qualityBenefit contract even when efficiency rounds show no savings', () => {

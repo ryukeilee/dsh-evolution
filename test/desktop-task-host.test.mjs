@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 
 import { onTeardown, tempDir } from './fixtures/temp-dir.mjs';
 import { assertTaskEvidenceModeBinding, createDesktopTaskHost, losslessCanonicalText } from '../lib/desktop-task-host.js';
+import { validateTaskBenefit } from '../lib/orchestrator.js';
 import { normalizeCanaryVerification } from '../lib/canary-verification.js';
 import { taskAnswersDigest } from '../lib/task-answer-contract.js';
 import { isVerificationCall } from '../lib/verification-call.js';
@@ -1976,11 +1977,62 @@ async function writeTaskEvidence(home, taskId, plan) {
     baseline: { ...side, turns: 9, toolCalls: 6 },
     candidate: side,
     adoption: { sessionsUsingCandidate: 0, sessionsExercised: 3 },
+    rounds: {
+      baseline: [1, 2, 3].map((round) => ({
+        round, turns: 3, toolCalls: 2, correct: true, failures: 0, usedCandidate: false, exercised: false,
+      })),
+      candidate: [1, 2, 3].map((round) => ({
+        round, turns: 2, toolCalls: 1, correct: true, failures: 0, usedCandidate: false, exercised: true,
+      })),
+    },
   };
   const directory = taskChannelPaths(home).taskEvidence;
   await fsp.mkdir(directory, { recursive: true });
   await fsp.writeFile(path.join(directory, `${taskId}.json`), `${JSON.stringify(artifact)}\n`, { mode: 0o600 });
 }
+
+test('Desktop task host submits new efficiency evidence without rounds to the real measure validator', async (t) => {
+  let readCalls = 0;
+  const readTool = { execute: async () => {
+    readCalls += 1;
+    return { path: '/tmp/long.json', offset: 1, lines: [{ number: 1, text: kernel.state.candidateVisible ? 'FULL-LINE' : 'truncated' }], totalLines: 1 };
+  } };
+  const { home, kernel, host } = harness(t, { extraTools: { read: readTool } });
+  const plan = contextPlanFor();
+  kernel.tools.set('evolution_measure', {
+    execute: async (args) => {
+      kernel.calls.push({ name: 'evolution_measure', args });
+      const verdict = validateTaskBenefit(args.observation.taskBenefit, {
+        hostSha256: candidateSourceDigest(plan.plan.composition.code.host),
+        taskId: args.taskId,
+        improvement: 'context-policy',
+        applicability: artifactHost,
+      });
+      if (!verdict.ok) {
+        const error = new Error('E_EVOLUTION_TASK_EVIDENCE');
+        error.code = 'E_EVOLUTION_TASK_EVIDENCE';
+        error.message = `task benefit evidence rejected: ${verdict.issues.join('; ')}`;
+        throw error;
+      }
+      return { ok: true, experimentId: 'exp-desktop-task-1', phase: 'measured', gates: GATES, decision: { kind: 'benefit', eligible: true } };
+    },
+  });
+  const taskId = await submit(home, plan);
+  await writeTaskEvidence(home, taskId, plan.plan);
+  const file = path.join(taskChannelPaths(home).taskEvidence, `${taskId}.json`);
+  const artifact = JSON.parse(await fsp.readFile(file, 'utf8'));
+  delete artifact.rounds;
+  await fsp.writeFile(file, `${JSON.stringify(artifact)}\n`, { mode: 0o600 });
+  await host.start();
+  const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(state.error.code, 'E_EVOLUTION_TASK_EVIDENCE');
+  assert.match(state.error.message, /taskBenefit\.rounds is required for efficiency evidence/);
+  assert.ok(readCalls >= 2, 'the baseline and Trial functional checks ran before measurement');
+  assert.ok(kernel.calls.some((call) => call.name === 'evolution_measure'));
+  assert.equal(kernel.calls.some((call) => call.name === 'evolution_promote'), false);
+  assert.equal(kernel.state.confirmedPromotions, 0);
+});
+const artifactHost = { dsh: '0.2.2-rc.3', cordis: '4.1.0' };
 
 test('a context policy is functionally verified after the Trial mount and on every canary observation', async (t) => {
   let readCalls = 0;

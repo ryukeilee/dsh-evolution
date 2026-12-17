@@ -347,6 +347,16 @@ function taskEvidenceFor(h, experimentId, overrides = {}) {
     candidate: { sessions: 5, correct: 5, failures: 1, turns: 15, toolCalls: 20, tokens: 70000, durationMs: 50000 },
     // The historical form is a tool: the artifact must show the model chose it.
     adoption: { sessionsUsingCandidate: 3, sessionsExercised: 0 },
+    rounds: {
+      baseline: Array.from({ length: 5 }, (_, index) => ({
+        round: index + 1, turns: 4, toolCalls: 6, correct: true,
+        failures: index === 0 ? 1 : 0, usedCandidate: false, exercised: false,
+      })),
+      candidate: Array.from({ length: 5 }, (_, index) => ({
+        round: index + 1, turns: 3, toolCalls: 4, correct: true,
+        failures: index === 0 ? 1 : 0, usedCandidate: index < 3, exercised: false,
+      })),
+    },
     ...overrides,
   };
 }
@@ -775,6 +785,48 @@ test('an invalid probe pair stays insufficient and never writes a strategy failu
   const recall = h.orchestrator.recallExperience({ target: TARGET, why: 'invalid pair recall' });
   assert.ok(recall, 'experience recall should still answer after an invalid revert');
   assert.equal((recall.records ?? []).filter((entry) => entry.source === 'failure-memory').length, 0);
+});
+
+test('new efficiency task evidence without rounds is rejected before any observation or verdict is written', async (t) => {
+  const events = [];
+  const h = await createHarness(t, 'task-rounds-required', { config: {
+    eventBridge: { emit: (type, record, payload) => { events.push({ type, learn: payload?.learn }); return { audit: { at: new Date().toISOString() } }; } },
+  } });
+  seedFailures(h.store, TARGET, 3);
+  const experimentId = await proposeExperiment(h, { benefitModel: { kind: 'workflow' } });
+  await startTrial(h, experimentId);
+  const missingRounds = perRoundTaskEvidenceFor(h, experimentId, 'unattributed');
+  delete missingRounds.rounds;
+  const before = h.orchestrator.requireOwned(experimentId, h.exec.agent);
+  assert.equal(before.state, 'trial');
+  assert.throws(() => h.orchestrator.measure({
+    experimentId,
+    taskId: 'task-rounds-neutral',
+    observation: measuredObservation({ orphanResources: ['none'], taskBenefit: missingRounds }),
+  }, h.exec), (error) => {
+    assert.equal(error.code, 'E_EVOLUTION_TASK_EVIDENCE');
+    assert.match(error.message, /taskBenefit\.rounds is required for efficiency evidence/);
+    return true;
+  });
+  const after = h.orchestrator.requireOwned(experimentId, h.exec.agent);
+  assert.equal(after.state, 'trial', 'the rejected submission leaves the Trial open for review/re-measurement');
+  assert.equal(after.latestObservation, undefined, 'no observation is written for the rejected artifact');
+  assert.equal(after.decision, undefined, 'no decision is written for the rejected artifact');
+  assert.equal((after.observations ?? []).length, 0);
+  assert.equal(h.orchestrator.memory.data.entries.length, 0, 'the rejected artifact is not a failed strategy lesson');
+  assert.deepEqual(h.store.findConclusions({ target: TARGET, applicability: APPLICABILITY }).matches, []);
+  assert.ok(!events.some((event) => event.type === 'failure-learned'));
+
+  // The same Trial can still be measured with a valid per-round artifact.
+  const measured = h.orchestrator.measure({
+    experimentId,
+    taskId: 'task-rounds-neutral',
+    observation: measuredObservation({ orphanResources: ['none'], taskBenefit: perRoundTaskEvidenceFor(h, experimentId, 'attributed') }),
+  }, h.exec);
+  assert.equal(measured.ok, true);
+  assert.equal(measured.observation.taskBenefit.benefit, true);
+  assert.equal(measured.decision.kind, 'benefit');
+  await h.orchestrator.revert({ experimentId, reason: 'test complete' }, h.exec);
 });
 
 test('unattributed per-round savings stay neutral, leave no failure memory, and allow re-propose with later success', async (t) => {
