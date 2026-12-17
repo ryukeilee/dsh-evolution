@@ -205,6 +205,38 @@ test('the canary binding validates the complete ordered workload obligation', ()
   assert.equal(normalizeCanaryVerification({ workload, checks: [], observations: 2 }), null, 'a workload cannot be mixed with functional checks');
 });
 
+test('the canary binding validates the bounded ordered samples-only obligation', () => {
+  const base = {
+    tool: 'stats_tool',
+    samples: [
+      { label: 'letters', arguments: { text: 'abc' }, expected: { characters: 3, lines: 1 } },
+      { label: 'lines', arguments: { text: 'a\nb' }, expected: { characters: 3, lines: 2 } },
+    ],
+    observations: 2,
+  };
+  const valid = normalizeCanaryVerification(base);
+  assert.ok(valid);
+  assert.equal(valid.kind, 'candidate-samples');
+  assert.equal(valid.targetTool, 'stats_tool');
+  assert.equal(valid.requiredObservations, 2);
+  assert.equal(valid.descriptor.samples.length, 2);
+  assert.match(valid.bindingDigest, /^[a-f0-9]{64}$/);
+  const swapped = normalizeCanaryVerification({ ...base, samples: [base.samples[1], base.samples[0]] });
+  assert.notEqual(swapped.bindingDigest, valid.bindingDigest, 'sample order is part of the obligation');
+  const changedExpected = normalizeCanaryVerification({ ...base, samples: [base.samples[0], { ...base.samples[1], expected: { characters: 3, lines: 3 } }] });
+  assert.notEqual(changedExpected.bindingDigest, valid.bindingDigest, 'one changed expected value changes the binding');
+  const changedArgs = normalizeCanaryVerification({ ...base, samples: [{ ...base.samples[0], arguments: { text: 'abcd' } }, base.samples[1]] });
+  assert.notEqual(changedArgs.bindingDigest, valid.bindingDigest, 'changed sample arguments change the binding');
+  const changedTool = normalizeCanaryVerification({ ...base, tool: 'other_tool' });
+  assert.notEqual(changedTool.bindingDigest, valid.bindingDigest, 'the target tool is part of the binding');
+  assert.equal(normalizeCanaryVerification({ ...base, samples: [] }), null);
+  assert.equal(normalizeCanaryVerification({ ...base, samples: [{ ...base.samples[0], expected: -0 }] }), null);
+  assert.equal(normalizeCanaryVerification({ ...base, tool: 'bad tool' }), null);
+  assert.equal(normalizeCanaryVerification({ ...base, observations: 0 }), null);
+  assert.equal(normalizeCanaryVerification({ ...base, workload: { id: 'x' } }), null, 'samples cannot be mixed with a workload');
+  assert.equal(normalizeCanaryVerification({ ...base, checks: [] }), null, 'samples cannot be mixed with functional checks');
+});
+
 test('the canary binding validates a bounded ordered set of functional checks', () => {
   const checks = [
     { tool: 'read', arguments: { file_path: 'a.txt', offset: 1, limit: 1 }, resultPath: ['lines', '0', 'text'], expected: 'sentinel-a' },

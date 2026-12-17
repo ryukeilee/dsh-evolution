@@ -70,6 +70,16 @@ function planFor(taskId) {
   };
 }
 
+function samplesDescriptorInput(verification) {
+  return {
+    tool: verification.targetTool,
+    samples: verification.samples.map(({ label, arguments: args, expected }) => ({
+      label, arguments: args ?? {}, expected,
+    })),
+    observations: verification.observations,
+  };
+}
+
 function workloadPlanFor() {
   const plan = planFor(mintTaskId());
   plan.plan.verification.workload = { kind: 'workflow', id: 'paired-stats', repetitions: 5, steps: [
@@ -89,6 +99,19 @@ function workloadDescriptorInput(verification) {
     repetitions: verification.workload.repetitions,
     steps: verification.workload.steps,
   };
+}
+
+function publicCanaryObligationFromArgs(args) {
+  const normalized = args.canaryVerification ? normalizeCanaryVerification(args.canaryVerification) : null;
+  if (!normalized) return {};
+  return { canaryVerification: {
+    kind: normalized.kind,
+    ...(normalized.targetTool ? { targetTool: normalized.targetTool } : {}),
+    ...(normalized.tool ? { tool: normalized.tool } : {}),
+    ...(Array.isArray(normalized.checks) ? { checks: normalized.checks.map((check) => ({ tool: check.tool, bindingDigest: check.bindingDigest })) } : {}),
+    bindingDigest: normalized.bindingDigest,
+    requiredObservations: normalized.requiredObservations,
+  } };
 }
 
 function publicWorkloadObligation(normalized) {
@@ -159,7 +182,7 @@ function requestFor(taskId, plan) {
 
 function fakeKernel({ behavior = 'stable', facts = null } = {}) {
   const calls = [];
-  const state = { candidateVisible: false, observations: 0, workloadObservations: 0, confirmedPromotions: 0, reverts: 0, workloadObligation: null };
+  const state = { candidateVisible: false, observations: 0, workloadObservations: 0, samplesObservations: 0, confirmedPromotions: 0, reverts: 0, workloadObligation: null, samplesObligation: null };
   const tools = new Map();
   const record = (name, args) => calls.push({ name, args });
   tools.set('evolution_runtime_inspect', { execute: async () => { record('evolution_runtime_inspect', {}); return { components: [], services: [], events: [] }; } });
@@ -183,6 +206,9 @@ function fakeKernel({ behavior = 'stable', facts = null } = {}) {
     if (obligation?.kind === 'candidate-workload') {
       state.workloadObligation = { bindingDigest: obligation.bindingDigest, requiredObservations: obligation.requiredObservations };
     }
+    if (obligation?.kind === 'candidate-samples') {
+      state.samplesObligation = { bindingDigest: obligation.bindingDigest, requiredObservations: obligation.requiredObservations };
+    }
     return {
       ok: true, experimentId: 'exp-desktop-task-1', phase: 'canary-observing',
       ...(obligation ? { canaryVerification: {
@@ -202,6 +228,13 @@ function fakeKernel({ behavior = 'stable', facts = null } = {}) {
       const claim = args.verificationKind === 'workload' && args.evidence?.workloadCheck;
       if (claim?.matched === true && claim.bindingDigest === state.workloadObligation.bindingDigest) state.workloadObservations += 1;
       const stable = state.observations >= 2 && state.workloadObservations >= state.workloadObligation.requiredObservations;
+      if (facts && stable) await facts.write('exp-desktop-task-1');
+      return { stable };
+    }
+    if (state.samplesObligation) {
+      const claim = args.verificationKind === 'samples' && args.evidence?.samplesCheck;
+      if (claim?.matched === true && claim.bindingDigest === state.samplesObligation.bindingDigest) state.samplesObservations += 1;
+      const stable = state.observations >= 2 && state.samplesObservations >= state.samplesObligation.requiredObservations;
       if (facts && stable) await facts.write('exp-desktop-task-1');
       return { stable };
     }
@@ -233,6 +266,29 @@ function fakeCtx(kernel, plan, extraTools = {}) {
       },
     },
   };
+}
+
+async function waitForSignalAbort(signal) {
+  await new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    let timer = null;
+    const cleanup = () => {
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      signal?.removeEventListener?.('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(signal.reason);
+    };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    // Node 22 can resolve the event loop while only an AbortSignal.timeout()
+    // timer remains; keep it alive with a bounded referenced fallback that is
+    // cleared on abort. The assertion still depends on the real host signal.
+    timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('bounded fallback expired before the host abort signal fired'));
+    }, 15_000);
+  });
 }
 
 async function waitForState(home, taskId, predicate, timeoutMs = 10_000) {
@@ -629,7 +685,7 @@ test('a canary sample regression uses the kernel rollback and does not call reve
   tools.set('evolution_trial', { execute: async () => { candidateVisible = true; return { ok: true, phase: 'trial' }; } });
   tools.set('evolution_measure', { execute: async () => ({ ok: true, phase: 'measured', gates: GATES, decision: { kind: 'benefit', eligible: true } }) });
   tools.set('evolution_promote', { execute: async (args) => {
-    if (args.confirmation === true) { promoted = true; return { ok: true, phase: 'canary-observing' }; }
+    if (args.confirmation === true) { promoted = true; return { ok: true, phase: 'canary-observing', ...publicCanaryObligationFromArgs(args) }; }
     return { ok: false, phase: 'awaiting-owner-confirmation', gates: GATES, decision: { kind: 'benefit', eligible: true } };
   } });
   tools.set('evolution_canary_observe', { execute: async (args) => {
@@ -1116,7 +1172,7 @@ test('a canary sample that throws is routed through the kernel regression rollba
   tools.set('evolution_trial', { execute: async () => { candidateVisible = true; return { ok: true, phase: 'trial' }; } });
   tools.set('evolution_measure', { execute: async () => ({ ok: true, phase: 'measured', gates: GATES, decision: { kind: 'benefit', eligible: true } }) });
   tools.set('evolution_promote', { execute: async (args) => {
-    if (args.confirmation === true) { promoted = true; return { ok: true, phase: 'canary-observing' }; }
+    if (args.confirmation === true) { promoted = true; return { ok: true, phase: 'canary-observing', ...publicCanaryObligationFromArgs(args) }; }
     return { ok: false, phase: 'awaiting-owner-confirmation', gates: GATES, decision: { kind: 'benefit', eligible: true } };
   } });
   tools.set('evolution_canary_observe', { execute: async (args) => {
@@ -1165,7 +1221,7 @@ test('a failed trial whose kernel record was already discarded does not block la
     return { ok: true, phase: 'trial' };
   } });
   tools.set('evolution_measure', { execute: async () => ({ ok: true, phase: 'measured', gates: GATES, decision: { kind: 'benefit', eligible: true } }) });
-  tools.set('evolution_promote', { execute: async (args) => args.confirmation === true ? { ok: true, phase: 'canary-observing' } : { ok: false, phase: 'awaiting-owner-confirmation', gates: GATES, decision: { kind: 'benefit', eligible: true } } });
+  tools.set('evolution_promote', { execute: async (args) => args.confirmation === true ? { ok: true, phase: 'canary-observing', ...publicCanaryObligationFromArgs(args) } : { ok: false, phase: 'awaiting-owner-confirmation', gates: GATES, decision: { kind: 'benefit', eligible: true } } });
   tools.set('evolution_canary_observe', { execute: async () => ({ ok: true, stable: true }) });
   tools.set('evolution_revert', { execute: async () => { throw new Error('experiment exp-bad-candidate is not known in this session'); } });
   const ctx = {
@@ -1535,7 +1591,7 @@ test('a runtime-busy trial refusal finalizes the task and releases the queue', a
     return { ok: true, phase: 'trial' };
   } });
   tools.set('evolution_measure', { execute: async () => ({ ok: true, phase: 'measured', gates: GATES, decision: { kind: 'benefit', eligible: true } }) });
-  tools.set('evolution_promote', { execute: async (args) => args.confirmation === true ? { ok: true, phase: 'canary-observing' } : { ok: false, phase: 'awaiting-owner-confirmation', gates: GATES, decision: { kind: 'benefit', eligible: true } } });
+  tools.set('evolution_promote', { execute: async (args) => args.confirmation === true ? { ok: true, phase: 'canary-observing', ...publicCanaryObligationFromArgs(args) } : { ok: false, phase: 'awaiting-owner-confirmation', gates: GATES, decision: { kind: 'benefit', eligible: true } } });
   tools.set('evolution_canary_observe', { execute: async () => ({ ok: true, stable: true }) });
   tools.set('evolution_revert', { execute: async () => { throw new Error('experiment exp-runtime-busy is proposed; Revert requires a Trial'); } });
   const ctx = {
@@ -1907,6 +1963,68 @@ test('a malformed request becomes a durable failed state without executing tools
   assert.equal(kernel.calls.length, 0);
 });
 
+test('a samples-only tool canary binds its sample obligation and keeps the normal observation count', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  const ctx = fakeCtx(kernel, plan);
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId);
+  const state = await waitForState(home, taskId, (value) => value.phase === 'stable');
+  const normalized = normalizeCanaryVerification(samplesDescriptorInput(plan.plan.verification));
+  assert.ok(normalized && normalized.kind === 'candidate-samples');
+  const confirmed = kernel.calls.find((call) => call.name === 'evolution_promote' && call.args.confirmation === true);
+  assert.equal(confirmed.args.canaryVerification.tool, plan.tool);
+  assert.equal(confirmed.args.canaryVerification.samples.length, 2);
+  assert.equal(confirmed.args.canaryVerification.observations, 2);
+  assert.equal(state.canaryVerification.kernel.kind, 'candidate-samples');
+  assert.equal(state.canaryVerification.samples.samples.length, 2);
+  const observations = kernel.calls.filter((call) => call.name === 'evolution_canary_observe');
+  assert.equal(observations.length, 2, 'the normal successful window keeps the same two observations');
+  assert.ok(observations.every((row) => row.args.verificationKind === 'samples'
+    && row.args.evidence.samplesCheck.matched === true
+    && row.args.evidence.samplesCheck.bindingDigest === normalized.bindingDigest));
+});
+
+test('a restarted samples-only canary replays every declared sample in either crash window', async (t) => {
+  for (const phase of ['promoting', 'canary-observing']) {
+    const home = temporary(t);
+    const plan = planFor(mintTaskId());
+    const taskId = mintTaskId();
+    const normalized = normalizeCanaryVerification(samplesDescriptorInput(plan.plan.verification));
+    assert.ok(normalized && normalized.kind === 'candidate-samples');
+    const kernel = fakeKernel({ facts: factsWriter(home) });
+    kernel.state.candidateVisible = true;
+    kernel.state.samplesObligation = { bindingDigest: normalized.bindingDigest, requiredObservations: 2 };
+    const toolCalls = [];
+    const ctx = candidateCtx(kernel, plan, toolCalls);
+    const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+    stopHost(t, host);
+    await writeRecoveryTask(home, taskId, plan.plan, phase, {
+      kernel: { kind: 'candidate-samples', targetTool: normalized.targetTool, bindingDigest: normalized.bindingDigest, requiredObservations: 2 },
+      samples: normalized.descriptor,
+      observations: 2,
+    });
+    assert.deepEqual(await host.internals.recoverPreviousTasks(), [taskId]);
+    const state = await waitForState(home, taskId, (value) => value.phase === 'stable');
+    assert.equal(state.error, null);
+    const expected = [
+      { tool: plan.tool, arguments: { text: 'abc' } },
+      { tool: plan.tool, arguments: { text: 'a\nb' } },
+    ];
+    assert.deepEqual(toolCalls.slice(0, 2), expected, 'the first replay observation runs the declared samples in order');
+    assert.equal(toolCalls.length % expected.length, 0, 'every replay observation runs the complete sample set');
+    const observations = kernel.calls.filter((call) => call.name === 'evolution_canary_observe');
+    assert.ok(observations.length >= 1);
+    assert.ok(observations.every((row) => row.args.verificationKind === 'samples'
+      && row.args.evidence.samplesCheck.matched === true
+      && row.args.evidence.samplesCheck.bindingDigest === normalized.bindingDigest));
+  }
+});
+
 test('Desktop workload mounts the official preset, executes baseline before Trial, and replays acceptance in Canary', async (t) => {
   const home = temporary(t);
   const plan = planFor(mintTaskId());
@@ -2134,10 +2252,7 @@ test('live workload verification pipeline no-result and timeout stay canary-obse
       const tool = ctx.tools.get(call.name);
       if (promoted && call.name === plan.tool && failMode !== null) {
         if (failMode === 'no-result') return { results: [], additionalContexts: [], concluded: false };
-        await new Promise((_, reject) => {
-          if (input.signal?.aborted) return reject(input.signal.reason);
-          input.signal?.addEventListener?.('abort', () => reject(input.signal.reason), { once: true });
-        });
+        await waitForSignalAbort(input.signal);
       }
       const value = await tool.execute(JSON.parse(call.arguments ?? '{}'), { agent: input.agent, signal: input.signal });
       return { results: [{ callId: call.id, result: { isError: false, value } }], additionalContexts: [], concluded: false };
@@ -2197,10 +2312,7 @@ test('restart workload pipeline no-result and timeout keep the pending obligatio
       const tool = ctx.tools.get(call.name);
       if (failMode !== null) {
         if (failMode === 'no-result') return { results: [], additionalContexts: [], concluded: false };
-        await new Promise((_, reject) => {
-          if (input.signal?.aborted) return reject(input.signal.reason);
-          input.signal?.addEventListener?.('abort', () => reject(input.signal.reason), { once: true });
-        });
+        await waitForSignalAbort(input.signal);
       }
       const value = await tool.execute(JSON.parse(call.arguments ?? '{}'), { agent: input.agent, signal: input.signal });
       return { results: [{ callId: call.id, result: { isError: false, value } }], additionalContexts: [], concluded: false };
@@ -2264,10 +2376,7 @@ test('restart functional verification pipeline no-result and timeout stay pendin
       const call = input.calls[0];
       if (failMode === 'no-result') return { results: [], additionalContexts: [], concluded: false };
       if (failMode === 'timeout') {
-        await new Promise((_, reject) => {
-          if (input.signal?.aborted) return reject(input.signal.reason);
-          input.signal?.addEventListener?.('abort', () => reject(input.signal.reason), { once: true });
-        });
+        await waitForSignalAbort(input.signal);
       }
       const value = await ctx.tools.get(call.name).execute(JSON.parse(call.arguments ?? '{}'), { agent: input.agent, signal: input.signal });
       return { results: [{ callId: call.id, result: { isError: false, value } }], additionalContexts: [], concluded: false };

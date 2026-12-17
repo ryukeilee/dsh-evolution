@@ -8,6 +8,7 @@ import { onTeardown, tempDir } from './fixtures/temp-dir.mjs';
 import { apply as applyClient } from '../lib/desktop-task-client.js';
 import { createDesktopTaskHost } from '../lib/desktop-task-host.js';
 import { mintTaskId, taskChannelPaths } from '../lib/desktop-task-protocol.js';
+import { normalizeCanaryVerification } from '../lib/canary-verification.js';
 
 const GATES = Object.freeze({
   benefit: true, measured: true, repeatable: true, regression: true,
@@ -60,9 +61,20 @@ test('the ACP client and the Desktop host complete one task through the shared c
   kernelTools.set('evolution_measure', { execute: async () => ({ ok: true, phase: 'measured', gates: GATES, decision: { kind: 'benefit', eligible: true } }) });
   kernelTools.set('evolution_promote', { execute: async (args) => {
     calls.push(args.confirmation === true ? 'promote-confirmed' : 'promote-gate');
-    return args.confirmation === true
-      ? { ok: true, phase: 'canary-observing' }
-      : { ok: false, phase: 'awaiting-owner-confirmation', gates: GATES, decision: { kind: 'benefit', eligible: true } };
+    if (args.confirmation !== true) {
+      return { ok: false, phase: 'awaiting-owner-confirmation', gates: GATES, decision: { kind: 'benefit', eligible: true } };
+    }
+    const obligation = args.canaryVerification ? normalizeCanaryVerification(args.canaryVerification) : null;
+    return {
+      ok: true, phase: 'canary-observing',
+      ...(obligation ? { canaryVerification: {
+        kind: obligation.kind,
+        ...(obligation.targetTool ? { targetTool: obligation.targetTool } : {}),
+        ...(obligation.tool ? { tool: obligation.tool } : {}),
+        bindingDigest: obligation.bindingDigest,
+        requiredObservations: obligation.requiredObservations,
+      } } : {}),
+    };
   } });
   kernelTools.set('evolution_canary_observe', { execute: async () => {
     calls.push('canary');

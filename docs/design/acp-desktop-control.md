@@ -119,7 +119,7 @@ Desktop host 只在以下全部成立时把该确认转成 `evolution_promote({ 
 5. 等待绑定确认；过期、身份不匹配或宿主停止都停在现场并回滚。
 6. `evolution_promote({ confirmation: true, targetProfiles })` → `evolution_canary_observe` 按任务
    `observations` 次数，每次先执行验证样本（工具形态 workload 计划还按声明 repetitions 循环执行完整 ordered workload steps，外层 repetition、内层 steps）再用真实结果作
-   barrier 证据；功能检查、工具形态 workload 与 `observations` 在 promotion 前作为内核义务持久化，健康观测不能完成它。
+   barrier 证据；功能检查、工具 samples-only 样本、工具形态 workload 与 `observations` 在 promotion 前作为内核义务持久化，健康观测不能完成它。
    工具管线明确无结果或超时只保留 `canary-observing` 与 `verificationPending`，不计数或提交观测；回归时按 kernel 规则回滚。
    重启恢复仍以原任务 owner identity 执行验证：已持久化的官方会话以 `agents.resume({ resumeSessionId, setup })` 恢复并重新挂载同一 preset，而不是创建新的会话身份。
 7. 从 durable evidence / 发布索引读取 stable 事实，写终态结果；任何 Trial 之后的失败路径都尝试
@@ -135,7 +135,7 @@ Desktop host 只在以下全部成立时把该确认转成 `evolution_promote({ 
 - **并发任务**：host 一次只执行一个任务，其余任务按 `createdAt` 排队；占用锁带 pid 证明，死亡进程的
   锁可被同一台机器的下一个 host 回收，活着的 owner 永不回收。
 - **宿主重启**：没有可重放 Canary 义务的非终态任务在下次 host 启动时标记 `interrupted`，不会自动重跑；
-  带功能检查或 workload 义务的 `promoting` / `canary-observing` 任务按持久化描述符重放原义务，绑定不符或描述符不完整时保守停止，
+  带功能检查、工具 samples-only 或 workload 义务的 `promoting` / `canary-observing` 任务按持久化描述符重放原义务，绑定不符或描述符不完整时保守停止，
   已经 durable 的 stable 事实不会被撤销。
 - **ACP 侧失败**：客户端超时只报告真实状态，不合成结果；任务与状态文件保留供下一次会话查询。
 - **Desktop 未运行**：客户端启动正式应用；启动失败或版本不含本插件时给出可操作的错误，不伪造成功。
