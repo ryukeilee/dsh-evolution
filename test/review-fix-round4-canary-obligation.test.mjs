@@ -169,6 +169,42 @@ test('the canary binding rejects malformed descriptors and distinguishes deep va
   })() }), null, 'over-deep input is rejected instead of colliding');
 });
 
+test('the canary binding validates the complete ordered workload obligation', () => {
+  const workload = {
+    targetTool: 'read_complete_line',
+    samples: [{ label: 'short', arguments: { text: 'abc' }, expected: { characters: 3, lines: 1 } }],
+    id: 'paired-stats',
+    repetitions: 5,
+    steps: [
+      { name: 'read', candidateName: 'read_complete_line', role: 'target', arguments: { text: 'long' }, resultPath: ['text'], expected: 'complete' },
+      { name: 'read', role: 'control', arguments: { text: 'short' }, expected: 'short' },
+    ],
+  };
+  const valid = normalizeCanaryVerification({ workload, observations: 2 });
+  assert.ok(valid);
+  assert.equal(valid.kind, 'candidate-workload');
+  assert.equal(valid.targetTool, 'read_complete_line');
+  assert.equal(valid.requiredObservations, 2);
+  assert.equal(valid.descriptor.steps[0].candidateName, 'read_complete_line');
+  assert.equal(valid.descriptor.steps[1].candidateName, 'read');
+  assert.deepEqual(valid.descriptor.steps[1].resultPath, []);
+  assert.match(valid.bindingDigest, /^[a-f0-9]{64}$/);
+  const swapped = normalizeCanaryVerification({ workload: { ...workload, steps: [workload.steps[1], workload.steps[0]] }, observations: 2 });
+  assert.notEqual(swapped.bindingDigest, valid.bindingDigest, 'workload step order is part of the obligation');
+  const changed = normalizeCanaryVerification({ workload: { ...workload, steps: [workload.steps[0], { ...workload.steps[1], expected: 'changed' }] }, observations: 2 });
+  assert.notEqual(changed.bindingDigest, valid.bindingDigest, 'one changed later-step expectation changes the binding');
+  const forgedTarget = normalizeCanaryVerification({ workload: { ...workload, steps: [{ ...workload.steps[0], candidateName: 'read' }, workload.steps[1]] }, observations: 2 });
+  assert.equal(forgedTarget, null, 'a target step may only call the declared candidate tool');
+  const forgedControl = normalizeCanaryVerification({ workload: { ...workload, steps: [workload.steps[0], { ...workload.steps[1], candidateName: 'other' }] }, observations: 2 });
+  assert.equal(forgedControl, null, 'a control step must keep the installed baseline tool');
+  assert.equal(normalizeCanaryVerification({ workload: { ...workload, samples: [] }, observations: 2 }), null);
+  assert.equal(normalizeCanaryVerification({ workload: { ...workload, steps: [] }, observations: 2 }), null);
+  assert.equal(normalizeCanaryVerification({ workload: { ...workload, steps: [{ ...workload.steps[0], resultPath: 'text' }] }, observations: 2 }), null);
+  assert.equal(normalizeCanaryVerification({ workload: { ...workload, samples: [{ ...workload.samples[0], expected: -0 }] }, observations: 2 }), null);
+  assert.equal(normalizeCanaryVerification({ workload, observations: 0 }), null);
+  assert.equal(normalizeCanaryVerification({ workload, checks: [], observations: 2 }), null, 'a workload cannot be mixed with functional checks');
+});
+
 test('the canary binding validates a bounded ordered set of functional checks', () => {
   const checks = [
     { tool: 'read', arguments: { file_path: 'a.txt', offset: 1, limit: 1 }, resultPath: ['lines', '0', 'text'], expected: 'sentinel-a' },
@@ -281,6 +317,17 @@ test('a context-policy promotion refuses to commit without a functional-check ob
     core.promote({ experimentId: record.id, confirmation: true }, exec),
     /context-policy promotion requires canaryVerification/,
     'no durable write may happen without the declared functional check',
+  );
+  const workload = {
+    targetTool: 'read_complete_line',
+    samples: [{ label: 'short', arguments: { text: 'abc' }, expected: { characters: 3, lines: 1 } }],
+    id: 'paired-stats', repetitions: 5,
+    steps: [{ name: 'read', candidateName: 'read_complete_line', role: 'target', arguments: { text: 'long' }, resultPath: ['text'], expected: 'complete' }],
+  };
+  await assert.rejects(
+    core.promote({ experimentId: record.id, confirmation: true, canaryVerification: { workload, observations: 2 } }, exec),
+    /context-policy promotion requires canaryVerification/,
+    'a workload obligation cannot bypass the context-policy functional check',
   );
   assert.equal(record.state, 'measured', 'the refusal happens before the promotion state machine starts');
 });

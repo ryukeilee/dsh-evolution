@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 
 import { onTeardown, tempDir } from './fixtures/temp-dir.mjs';
 import { createDesktopTaskHost, sameValue, losslessCanonicalText } from '../lib/desktop-task-host.js';
+import { normalizeCanaryVerification } from '../lib/canary-verification.js';
 import {
   PROTOCOL_VERSION,
   SCHEMA_VERSION,
@@ -131,7 +132,17 @@ function harness(t, options = {}) {
   kernelTools.set('evolution_promote', { execute: async (args) => {
     record('evolution_promote', args);
     if (args.confirmation !== true) return { ok: false, phase: 'awaiting-owner-confirmation', gates: GATES, decision: { kind: 'benefit', eligible: true } };
-    return { ok: true, phase: 'canary-observing' };
+    const obligation = args.canaryVerification ? normalizeCanaryVerification(args.canaryVerification) : null;
+    return {
+      ok: true, phase: 'canary-observing',
+      ...(obligation ? { canaryVerification: {
+        kind: obligation.kind,
+        ...(obligation.targetTool ? { targetTool: obligation.targetTool } : {}),
+        ...(obligation.tool ? { tool: obligation.tool } : {}),
+        bindingDigest: obligation.bindingDigest,
+        requiredObservations: obligation.requiredObservations,
+      } } : {}),
+    };
   } });
   kernelTools.set('evolution_canary_observe', { execute: async (args) => {
     record('evolution_canary_observe', args);

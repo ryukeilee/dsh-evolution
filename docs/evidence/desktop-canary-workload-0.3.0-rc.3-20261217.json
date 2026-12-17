@@ -1,0 +1,80 @@
+{
+  "kind": "desktop-canary-workload-acceptance",
+  "ok": true,
+  "scope": "isolated temporary DSH_HOME and Electron user-data-dir; fixture task evidence bound to the real host/source; official installer; real Desktop app, task host, Evolution kernel and shared experience store",
+  "steps": [
+    "desktop-profile-initialized",
+    "official-installer-applied",
+    "owner-bound-approval-written",
+    "desktop-hard-killed-during-canary",
+    "restart-replayed-workload-to-stable"
+  ],
+  "tarball": {
+    "file": "dsh-evolution-0.4.0.tgz",
+    "sha256": "311e528b2b7b0d8572a918e6b7d45627f8f60cc4322bcd7481d8034bde1a65d1"
+  },
+  "task": {
+    "taskId": "desktop-task-73e64751b7e6",
+    "tool": "read_complete_line_da4457ed",
+    "planWorkloadSteps": 3,
+    "observations": 2,
+    "taskEvidence": "injected fixture bound to real host/source"
+  },
+  "firstHost": {
+    "profile": "desktop",
+    "ready": true
+  },
+  "interruption": {
+    "observedPhase": "canary-observing",
+    "stateAfterKill": "canary-observing",
+    "journalPresent": true,
+    "journalPhase": "canary-observing",
+    "committedObservations": 1,
+    "obligationKind": "candidate-workload",
+    "obligationRequired": 2
+  },
+  "restartHost": {
+    "ready": true,
+    "distinctInstance": true
+  },
+  "result": {
+    "phase": "stable",
+    "error": null,
+    "verificationPending": null,
+    "journalRemoved": true,
+    "workloadObservationCount": 2,
+    "allWorkloadMatched": true,
+    "healthObservationCount": 0,
+    "sidecarDecisionKind": "benefit",
+    "stableCommittedAt": true,
+    "runtimeRecovered": true,
+    "publicationRecord": {
+      "publisherProfile": "desktop",
+      "approvedProfiles": [
+        "acp"
+      ],
+      "stableCommittedAt": "2026-12-17T16:07:01.684Z"
+    },
+    "activeFailureMemoryEntries": 0,
+    "conclusion": {
+      "best": "adopted",
+      "matches": 1
+    }
+  },
+  "hostApp": {
+    "dsh": "0.3.0-rc.3",
+    "electron": "24.22.3"
+  },
+  "fixture": {
+    "taskEvidence": "deterministic paired-session artifact written directly to the isolated channel (not a real model session)",
+    "candidateTool": "read-only bounded line reader; busy-waits after the trial/probe call budget only to widen the canary interruption window",
+    "faultInjection": "none inside the Desktop process; interruption is a real SIGKILL of the isolated Electron child after observing canary-observing"
+  },
+  "unverified": [
+    "The run used only Desktop host 0.3.0-rc.3 and the direct tool route; other supported host versions and the PTC/run_code route were not rerun on a real Electron host in this change.",
+    "Tool-pipeline no-result and timeout classification is proven by injected host/kernel fixtures plus real Desktop state/journal integration tests, not by forcing the real Electron tools pipeline to fail.",
+    "The paired-session artifact is a deterministic fixture; this evidence proves the Desktop workload obligation, interruption recovery, observation counting and stable publication; rollback learning and unavailable no-result/timeout paths are proven by tests, and real-model task quality is not measured.",
+    "Legacy no-workload and context-policy single/multi-check behavior is covered by the repository test suite rather than a new real-host run."
+  ],
+  "finishedAt": "2026-12-17T16:07:02.000Z"
+}

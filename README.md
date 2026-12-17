@@ -136,7 +136,8 @@ Stable、Rollback 仍然只存在于 Desktop 进程**；ACP 侧没有 orchestrat
 - **真实工作负载收益。** `verification.workload` 在 Trial 前执行既有工具路径，在 Trial 内交替执行既有路径与候选路径；
   两侧共用输入和验收条件。measure 从真实调用派生正确性、成功率、失败率、耗时与返回字节，不采信自报收益。
   至少五轮、多个用例、稳定 control 与已知宿主身份才有足够证据；无收益、退化或证据不足在请求批准前停止。
-  `samples` 单独只算能力自测。Canary 重放同一工作负载；隔离实验结果不能声明为生产收益。
+  `samples` 单独只算能力自测。工具形态的 workload 在晋升前把完整的候选样本与工作负载步骤绑定为内核 Canary 义务；
+  重启后的健康观测不能替代它，宿主会按原顺序、工具、参数与期望值重放，缺少或有篡改时保守停止。隔离实验结果不能声明为生产收益。
   契约、成本预算与证据边界见 [Desktop 工作流对照证据](docs/desktop-workflow-benefit.md)。
 - **Desktop 未运行时自动启动官方应用。** 客户端读取 Desktop host 原子写入的 `host.json`（pid/instanceId/
   协议版本），未就绪时按官方 macOS 应用路径启动正式 DeepSeek Harness；Electron 单实例锁保证不会出现第二个
@@ -146,8 +147,10 @@ Stable、Rollback 仍然只存在于 Desktop 进程**；ACP 侧没有 orchestrat
   `evolution_desktop` 的 `confirm`，把用户原话与 `experimentId + sourceSha256` 一起写成授权文件。
   Desktop 只在该身份与内存中待确认候选完全一致时继续晋升；不匹配或超时就回滚并保留现场，绝不自动批准，
   绝不复用旧确认。
-- **失败与恢复。** 非终态任务在 Desktop 重启后标记 `interrupted`，不会自动重跑；并发任务在 Desktop 内串行；
-  claim 锁带同机 pid 证明；Trial 之后的失败路径尝试 `evolution_revert` 并如实记录回滚结果。
+- **失败与恢复。** 没有可重放 Canary 义务的非终态任务在 Desktop 重启后标记 `interrupted`，不会自动重跑；
+  带功能检查或 workload 义务的 Canary 保留 `canary-observing` 并在下次启动重放同一义务，工具管线明确无结果或超时
+  只记录为暂不可验证，不计数、不提交观测、不触发回滚学习；并发任务在 Desktop 内串行，claim 锁带同机 pid 证明，
+  Trial 之后的失败路径尝试 `evolution_revert` 并如实记录回滚结果。
 - **消费不变。** stable canary 提交后仍由 Desktop 写出共享发布索引；新的 ACP 进程启动时由既有的
   `promoted-consumer` 通过官方 Include 自动挂载，不需要人工切换到 Desktop。
 - **边界。** 只支持同一机器、同一 OS 用户、同一 `DSH_HOME`；任务通道是同一用户可写的传输层，不是安全
