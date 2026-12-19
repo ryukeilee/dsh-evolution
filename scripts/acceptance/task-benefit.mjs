@@ -942,6 +942,321 @@ export function aggregateSessions(sessions) {
 }
 
 /**
+ * Shared admission predicates and unread counters. The final admission check
+ * and the mid-run early-stop classifier both read the same definitions so a
+ * progress verdict cannot drift from the admission contract.
+ */
+export function unreadAnswerCounts(attemptLog) {
+  const unread = { baseline: 0, candidate: 0 };
+  for (const entry of Array.isArray(attemptLog) ? attemptLog : []) {
+    if (entry?.voidReason === 'answered-without-task-reads') unread[entry.side] += 1;
+  }
+  return unread;
+}
+
+export function efficiencySessionCompliant(row) {
+  return row?.ok === true && row?.correct === true
+    && (row?.taskReadsComplete === null || row?.taskReadsComplete === true);
+}
+
+export function repairCandidateCompliant(row) {
+  return row?.ok === true && row?.correct === true && row?.taskReadsComplete === true;
+}
+
+export function repairBaselineReproduced(row) {
+  return row?.ok === true && row?.correct === false && row?.taskReadsComplete === true;
+}
+
+export function repairBaselineRecovered(row) {
+  return row?.ok === true && row?.correct === true && row?.taskReadsComplete === true;
+}
+
+export const TASK_BENEFIT_STOP_REASONS = Object.freeze({
+  efficiencyNotCompliant: 'efficiency-session-not-compliant',
+  candidateOnlyUnread: 'candidate-only-unread',
+  repairCandidateNotCompliant: 'repair-candidate-not-compliant',
+  repairBaselineNotCompliant: 'repair-baseline-not-compliant',
+  repairBaselineMixed: 'repair-baseline-mixed',
+});
+
+function remainingCount(value) {
+  if (Number.isInteger(value) && value >= 0) return value;
+  if (Array.isArray(value)) return value.length;
+  return 0;
+}
+
+function progressResult(state, stopReason = null, detail = null) {
+  return { state, stopReason, detail };
+}
+
+/**
+ * Decide whether the paired session run can still satisfy admission after a
+ * completed batch. This is a pure conservative test over already retained rows
+ * and unstarted slots: a failed result is permanent under every possible
+ * future session outcome, while anything a remaining session could still fix
+ * stays continuable. The complete state only means every planned slot has run;
+ * final admission always remains `admitTaskSessions`.
+ */
+export function classifyTaskPairingProgress({ mode = 'efficiency', baseline = [], candidate = [], attemptLog = [], remaining = {} } = {}) {
+  const rows = {
+    baseline: Array.isArray(baseline) ? baseline : [],
+    candidate: Array.isArray(candidate) ? candidate : [],
+  };
+  const unread = unreadAnswerCounts(attemptLog);
+  const left = {
+    baseline: remainingCount(remaining?.baseline),
+    candidate: remainingCount(remaining?.candidate),
+  };
+  const done = left.baseline === 0 && left.candidate === 0;
+  const candidateOnlyUnread = unread.candidate > 0 && unread.baseline === 0;
+
+  if (mode === 'repair') {
+    if (candidateOnlyUnread && left.baseline === 0) {
+      return progressResult(
+        'failed',
+        TASK_BENEFIT_STOP_REASONS.candidateOnlyUnread,
+        'only the candidate side answered without the task reads; the candidate may suppress the model read, so the run is rejected',
+      );
+    }
+    const badCandidate = rows.candidate.find((row) => !repairCandidateCompliant(row));
+    if (badCandidate) {
+      const detail = badCandidate?.taskReadsComplete !== true
+        ? 'a retained repair candidate session did not complete the task reads required for attribution'
+        : 'a retained repair candidate session did not satisfy the repair correctness contract';
+      return progressResult('failed', TASK_BENEFIT_STOP_REASONS.repairCandidateNotCompliant, detail);
+    }
+    let sawRecovered = false;
+    let sawReproduced = false;
+    for (const row of rows.baseline) {
+      if (repairBaselineRecovered(row)) sawRecovered = true;
+      else if (repairBaselineReproduced(row)) sawReproduced = true;
+      else {
+        const detail = row?.taskReadsComplete !== true
+          ? 'a retained repair baseline session did not complete the task reads required for attribution'
+          : 'a retained repair baseline session did not satisfy the repair baseline contract';
+        return progressResult('failed', TASK_BENEFIT_STOP_REASONS.repairBaselineNotCompliant, detail);
+      }
+    }
+    if (sawRecovered && sawReproduced) {
+      return progressResult(
+        'failed',
+        TASK_BENEFIT_STOP_REASONS.repairBaselineMixed,
+        'retained repair baseline sessions mixed correct and incorrect answers; the repair contract cannot be admitted',
+      );
+    }
+    return done
+      ? progressResult('complete')
+      : progressResult('continuable');
+  }
+
+  if (candidateOnlyUnread && left.baseline === 0) {
+    return progressResult(
+      'failed',
+      TASK_BENEFIT_STOP_REASONS.candidateOnlyUnread,
+      'only the candidate side answered without the task reads; the candidate may suppress the model read, so the run is rejected',
+    );
+  }
+  const badRow = [...rows.baseline, ...rows.candidate].find((row) => !efficiencySessionCompliant(row));
+  if (badRow) {
+    const detail = badRow?.taskReadsComplete === false
+      ? 'a retained efficiency session did not complete the task reads required for attribution'
+      : 'a retained efficiency session did not read the task files and answer correctly';
+    return progressResult('failed', TASK_BENEFIT_STOP_REASONS.efficiencyNotCompliant, detail);
+  }
+  return done
+    ? progressResult('complete')
+    : progressResult('continuable');
+}
+
+/**
+ * Run every paired session in planned waves, stopping before a new batch only
+ * when the completed evidence can no longer satisfy admission. `runAttempt`
+ * performs one attempt (including its own real transport); retries, the
+ * attempt log, session ordering and the execution summary stay here so the
+ * benchmark can inject scripted rows without a Desktop app.
+ */
+export async function executeTaskBenefitSessions({
+  waves,
+  mode = 'efficiency',
+  runs,
+  runAttempt,
+  onSession = null,
+  log = null,
+} = {}) {
+  if (!Number.isInteger(runs) || runs < 1) throw new Error('runs must be a positive integer');
+  if (typeof runAttempt !== 'function') throw new Error('runAttempt must be a function');
+  const plannedWaves = Array.isArray(waves)
+    ? waves
+    : planSessionWaves({ runs, concurrency: 2, serial: false });
+  const sessions = { baseline: new Array(runs), candidate: new Array(runs) };
+  const sessionRetries = [];
+  const attemptLog = [];
+  const started = { baseline: new Set(), candidate: new Set() };
+  const logLine = typeof log === 'function' ? log : null;
+  const runOne = async (side, repetition) => {
+    const label = `${side}-${repetition + 1}`;
+    const attempts = [];
+    const record = async (attemptLabel) => {
+      const row = await runAttempt(side, attemptLabel);
+      attempts.push({ row, attemptLabel, voided: false, voidReason: null });
+      return row;
+    };
+    let row = await record(label);
+    // Only a confirmed pilot transport failure is replaced; a product tool
+    // failure or an own-tool bypass keeps its row and invalidates the artifact.
+    if (retryableSession(row)) {
+      attempts[0].voided = true;
+      attempts[0].voidReason = 'pilot-transport-failure';
+      row = await record(label + '-retry');
+    }
+    // The unread retry runs after the transport retry, on whatever row was
+    // retained there, and is capped at one. A row that still skipped its reads
+    // is kept as the retained result and fails admission on its own merits.
+    if (row.ok === true && row.answeredWithoutTaskReads === true) {
+      const prior = attempts.at(-1);
+      prior.voided = true;
+      prior.voidReason = 'answered-without-task-reads';
+      row = await record(label + '-unread-retry-1');
+    }
+    sessions[side][repetition] = row;
+    attempts.forEach((attempt, index) => {
+      attemptLog.push({
+        side,
+        repetition: repetition + 1,
+        attempt: index + 1,
+        label: attempt.row?.label ?? attempt.attemptLabel,
+        voided: attempt.voided,
+        voidReason: attempt.voidReason,
+        ok: attempt.row?.ok,
+        correct: attempt.row?.correct,
+        taskReadsComplete: attempt.row?.taskReadsComplete,
+        taskReadsStarted: attempt.row?.taskReadsStarted,
+        turns: attempt.row?.turns,
+        toolCalls: attempt.row?.toolCalls,
+        tokens: attempt.row?.tokens,
+        durationMs: attempt.row?.durationMs,
+      });
+    });
+    if (attempts.length > 1) {
+      sessionRetries.push({
+        side,
+        repetition: repetition + 1,
+        attempts: attempts.map(({ row: attemptRow, attemptLabel: rowAttemptLabel, voidReason }) => ({
+          label: attemptRow?.label ?? rowAttemptLabel,
+          ok: attemptRow?.ok,
+          failedTurns: attemptRow?.failedTurns,
+          toolFailures: attemptRow?.toolFailures,
+          ...(attemptRow?.failureReasons ? { failureReasons: attemptRow.failureReasons } : {}),
+          tokens: attemptRow?.tokens,
+          durationMs: attemptRow?.durationMs,
+          voidReason,
+        })),
+      });
+    }
+    logLine?.(`${side} session ${repetition + 1}: correct=${row.correct} turns=${row.turns} calls=${row.toolCalls} tokens=${row.tokens} exercised=${row.exercised} ms=${row.durationMs}${attempts.length > 1 ? ' (retried)' : ''} attempts=${attempts.length}`);
+    if (typeof onSession === 'function') {
+      await onSession(row, { side, repetition: repetition + 1, attempts: attempts.length });
+    }
+    return row;
+  };
+
+  const plannedSessions = runs * 2;
+  let earlyStop = null;
+  let batchIndex = 0;
+  outer: for (let waveIndex = 0; waveIndex < plannedWaves.length; waveIndex += 1) {
+    const wave = plannedWaves[waveIndex];
+    const repetitions = Array.isArray(wave?.repetitions) ? wave.repetitions : [];
+    const order = Array.isArray(wave?.order) ? wave.order : [];
+    for (const side of order) {
+      if (!started[side]) throw new Error(`unknown session side: ${String(side)}`);
+      batchIndex += 1;
+      for (const repetition of repetitions) started[side].add(repetition);
+      const settled = await Promise.allSettled(repetitions.map((repetition) => runOne(side, repetition)));
+      const rejected = settled.find((entry) => entry.status === 'rejected');
+      if (rejected) throw rejected.reason;
+      const remaining = {
+        baseline: Math.max(0, runs - started.baseline.size),
+        candidate: Math.max(0, runs - started.candidate.size),
+      };
+      if (remaining.baseline === 0 && remaining.candidate === 0) continue;
+      const progress = classifyTaskPairingProgress({
+        mode,
+        baseline: sessions.baseline.filter(Boolean),
+        candidate: sessions.candidate.filter(Boolean),
+        attemptLog,
+        remaining,
+      });
+      if (progress.state === 'failed') {
+        earlyStop = {
+          stopReason: progress.stopReason,
+          stopDetail: progress.detail,
+          stopBatch: {
+            index: batchIndex,
+            wave: waveIndex + 1,
+            side,
+            repetitions: repetitions.map((repetition) => repetition + 1),
+          },
+        };
+        break outer;
+      }
+    }
+  }
+
+  const baseline = sessions.baseline.filter(Boolean);
+  const candidate = sessions.candidate.filter(Boolean);
+  sessionRetries.sort((left, right) => left.repetition - right.repetition
+    || (left.side === right.side ? 0 : left.side === 'candidate' ? -1 : 1));
+  attemptLog.sort((left, right) => left.repetition - right.repetition
+    || (left.side === right.side ? 0 : left.side === 'candidate' ? -1 : 1)
+    || left.attempt - right.attempt);
+
+  const executedSessions = baseline.length + candidate.length;
+  const skippedSessions = Math.max(0, plannedSessions - executedSessions);
+  const sessionAttempts = attemptLog.length;
+  const retriedSessions = sessionRetries.length;
+  const sideSummary = (side, executed) => {
+    const sideAttempts = attemptLog.filter((entry) => entry.side === side).length;
+    return {
+      plannedSessions: runs,
+      executedSessions: executed,
+      skippedSessions: Math.max(0, runs - executed),
+      sessionAttempts: sideAttempts,
+      retriedSessions: sessionRetries.filter((entry) => entry.side === side).length,
+      retryAttempts: Math.max(0, sideAttempts - executed),
+    };
+  };
+  const execution = {
+    plannedSessions,
+    executedSessions,
+    sessionAttempts,
+    retriedSessions,
+    retryAttempts: Math.max(0, sessionAttempts - executedSessions),
+    skippedSessions,
+    executedBySide: { baseline: baseline.length, candidate: candidate.length },
+    skippedBySide: {
+      baseline: Math.max(0, runs - baseline.length),
+      candidate: Math.max(0, runs - candidate.length),
+    },
+    bySide: {
+      baseline: sideSummary('baseline', baseline.length),
+      candidate: sideSummary('candidate', candidate.length),
+    },
+    state: skippedSessions > 0 ? 'failed' : 'complete',
+    stopReason: earlyStop?.stopReason ?? null,
+    stopDetail: earlyStop?.stopDetail ?? null,
+    stopBatch: earlyStop?.stopBatch ?? null,
+  };
+  return {
+    sessions: { baseline, candidate },
+    baseline,
+    candidate,
+    sessionRetries,
+    attemptLog,
+    execution,
+  };
+}
+
+/**
  * Run-level admission for a paired task run. Pure: no I/O, no clock.
  *
  * Repair mode inverts the baseline correctness contract: every baseline row
@@ -951,10 +1266,7 @@ export function aggregateSessions(sessions) {
  * with `basis: 'baseline-recovered'` and the kernel records no benefit.
  */
 export function admitTaskSessions({ mode, baseline, candidate, attemptLog }) {
-  const unread = { baseline: 0, candidate: 0 };
-  for (const entry of Array.isArray(attemptLog) ? attemptLog : []) {
-    if (entry?.voidReason === 'answered-without-task-reads') unread[entry.side] += 1;
-  }
+  const unread = unreadAnswerCounts(attemptLog);
   const candidateOnlyUnread = unread.candidate > 0 && unread.baseline === 0;
   if (candidateOnlyUnread) {
     return {
@@ -978,9 +1290,9 @@ export function admitTaskSessions({ mode, baseline, candidate, attemptLog }) {
         basis: null,
       };
     }
-    const candidateCompliant = (row) => row?.ok === true && row?.correct === true && row?.taskReadsComplete === true;
-    const baselineReproduced = (row) => row?.ok === true && row?.correct === false && row?.taskReadsComplete === true;
-    const baselineRecovered = (row) => row?.ok === true && row?.correct === true && row?.taskReadsComplete === true;
+    const candidateCompliant = repairCandidateCompliant;
+    const baselineReproduced = repairBaselineReproduced;
+    const baselineRecovered = repairBaselineRecovered;
     if (rows.baseline.length > 0 && rows.baseline.every(baselineRecovered) && rows.candidate.every(candidateCompliant)) {
       return { ok: true, code: null, reason: null, unread, basis: 'baseline-recovered' };
     }
@@ -998,8 +1310,7 @@ export function admitTaskSessions({ mode, baseline, candidate, attemptLog }) {
       basis: null,
     };
   }
-  const compliant = (row) => row?.ok === true && row?.correct === true
-    && (row?.taskReadsComplete === null || row?.taskReadsComplete === true);
+  const compliant = efficiencySessionCompliant;
   if ([...rows.baseline, ...rows.candidate].every(compliant)) {
     return { ok: true, code: null, reason: null, unread, basis: 'paired-correct' };
   }
@@ -1717,7 +2028,6 @@ export async function produceTaskBenefit(options = {}) {
   const serial = options.serial === true;
   const requested = Number.isInteger(options.concurrency) && options.concurrency > 0 ? options.concurrency : 2;
   const concurrency = serial ? 1 : Math.min(runs, requested);
-  const sessions = { baseline: new Array(runs), candidate: new Array(runs) };
   // An incomplete pilot session is not a measurement. Keep its row in the
   // report and replace it once with a fresh session when the only failure was
   // the pilot transport (no product tool failure). Separately, a session that
@@ -1727,13 +2037,14 @@ export async function produceTaskBenefit(options = {}) {
   // final whatever the retry does, so a second retry would only add operator
   // cost without changing admission. "Read but answered wrong" and partial
   // reads are never retried; they fail on the retained row.
-  const sessionRetries = [];
-  // Every attempt, kept or voided, enters this log once with a fixed field
-  // set; it is the single source for report.attempts and admission counts.
-  const attemptLog = [];
   // One bridge and one overlay per attempt: the overlay carries this bridge's
-  // base URL, and the tag makes attribution exact even under concurrency.
+  // base URL, and the tag makes attribution exact even under concurrency. A
+  // test-only sessionRunner seam skips the real ACP/bridge but keeps the same
+  // wave, retry and early-stop loop.
   const runAttempt = async (side, label) => {
+    if (typeof options.sessionRunner === 'function') {
+      return await options.sessionRunner(side, label);
+    }
     const bridge = await startModelBridge({
       model,
       cwd: path.join(runWork, 'bridge', label),
@@ -1761,87 +2072,19 @@ export async function produceTaskBenefit(options = {}) {
       await bridge.close();
     }
   };
-  const runOne = async (side, repetition) => {
-    const label = `${side}-${repetition + 1}`;
-    const attempts = [];
-    const record = async (attemptLabel) => {
-      const row = await runAttempt(side, attemptLabel);
-      attempts.push({ row, voided: false, voidReason: null });
-      return row;
-    };
-    let row = await record(label);
-    // Only a confirmed pilot transport failure is replaced; a product tool
-    // failure or an own-tool bypass keeps its row and invalidates the artifact.
-    if (retryableSession(row)) {
-      attempts[0].voided = true;
-      attempts[0].voidReason = 'pilot-transport-failure';
-      row = await record(label + '-retry');
-    }
-    // The unread retry runs after the transport retry, on whatever row was
-    // retained there, and is capped at one. A row that still skipped its reads
-    // is kept as the retained result and fails admission on its own merits.
-    if (row.ok === true && row.answeredWithoutTaskReads === true) {
-      const prior = attempts.at(-1);
-      prior.voided = true;
-      prior.voidReason = 'answered-without-task-reads';
-      row = await record(label + '-unread-retry-1');
-    }
-    sessions[side][repetition] = row;
-    attempts.forEach((attempt, index) => {
-      attemptLog.push({
-        side,
-        repetition: repetition + 1,
-        attempt: index + 1,
-        label: attempt.row.label,
-        voided: attempt.voided,
-        voidReason: attempt.voidReason,
-        ok: attempt.row.ok,
-        correct: attempt.row.correct,
-        taskReadsComplete: attempt.row.taskReadsComplete,
-        taskReadsStarted: attempt.row.taskReadsStarted,
-        turns: attempt.row.turns,
-        toolCalls: attempt.row.toolCalls,
-        tokens: attempt.row.tokens,
-        durationMs: attempt.row.durationMs,
-      });
-    });
-    if (attempts.length > 1) {
-      sessionRetries.push({
-        side,
-        repetition: repetition + 1,
-        attempts: attempts.map(({ row: attemptRow, voidReason }) => ({
-          label: attemptRow.label,
-          ok: attemptRow.ok,
-          failedTurns: attemptRow.failedTurns,
-          toolFailures: attemptRow.toolFailures,
-          ...(attemptRow.failureReasons ? { failureReasons: attemptRow.failureReasons } : {}),
-          tokens: attemptRow.tokens,
-          durationMs: attemptRow.durationMs,
-          voidReason,
-        })),
-      });
-    }
-    options.log?.(`${side} session ${repetition + 1}: correct=${row.correct} turns=${row.turns} calls=${row.toolCalls} tokens=${row.tokens} exercised=${row.exercised} ms=${row.durationMs}${attempts.length > 1 ? ' (retried)' : ''} attempts=${attempts.length}`);
-    return row;
-  };
   // Repetitions are grouped by parity so the `repetition % 2` rotation keeps
   // meaning: every repetition in a group runs with the same side order, and the
-  // two sides never overlap. Within a group the repetitions run concurrently.
+  // two sides never overlap. Within a group the repetitions run concurrently,
+  // and a batch that cannot satisfy admission stops later batches from starting.
   const waves = planSessionWaves({ runs, concurrency, serial });
-  for (const wave of waves) {
-    for (const side of wave.order) {
-      const settled = await Promise.allSettled(wave.repetitions.map((repetition) => runOne(side, repetition)));
-      const rejected = settled.find((entry) => entry.status === 'rejected');
-      if (rejected) throw rejected.reason;
-    }
-  }
-  sessions.baseline = sessions.baseline.filter(Boolean);
-  sessions.candidate = sessions.candidate.filter(Boolean);
-  sessionRetries.sort((left, right) => left.repetition - right.repetition
-    || (left.side === right.side ? 0 : left.side === 'candidate' ? -1 : 1));
-  attemptLog.sort((left, right) => left.repetition - right.repetition
-    || (left.side === right.side ? 0 : left.side === 'candidate' ? -1 : 1)
-    || left.attempt - right.attempt);
+  const executed = await executeTaskBenefitSessions({
+    waves,
+    mode: task.mode,
+    runs,
+    runAttempt,
+    log: options.log,
+  });
+  const { sessions, sessionRetries, attemptLog, execution } = executed;
 
   // Run-level admission, after every wave. Voided unread answers say which side
   // suppressed the model read; the retained rows are the measurement. A
@@ -1853,7 +2096,7 @@ export async function produceTaskBenefit(options = {}) {
     candidate: sessions.candidate,
     attemptLog,
   });
-  const complete = admission.ok;
+  const complete = admission.ok && execution.skippedSessions === 0;
   const artifact = buildTaskBenefitArtifact({
     taskId,
     task,
@@ -1895,6 +2138,10 @@ export async function produceTaskBenefit(options = {}) {
       });
     }
   }
+  // Audit-only execution summary: planned/completed/attempted/skipped slots and
+  // the early-stop reason. The validator ignores it on successful artifacts and
+  // rejects incomplete ones on `complete`.
+  artifact.execution = execution;
   if (!complete) artifact.complete = false;
   // Re-validate after the long run and write through the directory the
   // publish-time check proved: the target may have changed while sessions ran.
@@ -1931,6 +2178,7 @@ export async function produceTaskBenefit(options = {}) {
     attempts: attemptLog,
     attemptLimits: artifact.attempts.limits,
     admission,
+    execution,
     artifactFile: outFile,
   };
   return { ok: complete, artifact, report, artifactFile: outFile };
