@@ -179,3 +179,7 @@ ACP 需要新 session，Web 需要重启入口（沙箱里用同一条 `dsh --pr
 ## DSH 0.3.0-rc.3 提示
 
 `0.3.0-rc.3` 把 Include 推到 `1.2.1`（与 `1.2.0` 除 `package.json` 外逐字节相同）并把内置 Chat 的工具面限制为当时可用的 `web_search` / `web_fetch`。本 bundle 的 `peerDependencies` 已精确加入 `1.2.1`；已有 stable 记录若在升级后显示 `pending-revalidation`，仍按上面的隔离取证与人工审阅流程处理，不在正式 home 上试写。Chat 的工具限制只影响 Chat 会话的作用域；ACP/Web consumer 挂载已批准插件、以及 Desktop 中选中 Standard/PTC 预设的会话按宿主官方根注册表执行，不通过绕过模式权限的方式调用工具。真实 Desktop 与 T3 默认持久 ACP 的本机验收及既有插件的逐项功能/重启证据属于本机私有验收，私有记录不得写入本仓库。
+
+## DSH 0.3.0-rc.4 提示
+
+`0.3.0-rc.4` 的模块代际与 `0.3.0-rc.3` 相同（Cordis `4.2.1`、Include `1.2.1`、loader `1.2.1`，`js-yaml` 满足 `^4.3.2`），只改变内置 `bash` 工具执行时允许省略 `description`（schema 仍要求）与客户端 terminal-card 展示，不改变本插件记录的宿主身份判定、兼容性或撤销流程。已有 stable 记录若在升级后显示 `pending-revalidation`（例如 DSH 精确版本发生变化），仍按上面的隔离取证、人工审阅与显式采纳流程处理，不在正式 home 上试写；`bash` 属宿主内置工具，本 bundle 不调用、包装或覆盖它，只让宿主行为透传。真实 Desktop 与 T3 默认持久 ACP 的本机验收及既有六插件逐项证据属于本机私有验收，私有记录不得写入本仓库。

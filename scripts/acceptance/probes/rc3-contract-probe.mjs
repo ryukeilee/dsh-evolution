@@ -1,9 +1,10 @@
 /**
- * Shared checks for the DSH 0.3.0-rc.3 session-boundary contract.
+ * Shared checks for the DSH 0.3.0-rc.3 / 0.3.0-rc.4 session-boundary contract.
  *
  * Loaded only by `scripts/acceptance/run-host-acceptance.mjs` through its
  * `bootProbe` helper for the isolated Web-profile host acceptance of
- * DSH 0.3.0-rc.3. That host verifies the shipped session contract:
+ * DSH 0.3.0-rc.3 and 0.3.0-rc.4. Those hosts verify the shipped session
+ * contract:
  *
  *   - a Standard session sees and executes the installed Evolution tools
  *     through the official batch pipeline;
@@ -13,7 +14,10 @@
  *   - the built-in ptc preset uses the default persistent-in-memory
  *     scoped-REPL runtime: the shared wrapper makes repeated calls, transfers
  *     results through captured logs, keeps retained state across calls and a
- *     nested failure, and a top-level return is rejected.
+ *     nested failure, and a top-level return is rejected;
+ *   - on 0.3.0-rc.4 only, the built-in Bash tool executes through the official
+ *     pipeline both with an omitted description and with a supplied
+ *     description, returning exit code 0 and the fixed fixture marker.
  *
  * Only fixture-owned names, codes, booleans and bounded diagnostics are
  * returned; no session content, paths or model credentials are read.
@@ -32,6 +36,8 @@ import { probePtcProgram } from '../../../lib/orchestrator.js';
 import { readToolCatalogue } from '../../../lib/cordis-compat.js';
 
 const RC3_EVOLUTION_TOOL_COUNT = 12;
+const RC4_HOST = '0.3.0-rc.4';
+const BASH_DESCRIPTION_FIXTURE = 'evolution-rc4-bash-description-fixture';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function waitFor(predicate, label, timeoutMs = 30000) {
@@ -60,7 +66,15 @@ function messageOf(result) {
   return '';
 }
 
-async function runRc3Contract(ctx, { cwd = process.cwd() } = {}) {
+function toolResultText(result) {
+  const blocks = Array.isArray(result?.content) ? result.content : [];
+  return blocks
+    .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('\n');
+}
+
+async function runRc3Contract(ctx, { cwd = process.cwd(), host = '' } = {}) {
   const createAgent = async (preset, suffix) => ctx.agents.create({
     sessionId: `evolution-rc3-${suffix}-${Date.now()}-${randomUUID()}`,
     meta: { cwd },
@@ -280,13 +294,49 @@ async function runRc3Contract(ctx, { cwd = process.cwd() } = {}) {
     }
   }
 
+  async function bashDescription() {
+    // DSH 0.3.0-rc.4 accepts the built-in Bash tool with either field order and
+    // with an omitted `description`; a supplied description must be a nonblank
+    // string. Exercise both shapes through the official batch executor in one
+    // Standard session and report only fixture booleans and exit codes.
+    const standard = await createAgent('standard', 'bash-description');
+    const callBash = (args, label) => call(standard.agent, 'bash', args, label);
+    try {
+      await waitFor(() => ctx.tools.getAll(standard.agent).some((tool) => tool.name === 'bash'), 'Standard session Bash tool');
+      const command = `printf ${BASH_DESCRIPTION_FIXTURE}`;
+      const omitted = await callBash({ command }, 'rc4-bash-omitted');
+      const provided = await callBash({
+        command,
+        description: 'Print the fixed rc4 fixture marker',
+      }, 'rc4-bash-provided');
+      const summarize = (result) => ({
+        isError: result?.isError === true,
+        exitCode: typeof result?.value?.exitCode === 'number' ? result.value.exitCode : null,
+        outputHasFixture: toolResultText(result).includes(BASH_DESCRIPTION_FIXTURE),
+      });
+      const omittedSummary = summarize(omitted);
+      const providedSummary = summarize(provided);
+      const succeeded = (row) => row.isError === false && row.exitCode === 0 && row.outputHasFixture === true;
+      return {
+        ok: succeeded(omittedSummary) && succeeded(providedSummary),
+        fixture: BASH_DESCRIPTION_FIXTURE,
+        omittedDescription: omittedSummary,
+        providedDescription: providedSummary,
+      };
+    } finally {
+      await standard.dispose().catch(() => {});
+    }
+  }
+
   await waitFor(() => Boolean(ctx.get('evolution')) && readToolCatalogue(ctx).tools.filter((tool) => tool.name.startsWith('evolution_')).length === RC3_EVOLUTION_TOOL_COUNT, 'the Evolution service and all 12 tools');
   const session = await sessionBoundary();
   const ptc = await persistentPtc();
+  const bash = host === RC4_HOST ? await bashDescription() : null;
   return {
-    ok: session.ok === true && ptc.ok === true,
+    ok: session.ok === true && ptc.ok === true && (bash === null || bash.ok === true),
     sessionBoundary: session,
     persistentPtc: ptc,
+    ...(bash === null ? {} : { bashDescription: bash }),
   };
 }
 
@@ -297,7 +347,8 @@ export function apply(ctx) {
   const receive = (message) => {
     if (message !== 'run') return;
     const cwd = process.env.EVOLUTION_ACCEPTANCE_CWD || process.env.DSH_HOME || process.cwd();
-    void runRc3Contract(ctx, { cwd }).then(
+    const host = process.env.EVOLUTION_ACCEPTANCE_HOST || '';
+    void runRc3Contract(ctx, { cwd, host }).then(
       (result) => process.send?.({ result }),
       (error) => process.send?.({ error: `${String(error?.stack || error)}`.slice(0, 4000) }),
     );

@@ -46,28 +46,40 @@ test('run-host-acceptance documents --cross-entry and refuses it on older hosts'
   assert.match(refused.stderr, /refusing to run: --cross-entry/);
 });
 
-test('run-host-acceptance admits the rc.3 host to the experience-evolution and cross-entry capability gates', () => {
-  // The gate is a capability allow-list, not a version rank: 0.3.0-rc.3 has
-  // the official batch executor and Include consumer and runs the extra rc.3
-  // session-boundary contract probe. It must pass both guards and fail only
-  // later because this invocation names no tarball.
+test('run-host-acceptance admits the rc.3 and rc.4 hosts to the experience-evolution and cross-entry capability gates', () => {
+  // The gate is a capability allow-list, not a version rank: 0.3.0-rc.3 and
+  // 0.3.0-rc.4 have the official batch executor and Include consumer and run
+  // the session-boundary contract probe (rc.4 adds the Bash description
+  // step). They must pass both guards and fail only later because this
+  // invocation names no tarball.
   const missing = path.join(os.tmpdir(), `dsh-rc3-gate-missing-${process.pid}.tgz`);
-  for (const flag of ['--experience-evolution', '--cross-entry']) {
-    const admitted = runNode([runHost, '--host', '0.3.0-rc.3', flag, '--tarball', missing]);
-    assert.equal(admitted.status, 2, `${admitted.stdout}${admitted.stderr}`);
-    assert.match(admitted.stderr, /missing tarball/);
-    assert.doesNotMatch(admitted.stderr, /refusing to run/);
+  for (const host of ['0.3.0-rc.3', '0.3.0-rc.4']) {
+    for (const flag of ['--experience-evolution', '--cross-entry']) {
+      const admitted = runNode([runHost, '--host', host, flag, '--tarball', missing]);
+      assert.equal(admitted.status, 2, `${host} ${flag}: ${admitted.stdout}${admitted.stderr}`);
+      assert.match(admitted.stderr, /missing tarball/);
+      assert.doesNotMatch(admitted.stderr, /refusing to run/);
+    }
   }
 });
 
-test('run-host-acceptance runs the rc.3 contract probe only on the declared rc.3 contract host', () => {
+test('run-host-acceptance runs the rc.3 contract probe on rc.3 and rc.4, adding the rc.4 Bash step only', () => {
   const source = fs.readFileSync(runHost, 'utf8');
-  assert.match(source, /const RC3_CONTRACT_HOSTS = Object\.freeze\(\['0\.3\.0-rc\.3'\]\)/);
+  assert.match(source, /const RC3_CONTRACT_HOSTS = Object\.freeze\(\['0\.3\.0-rc\.3', '0\.3\.0-rc\.4'\]\)/);
   assert.match(source, /if \(RC3_CONTRACT_HOSTS\.includes\(options\.host\)\)/);
   assert.match(source, /path\.join\(PROBES, 'rc3-contract-probe\.mjs'\)/);
+  assert.match(source, /EVOLUTION_ACCEPTANCE_HOST: options\.host/);
   assert.match(source, /record\('tool-visibility-standard-chat'/);
   assert.match(source, /record\('ptc-default-persistent-scoped-repl'/);
-  assert.equal(fs.existsSync(path.join(acceptance, 'probes', 'rc3-contract-probe.mjs')), true);
+  assert.match(source, /if \(options\.host === '0\.3\.0-rc\.4'\) \{\s*record\('bash-description-optional'/);
+  const probePath = path.join(acceptance, 'probes', 'rc3-contract-probe.mjs');
+  assert.equal(fs.existsSync(probePath), true);
+  const probe = fs.readFileSync(probePath, 'utf8');
+  assert.match(probe, /const BASH_DESCRIPTION_FIXTURE = 'evolution-rc4-bash-description-fixture'/);
+  assert.match(probe, /host === RC4_HOST \? await bashDescription\(\) : null/);
+  assert.match(probe, /omittedDescription/);
+  assert.match(probe, /providedDescription/);
+  assert.match(probe, /exitCode/);
 });
 
 test('existing acceptance call sites keep the original bootProbe form', () => {
