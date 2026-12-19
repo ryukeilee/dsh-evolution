@@ -512,6 +512,42 @@ test('plan: recovery identity ignores newer caller-input failures on a mixed tar
     `a newer real failure must reopen the target: ${JSON.stringify(newer)}`);
 });
 
+test('plan: a failure-memory row does not clear the latest knowledge failure identity', () => {
+  const firstFailureId = 'a'.repeat(64);
+  const latestFailureId = 'b'.repeat(64);
+  const earlier = record({
+    key: 'knowledge:earlier', scope: 'tool read', issueType: 'tool failure',
+    problem: 'official operation failure code run failure', failureCount: 5, occurrences: 5,
+    latestEventId: firstFailureId, commitOrder: 10, lastSeen: iso(BASE + DAY),
+  });
+  const newerRevisionEarlierClock = record({
+    key: 'knowledge:newer', scope: 'tool read', issueType: 'tool failure',
+    problem: 'official operation failure code run failure', failureCount: 5, occurrences: 5,
+    latestEventId: latestFailureId, commitOrder: 20, lastSeen: iso(BASE + DAY),
+  });
+  const recovery = record({
+    key: 'knowledge:recovery', scope: 'tool read', issueType: 'tool recovery',
+    successCount: 1, failureCount: 0, lastOutcome: 'success', state: 'KNOWN',
+    resolvedFailureId: firstFailureId, occurrences: 1, lastSeen: iso(BASE + 2 * DAY),
+  });
+  const memoryRow = record({
+    source: 'failure-memory', key: 'memory:older', scope: 'tool read',
+    failureMode: 'code run failure', failureCount: 1, occurrences: 1,
+    firstSeen: iso(BASE), lastSeen: iso(BASE),
+  });
+  const withoutMemory = planEvolutionCandidates({
+    knowledge: [earlier, newerRevisionEarlierClock, recovery], failureMemory: [],
+  }, { now: BASE + 3 * DAY, minOccurrences: 3 });
+  assert.ok(withoutMemory.candidates.some((row) => row.problemKey === 'tool read'),
+    'the recovery is bound to the earlier failure, so the newer revision must keep the target open');
+  const withMemory = planEvolutionCandidates({
+    knowledge: [earlier, newerRevisionEarlierClock, recovery], failureMemory: [memoryRow],
+  }, { now: BASE + 3 * DAY, minOccurrences: 3 });
+  assert.ok(withMemory.candidates.some((row) => row.problemKey === 'tool read'),
+    'a failure-memory timestamp must not erase the latest knowledge failure identity');
+  assert.equal(withMemory.rejected.find((row) => row.problemKey === 'tool read')?.reason, undefined);
+});
+
 test('plan: recovery identity ignores newer unclassified generic rows beside actionable failures', () => {
   const codeFailureId = 'd'.repeat(64);
   const actionable = record({

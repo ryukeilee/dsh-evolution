@@ -2349,6 +2349,20 @@ test('an unlistable profiles directory is unknown install state, never "no profi
   assert.doesNotMatch(install.summary, /No DSH profile directory|No profile under \$DSH_HOME\/profiles/, 'an unlistable directory is not proof that no profile exists');
 });
 
+test('direct collectDiagnostics reports an unlistable profiles directory as unknown, not absent', async () => {
+  const { home } = freshHome('profiles-unlistable-direct');
+  fs.writeFileSync(path.join(home, 'profiles'), 'not a directory');
+  const report = await collectDiagnostics(baseOptions(home, { profileCandidates: [] }));
+  const install = checkOf(report, 'host.install');
+  assert.equal(install.level, 'degraded');
+  assert.equal(install.evidence.listingError, 'ENOTDIR');
+  assert.match(install.summary, /cannot be listed/);
+  assert.doesNotMatch(install.summary, /No DSH profile directory/);
+  const skew = checkOf(report, 'host.profile-version-consistency');
+  assert.equal(skew?.level, 'not-evaluated');
+  assert.equal(skew?.evidence?.listingError, 'ENOTDIR');
+});
+
 // ---------------------------------------------------------------------------
 // A missing data root is created on first start
 // ---------------------------------------------------------------------------

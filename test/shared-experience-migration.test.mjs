@@ -470,6 +470,7 @@ import {
   CONCLUSION_INDEX_NAME, CONCLUSION_INDEX_SQL,
   TOOL_SCOPE_INDEX_NAME, TOOL_SCOPE_INDEX_SQL,
   TOOL_SCOPE_IRREGULAR_INDEX_NAME, TOOL_SCOPE_IRREGULAR_INDEX_SQL,
+  LEGACY_TOOL_SCOPE_IRREGULAR_INDEX_SQL,
 } from '../lib/shared-experience.js';
 
 function indexState(file) {
@@ -889,6 +890,35 @@ test('offline tool-scope index install is idempotent, read-only on dry run, and 
       } finally { current.close(); }
     }
   }
+});
+
+test('offline tool-scope install replaces the recognized legacy irregular index and open falls back until then', t => {
+  const root = temporary(t);
+  populatedToolScopeStore(root, 2);
+  const file = databaseFile(root);
+  let db = new DatabaseSync(file);
+  db.exec(TOOL_SCOPE_INDEX_SQL);
+  db.exec(LEGACY_TOOL_SCOPE_IRREGULAR_INDEX_SQL);
+  db.close();
+  const beforeStore = openSharedExperience(root);
+  let beforeFailure;
+  try { beforeFailure = beforeStore.latestToolFailure('tool:op-1'); } finally { beforeStore.close(); }
+  assert.ok(beforeFailure?.id, 'the legacy index definition is treated as unindexed, so the original scan still answers');
+
+  const dry = installToolScopeIndexes(root, { dryRun: true });
+  assert.equal(dry.wouldInstall, true, 'an outdated known index definition needs replacement');
+  assert.equal(dry.indexPresent, false);
+  const report = installToolScopeIndexes(root);
+  assert.equal(report.installed, true);
+  assert.deepEqual(report.installedIndexes, [TOOL_SCOPE_IRREGULAR_INDEX_NAME]);
+  assert.equal(report.indexStates[TOOL_SCOPE_INDEX_NAME].alreadyPresent, true);
+  assert.equal(report.indexStates[TOOL_SCOPE_IRREGULAR_INDEX_NAME].installed, true);
+  const state = indexState(file);
+  assert.deepEqual(state.indexes.find(row => row.name === TOOL_SCOPE_IRREGULAR_INDEX_NAME),
+    { name: TOOL_SCOPE_IRREGULAR_INDEX_NAME, sql: TOOL_SCOPE_IRREGULAR_INDEX_SQL });
+  const afterStore = openSharedExperience(root);
+  try { assert.deepEqual(afterStore.latestToolFailure('tool:op-1'), beforeFailure); } finally { afterStore.close(); }
+  assert.equal(installToolScopeIndexes(root).alreadyPresent, true);
 });
 
 test('offline tool-scope index install refuses unknown versions, wrong shapes, mismatched indexes and busy stores', t => {

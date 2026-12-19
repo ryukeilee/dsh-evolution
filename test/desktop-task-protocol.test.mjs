@@ -415,6 +415,63 @@ test('E8: repair mode is declared on the plan and only relaxes context-policy wo
   }
 });
 
+test('task verification descriptors the host canary normalizer rejects are refused before task creation', () => {
+  const host = 'return { name: "ctx", inject: ["tools"], apply() {} };';
+  const base = () => ({
+    schemaVersion: SCHEMA_VERSION,
+    protocol: PROTOCOL_VERSION,
+    taskId: mintTaskId(),
+    createdAt: new Date().toISOString(),
+    requester: { profile: 'acp' },
+    plan: {
+      proposal: { why: 'w', target: 'plugin:ctx', impactScope: ['s'], successMetrics: ['m'] },
+      composition: { name: 'ctx', purpose: 'p', code: { host } },
+      verification: {
+        observations: 2,
+        targetTool: 'ctx',
+        samples: [{ label: 's', tool: 'ctx', arguments: {}, expected: 'ok' }],
+      },
+      requestedTargetProfiles: ['acp'],
+    },
+  });
+  const deep = (depth) => (depth === 0 ? 'x' : { a: deep(depth - 1) });
+  const cases = [];
+  {
+    const request = base();
+    request.plan.verification.samples[0].arguments = 5;
+    cases.push(['sample arguments must be a record', request]);
+  }
+  {
+    const request = base();
+    request.plan.verification.samples[0].expected = 'x'.repeat(40000);
+    cases.push(['sample expected text bound', request]);
+  }
+  {
+    const request = base();
+    request.plan.verification.workload = {
+      kind: 'workflow', id: 'wf-1', repetitions: 1,
+      steps: [{ name: 'ctx', candidateName: 'ctx', role: 'target', arguments: {}, expected: deep(19) }],
+    };
+    cases.push(['workload expected depth', request]);
+  }
+  {
+    const request = base();
+    request.plan.proposal.improvement = 'context-policy';
+    request.plan.proposal.benefitModel = { kind: 'workflow' };
+    request.plan.verification = {
+      observations: 2,
+      task: { id: 't1', prompt: 'p', expect: 'e', runs: 3 },
+      functionalCheck: { tool: 'read', arguments: { path: '/tmp/x' }, expected: deep(24) },
+    };
+    cases.push(['functional check expected depth', request]);
+  }
+  for (const [label, request] of cases) {
+    const result = validateTaskRequest(request);
+    assert.equal(result.ok, false, label);
+    assert.ok(result.issues.some((issue) => issue.includes('canary verification descriptor')), `${label}: ${result.issues.join('; ')}`);
+  }
+});
+
 test('task prompt and expect are validated after trimming surrounding whitespace', () => {
   const host = 'return { name: "ctx", inject: ["tools"], apply() {} };';
   const requestFor = (prompt, expect) => ({
