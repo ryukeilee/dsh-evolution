@@ -1266,3 +1266,73 @@ test('many same-scope failure rows keep selection and guarded recovery identical
     mock.timers.reset();
   }
 });
+
+
+test('nested, spaced, escaped, duplicate and aliased scope markers fall back and match unindexed', (t) => {
+  const root = temporary(t);
+  const store = openSharedExperience(root);
+  store.close();
+  const db = new DatabaseSync(path.join(root, 'experience.sqlite'));
+  const at = (second) => `2026-11-01T00:00:${String(second).padStart(2, '0')}.000Z`;
+  const event = (name) => createHash('sha256').update(`scope-marker:${name}`).digest('hex');
+  const insert = (key, body, revision) => db.prepare('INSERT INTO knowledge VALUES (?,?,?)').run(key, body, revision);
+  // Exact reported regression: top-level issueType matches, no top-level scope,
+  // nested payload marker is the scope the original `instr` scan matches.
+  insert('knowledge:nested-no-top', JSON.stringify({
+    issueType: 'tool failure', lastSeen: at(1), eventIds: [event('nested-no-top')],
+    payload: { scope: 'tool nested scope' },
+  }), 1);
+  // Top-level scope key has whitespace and a different value; the nested
+  // canonical marker is what the original scan matches.
+  insert('knowledge:nested-spaced', JSON.stringify({
+    issueType: 'tool failure', scope: 'tool spaced outer', lastSeen: at(2), eventIds: [event('nested-spaced')],
+    payload: { scope: 'tool nested spaced' },
+  }).replace('"scope":"tool spaced outer"', '"scope": "tool spaced outer"'), 2);
+  // Escaped top-level scope key decodes differently from the nested canonical
+  // marker; the single raw `"scope":` occurrence is nested, not top-level.
+  insert('knowledge:nested-escaped-key', `{"issueType":"tool failure","sc\\u006fpe":"top level value","payload":{"scope":"tool nested escaped"},"lastSeen":${JSON.stringify(at(3))},"eventIds":[${JSON.stringify(event('nested-escaped'))}]}`, 3);
+  // Duplicate scope keys: both raw markers exist and JSON.parse keeps the last.
+  insert('knowledge:duplicate-scope', `{"issueType":"tool failure","scope":"tool first scope","scope":"tool duplicate scope","lastSeen":${JSON.stringify(at(4))},"eventIds":[${JSON.stringify(event('duplicate'))}]}`, 4);
+  // IssueType alias: only a nested marker matches the old raw `instr` scan.
+  insert('knowledge:nested-issue-alias', JSON.stringify({
+    issueType: 'other', lastSeen: at(5), eventIds: [event('alias')],
+    payload: { issueType: 'tool failure', scope: 'tool alias scope' },
+  }), 5);
+  // Canonical failure plus a nested recovery row resolves the target.
+  insert('knowledge:nested-recovered-failure', JSON.stringify({
+    issueType: 'tool failure', scope: 'tool nested recovered', lastSeen: at(6), eventIds: [event('nested-recovered-failure')],
+  }), 6);
+  insert('knowledge:nested-recovered-recovery', JSON.stringify({
+    issueType: 'tool recovery', lastSeen: at(7), eventIds: [event('nested-recovered-recovery')],
+    payload: { scope: 'tool nested recovered' },
+  }), 7);
+  // Escaped scope value alone: raw marker does not exist for "tool escaped",
+  // and both paths must agree that it is absent.
+  insert('knowledge:escaped-scope-value', JSON.stringify({
+    issueType: 'tool failure', scope: 'tool escaped', lastSeen: at(8), eventIds: [event('escaped-value')],
+  }).replace('tool escaped', 'tool\\u0020escaped'), 8);
+  db.close();
+
+  withStorePair(t, root, ({ indexed, plain }) => {
+    const targets = [
+      'tool:nested_scope', 'tool:nested_spaced', 'tool:nested_escaped', 'tool:first_scope',
+      'tool:duplicate_scope', 'tool:alias_scope', 'tool:nested_recovered', 'tool:escaped',
+      'tool:missing',
+    ];
+    for (const target of targets) {
+      const indexedOutcome = outcomeOfCall(() => indexed.latestToolFailure(target));
+      const plainOutcome = outcomeOfCall(() => plain.latestToolFailure(target));
+      assert.deepEqual(indexedOutcome, plainOutcome, `marker fallback mismatch for ${target}`);
+    }
+    for (const target of ['tool:nested_scope', 'tool:nested_spaced', 'tool:nested_escaped',
+      'tool:first_scope', 'tool:duplicate_scope', 'tool:alias_scope']) {
+      const result = indexed.latestToolFailure(target);
+      assert.ok(result?.id, `expected a failure for ${target}, got ${JSON.stringify(result)}`);
+    }
+    assert.equal(indexed.latestToolFailure('tool:nested_recovered'), null,
+      'a nested-marker recovery newer than its failure must resolve the target');
+    assert.equal(plain.latestToolFailure('tool:nested_recovered'), null);
+    assert.equal(indexed.latestToolFailure('tool:escaped'), null);
+    assert.equal(plain.latestToolFailure('tool:escaped'), null);
+  });
+});
