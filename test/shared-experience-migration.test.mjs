@@ -465,8 +465,12 @@ test('the schema 1 backup restores the exact pre-conversion ledger', t => {
 });
 
 // --- Explicit offline conclusion-index installation --------------------------
-import { installConclusionIndex } from '../lib/shared-experience-migration.js';
-import { CONCLUSION_INDEX_NAME, CONCLUSION_INDEX_SQL } from '../lib/shared-experience.js';
+import { installConclusionIndex, installToolScopeIndexes } from '../lib/shared-experience-migration.js';
+import {
+  CONCLUSION_INDEX_NAME, CONCLUSION_INDEX_SQL,
+  TOOL_SCOPE_INDEX_NAME, TOOL_SCOPE_INDEX_SQL,
+  TOOL_SCOPE_IRREGULAR_INDEX_NAME, TOOL_SCOPE_IRREGULAR_INDEX_SQL,
+} from '../lib/shared-experience.js';
 
 function indexState(file) {
   const db = readOnly(file);
@@ -776,6 +780,221 @@ test('migration CLI --install-conclusion-index is dry-run safe, idempotent and r
   const schema1 = temporary(t);
   populatedConclusionStore(schema1, 1);
   const install1 = run(['--root', schema1, '--install-conclusion-index', '--json']);
+  assert.equal(install1.status, 0, install1.stderr);
+  assert.equal(JSON.parse(install1.stdout).schemaVersion, 1);
+  assert.equal(indexState(databaseFile(schema1)).userVersion, 1);
+});
+
+
+// --- Explicit offline tool-scope index installation --------------------------
+function populatedToolScopeStore(root, schema) {
+  populatedConclusionStore(root, schema);
+  const db = new DatabaseSync(databaseFile(root));
+  try {
+    db.exec(`DROP INDEX IF EXISTS ${TOOL_SCOPE_INDEX_NAME}; DROP INDEX IF EXISTS ${TOOL_SCOPE_IRREGULAR_INDEX_NAME};`);
+  } finally { db.close(); }
+}
+
+test('offline tool-scope index install is idempotent, read-only on dry run, and keeps schema 1/2 unchanged', t => {
+  const expectedIndexes = [
+    { name: TOOL_SCOPE_INDEX_NAME, sql: TOOL_SCOPE_INDEX_SQL },
+    { name: TOOL_SCOPE_IRREGULAR_INDEX_NAME, sql: TOOL_SCOPE_IRREGULAR_INDEX_SQL },
+  ];
+  for (const schema of [2, 1]) {
+    const root = temporary(t);
+    populatedToolScopeStore(root, schema);
+    const file = databaseFile(root);
+    const beforeState = indexState(file);
+    const beforeBytes = fs.readFileSync(file);
+    const beforeView = captureCapabilities(root);
+    const beforeFailure = (() => { const s = openSharedExperience(root); try { return s.latestToolFailure('tool:op-1'); } finally { s.close(); } })();
+    assert.ok(beforeFailure?.id, 'fixture has a readable failure before installing indexes');
+    assert.ok(!beforeState.indexes.some(row => row.name === TOOL_SCOPE_INDEX_NAME));
+    assert.ok(!beforeState.indexes.some(row => row.name === TOOL_SCOPE_IRREGULAR_INDEX_NAME));
+
+    const dry = installToolScopeIndexes(root, { dryRun: true });
+    assert.equal(dry.dryRun, true);
+    assert.equal(dry.schemaVersion, schema);
+    assert.equal(dry.indexPresent, false);
+    assert.equal(dry.wouldInstall, true);
+    assert.equal(dry.alreadyPresent, false);
+    assert.deepEqual(dry.indexes, [TOOL_SCOPE_INDEX_NAME, TOOL_SCOPE_IRREGULAR_INDEX_NAME]);
+    assert.deepEqual(fs.readFileSync(file), beforeBytes, `schema ${schema}: dry run changed no database byte`);
+    assert.equal(fs.existsSync(backupFile(root)), false, 'index install writes no backup');
+
+    const report = installToolScopeIndexes(root);
+    assert.equal(report.installed, true);
+    assert.equal(report.alreadyPresent, false);
+    assert.equal(report.schemaVersion, schema);
+    assert.equal(report.userVersionBefore, schema);
+    assert.equal(report.userVersionAfter, schema);
+    assert.equal(report.indexPresent, true);
+    assert.deepEqual([...report.installedIndexes].sort(), expectedIndexes.map(row => row.name).sort());
+    const afterState = indexState(file);
+    assert.equal(afterState.userVersion, schema);
+    assert.deepEqual(afterState.tables, beforeState.tables);
+    assert.equal(afterState.events, beforeState.events);
+    assert.equal(afterState.knowledge, beforeState.knowledge);
+    assert.equal(afterState.integrity, 'ok');
+    for (const expected of expectedIndexes) {
+      assert.deepEqual(afterState.indexes.find(row => row.name === expected.name), expected);
+      assert.equal(report.indexStates[expected.name].present, true);
+      assert.equal(report.indexStates[expected.name].installed, true);
+    }
+    assert.equal(fs.existsSync(backupFile(root)), false, 'index install writes no backup');
+    assert.deepEqual(captureCapabilities(root), beforeView, `schema ${schema}: capabilities unchanged`);
+    const afterStore = openSharedExperience(root);
+    try {
+      assert.deepEqual(afterStore.latestToolFailure('tool:op-1'), beforeFailure);
+    } finally { afterStore.close(); }
+
+    const bytesAfterFirst = fs.readFileSync(file);
+    const again = installToolScopeIndexes(root);
+    assert.equal(again.installed, false);
+    assert.equal(again.alreadyPresent, true);
+    assert.equal(again.schemaVersion, schema);
+    assert.equal(again.userVersionAfter, schema);
+    assert.equal(again.indexPresent, true);
+    assert.deepEqual(again.installedIndexes, []);
+    assert.deepEqual(fs.readFileSync(file), bytesAfterFirst, 'second install is a byte no-op');
+
+    const dryAgain = installToolScopeIndexes(root, { dryRun: true });
+    assert.equal(dryAgain.alreadyPresent, true);
+    assert.equal(dryAgain.wouldInstall, false);
+    assert.equal(dryAgain.indexPresent, true);
+    assert.deepEqual(fs.readFileSync(file), bytesAfterFirst);
+
+    // DROP INDEX is the documented rollback for the additive indexes.
+    const db = new DatabaseSync(file);
+    db.exec(`DROP INDEX ${TOOL_SCOPE_INDEX_NAME}; DROP INDEX ${TOOL_SCOPE_IRREGULAR_INDEX_NAME};`);
+    db.close();
+    const afterDrop = indexState(file);
+    assert.deepEqual(afterDrop.tables, beforeState.tables);
+    assert.equal(afterDrop.userVersion, schema);
+    assert.equal(afterDrop.knowledge, beforeState.knowledge);
+    assert.ok(!afterDrop.indexes.some(row => row.name === TOOL_SCOPE_INDEX_NAME || row.name === TOOL_SCOPE_IRREGULAR_INDEX_NAME));
+
+    if (schema === 1) {
+      // The frozen v0.2.4 opener still writes a schema 1 store with these
+      // extra indexes, and the current opener then sees the new fact.
+      installToolScopeIndexes(root);
+      const frozen = openSharedExperienceV1Baseline(root);
+      try {
+        assert.equal(frozen.recordFailure({ id: experienceEventId('scope-legacy-write', 1), type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:legacy' }).committed, true);
+      } finally { frozen.close(); }
+      const current = openSharedExperience(root);
+      try {
+        assert.equal(current.schemaVersion, 1);
+        assert.ok(current.latestToolFailure('tool:legacy')?.id);
+      } finally { current.close(); }
+    }
+  }
+});
+
+test('offline tool-scope index install refuses unknown versions, wrong shapes, mismatched indexes and busy stores', t => {
+  const busyRoot = temporary(t);
+  populatedToolScopeStore(busyRoot, 2);
+  const beforeBusy = indexState(databaseFile(busyRoot));
+  const holder = new DatabaseSync(databaseFile(busyRoot));
+  try {
+    holder.exec('BEGIN IMMEDIATE');
+    assert.throws(() => installToolScopeIndexes(busyRoot, { busyTimeoutMs: 50 }), (error) => {
+      assert.match(error.message, /E_EXPERIENCE_MIGRATION_BUSY/);
+      return true;
+    });
+  } finally { holder.exec('ROLLBACK'); holder.close(); }
+  assert.deepEqual(indexState(databaseFile(busyRoot)), beforeBusy);
+  assert.equal(fs.existsSync(backupFile(busyRoot)), false);
+
+  const unknownRoot = temporary(t);
+  populatedToolScopeStore(unknownRoot, 2);
+  let db = new DatabaseSync(databaseFile(unknownRoot));
+  db.exec('PRAGMA user_version=3');
+  db.close();
+  const unknownBytes = fs.readFileSync(databaseFile(unknownRoot));
+  assert.throws(() => installToolScopeIndexes(unknownRoot), /E_EXPERIENCE_SCHEMA/);
+  assert.throws(() => installToolScopeIndexes(unknownRoot, { dryRun: true }), /E_EXPERIENCE_SCHEMA/);
+  assert.deepEqual(fs.readFileSync(databaseFile(unknownRoot)), unknownBytes);
+
+  const wrongIndexRoot = temporary(t);
+  populatedToolScopeStore(wrongIndexRoot, 2);
+  db = new DatabaseSync(databaseFile(wrongIndexRoot));
+  db.exec(`CREATE INDEX ${TOOL_SCOPE_INDEX_NAME} ON knowledge(key)`);
+  db.close();
+  const wrongIndexBefore = indexState(databaseFile(wrongIndexRoot));
+  assert.throws(() => installToolScopeIndexes(wrongIndexRoot), /E_EXPERIENCE_UNKNOWN_DATABASE/);
+  assert.throws(() => installToolScopeIndexes(wrongIndexRoot, { dryRun: true }), /E_EXPERIENCE_UNKNOWN_DATABASE/);
+  assert.deepEqual(indexState(databaseFile(wrongIndexRoot)), wrongIndexBefore);
+
+  const generatedRoot = temporary(t);
+  populatedToolScopeStore(generatedRoot, 2);
+  addGeneratedColumn(generatedRoot, 'knowledge', 'VIRTUAL', 'length(body)');
+  const generatedBefore = fs.readFileSync(databaseFile(generatedRoot));
+  assert.throws(() => installToolScopeIndexes(generatedRoot), /E_EXPERIENCE_UNKNOWN_DATABASE/);
+  assert.throws(() => installToolScopeIndexes(generatedRoot, { dryRun: true }), /E_EXPERIENCE_UNKNOWN_DATABASE/);
+  assert.deepEqual(fs.readFileSync(databaseFile(generatedRoot)), generatedBefore);
+  assert.ok(!indexState(databaseFile(generatedRoot)).indexes.some(row => row.name === TOOL_SCOPE_INDEX_NAME));
+
+  const missingRoot = path.join(temporary(t), 'missing');
+  const missing = installToolScopeIndexes(missingRoot);
+  assert.equal(missing.missing, true);
+  assert.equal(missing.installed, false);
+  assert.equal(fs.existsSync(missingRoot), false, 'inspection never creates the store root');
+});
+
+test('migration CLI --install-tool-scope-indexes is dry-run safe, idempotent and reports JSON', t => {
+  const cli = new URL('../scripts/migrate-experience-store.mjs', import.meta.url).pathname;
+  const run = (args) => spawnSync(process.execPath, ['--max-old-space-size=4096', cli, ...args], { encoding: 'utf8' });
+  const root = temporary(t);
+  populatedToolScopeStore(root, 2);
+  const file = databaseFile(root);
+  const bytesBefore = fs.readFileSync(file);
+  const dry = run(['--root', root, '--install-tool-scope-indexes', '--dry-run', '--json']);
+  assert.equal(dry.status, 0, dry.stderr);
+  const dryReport = JSON.parse(dry.stdout);
+  assert.equal(dryReport.dryRun, true);
+  assert.equal(dryReport.indexPresent, false);
+  assert.equal(dryReport.wouldInstall, true);
+  assert.deepEqual(fs.readFileSync(file), bytesBefore);
+
+  const install = run(['--root', root, '--install-tool-scope-indexes', '--json']);
+  assert.equal(install.status, 0, install.stderr);
+  const installReport = JSON.parse(install.stdout);
+  assert.equal(installReport.installed, true);
+  assert.equal(installReport.userVersionBefore, 2);
+  assert.equal(installReport.userVersionAfter, 2);
+  assert.equal(installReport.indexPresent, true);
+  assert.equal(fs.existsSync(backupFile(root)), false);
+
+  const human = run(['--root', root, '--install-tool-scope-indexes']);
+  assert.equal(human.status, 0, human.stderr);
+  assert.match(human.stdout, /already present/);
+
+  const dryHuman = (() => {
+    const fresh = temporary(t);
+    populatedToolScopeStore(fresh, 2);
+    const result = run(['--root', fresh, '--install-tool-scope-indexes', '--dry-run']);
+    assert.equal(result.status, 0, result.stderr);
+    return result;
+  })();
+  assert.match(dryHuman.stdout, /would install/);
+
+  const conflict = run(['--root', root, '--install-conclusion-index', '--install-tool-scope-indexes']);
+  assert.equal(conflict.status, 1);
+  assert.match(conflict.stderr, /separate offline actions/);
+
+  const unknown = temporary(t);
+  populatedToolScopeStore(unknown, 2);
+  const db = new DatabaseSync(databaseFile(unknown));
+  db.exec('PRAGMA user_version=9');
+  db.close();
+  const refused = run(['--root', unknown, '--install-tool-scope-indexes', '--json']);
+  assert.equal(refused.status, 1);
+  assert.equal(JSON.parse(refused.stdout).code, 'E_EXPERIENCE_SCHEMA');
+
+  const schema1 = temporary(t);
+  populatedToolScopeStore(schema1, 1);
+  const install1 = run(['--root', schema1, '--install-tool-scope-indexes', '--json']);
   assert.equal(install1.status, 0, install1.stderr);
   assert.equal(JSON.parse(install1.stdout).schemaVersion, 1);
   assert.equal(indexState(databaseFile(schema1)).userVersion, 1);
