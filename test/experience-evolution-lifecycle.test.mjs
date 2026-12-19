@@ -5,7 +5,7 @@
 // official tool pipeline and a fake Cordis runner, so the evidence gates,
 // decisions, conclusions and archive persistence are exercised without a host.
 // Synthetic state only: every path lives under a fresh os.tmpdir() directory.
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -2610,5 +2610,118 @@ test('ordinary measure() distinguishes missing regression evidence from a proven
       assert.equal(measured.observation.regressionPassed, entry.regressionPassed);
     }
     await h.orchestrator.revert({ experimentId: id, reason: 'regression table case' }, h.exec);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Focused planning keeps same-target state facts
+// ---------------------------------------------------------------------------
+
+test('focused plan keeps the recovery fact even when focus only matches the failure word', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const h = await createHarness(t, 'plan-focus-state-facts');
+    for (let index = 0; index < 3; index += 1) {
+      h.store.recordFailure({
+        id: sha256(`focus-fault:${index}`), type: 'tool/error', code: 'E_FOCUS_FAULT', target: TARGET,
+      });
+    }
+    for (let index = 0; index < 5; index += 1) {
+      h.store.recordFailure({
+        id: sha256(`other-word:${index}`), type: 'tool/error', code: 'E_OTHER_WORD', target: 'tool:other-target',
+      });
+    }
+    const beforeUnfocused = h.orchestrator.plan({}, h.exec);
+    assert.ok(beforeUnfocused.candidates.some((row) => row.problemKey === PROBLEM_KEY));
+    const beforeFocused = h.orchestrator.plan({ focus: 'focus-fault' }, h.exec);
+    assert.equal(beforeFocused.selected?.problemKey, PROBLEM_KEY,
+      'before recovery the focused plan finds the target through its failure row');
+
+    mock.timers.setTime(t0 + 1000);
+    h.store.recordToolRecovery({ id: sha256('focus-fault-recovery'), target: TARGET });
+
+    const afterUnfocused = h.orchestrator.plan({}, h.exec);
+    assert.equal(afterUnfocused.candidates.some((row) => row.problemKey === PROBLEM_KEY), false);
+    assert.equal(afterUnfocused.rejected.find((row) => row.problemKey === PROBLEM_KEY)?.reason, 'already-resolved');
+
+    const afterFocused = h.orchestrator.plan({ focus: 'focus-fault' }, h.exec);
+    assert.equal(afterFocused.candidates.some((row) => row.problemKey === PROBLEM_KEY), false,
+      `the preserved recovery must resolve the focused target: ${JSON.stringify(afterFocused)}`);
+    assert.equal(afterFocused.rejected.find((row) => row.problemKey === PROBLEM_KEY)?.reason, 'already-resolved');
+    assert.equal(afterFocused.sources.truncated, false);
+
+    // A new failure after recovery reopens the target for both planning modes.
+    mock.timers.setTime(t0 + 2000);
+    h.store.recordFailure({
+      id: sha256('focus-fault-reopen'), type: 'tool/error', code: 'E_FOCUS_FAULT', target: TARGET,
+    });
+    const reopenedUnfocused = h.orchestrator.plan({}, h.exec);
+    assert.ok(reopenedUnfocused.candidates.some((row) => row.problemKey === PROBLEM_KEY));
+    const reopenedFocused = h.orchestrator.plan({ focus: 'focus-fault' }, h.exec);
+    assert.equal(reopenedFocused.selected?.problemKey, PROBLEM_KEY,
+      `a failure after recovery must be planned again: ${JSON.stringify(reopenedFocused)}`);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('focused plan keeps an effective loss beside the recovery state fact', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const h = await createHarness(t, 'plan-focus-loss');
+    for (let index = 0; index < 3; index += 1) {
+      h.store.recordFailure({
+        id: sha256(`loss-fault:${index}`), type: 'tool/error', code: 'E_FOCUS_FAULT', target: 'tool:read',
+      });
+    }
+    for (let index = 0; index < 5; index += 1) {
+      h.store.recordDegradation({
+        id: sha256(`loss-line:${index}`), target: 'tool:read', kind: 'line-truncated', recoveryTool: 'bash', recoveryCalls: 1,
+      });
+    }
+    mock.timers.setTime(t0 + 1000);
+    h.store.recordToolRecovery({ id: sha256('loss-recovery'), target: 'tool:read' });
+    const planned = h.orchestrator.plan({ focus: 'focus-fault' }, h.exec);
+    const candidate = planned.candidates.find((row) => row.problemKey === 'tool read');
+    assert.ok(candidate, `the effective loss must keep the target actionable: ${JSON.stringify(planned)}`);
+    assert.equal(candidate.loss?.occurrences, 5);
+    assert.deepEqual(candidate.loss?.kinds, ['line-truncated']);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('focused plan keeps the old target state facts when newer unrelated rows crowd the ordinary window', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const h = await createHarness(t, 'plan-focus-crowded');
+    for (let index = 0; index < 3; index += 1) {
+      h.store.recordFailure({
+        id: sha256(`crowd-fault:${index}`), type: 'tool/error', code: 'E_FOCUS_FAULT', target: TARGET,
+      });
+    }
+    mock.timers.setTime(t0 + 1000);
+    h.store.recordToolRecovery({ id: sha256('crowd-recovery'), target: TARGET });
+    mock.timers.setTime(t0 + 2000);
+    for (let index = 0; index < 600; index += 1) {
+      h.store.recordFailure({
+        id: sha256(`crowd-noise:${index}`), type: 'tool/error', code: 'E_NOISE', target: `tool:noise-${index}`,
+      });
+    }
+    const unfocused = h.orchestrator.plan({}, h.exec);
+    assert.equal(unfocused.sources.truncated, true);
+    assert.equal(unfocused.candidates.some((row) => row.problemKey === PROBLEM_KEY), false,
+      'the old target falls outside the ordinary window');
+    const focused = h.orchestrator.plan({ focus: 'focus-fault' }, h.exec);
+    assert.equal(focused.candidates.some((row) => row.problemKey === PROBLEM_KEY), false,
+      `the focused read must keep the recovery fact of the old target: ${JSON.stringify(focused)}`);
+    assert.equal(focused.rejected.find((row) => row.problemKey === PROBLEM_KEY)?.reason, 'already-resolved');
+    assert.equal(focused.sources.truncated, false);
+    assert.ok(focused.sources.shared >= 2, 'both the failure and the recovery state fact were read for the target');
+  } finally {
+    mock.timers.reset();
   }
 });

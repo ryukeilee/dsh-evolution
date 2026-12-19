@@ -298,3 +298,139 @@ test('the persisted composition name crosses the credential boundary and stays b
   assert.ok(long.composition.name.length <= 220);
   assert.match(long.composition.name, /…\[truncated\]$/);
 });
+
+// --- Progress beyond the fixed newest-N window -----------------------------
+
+function stableSnapshotWithTarget(experimentId, target, strategy) {
+  const snapshot = stableSnapshot(experimentId);
+  snapshot.proposal.target = target;
+  snapshot.proposal.strategy = strategy;
+  snapshot.proposal.strategyFingerprint = strategyFingerprint(target, strategy);
+  return snapshot;
+}
+
+async function progressiveFixture(t, name, snapshots) {
+  const root = await scratchRoot(name);
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const paths = promotionPaths(root);
+  paths.promotionRuntime = unitPromotionRuntime();
+  await fsp.mkdir(paths.archiveDir, { recursive: true });
+  await fsp.writeFile(paths.compositionPath, '[]\n');
+  for (const [experimentId, snapshot] of Object.entries(snapshots)) {
+    await fsp.writeFile(path.join(paths.archiveDir, `${experimentId}.evidence.json`), `${JSON.stringify(snapshot, null, 2)}\n`);
+  }
+  const store = openSharedExperience(path.join(root, 'shared-experience'));
+  t.after(() => { try { store.close(); } catch { /* already closed */ } });
+  const start = () => new EvolutionOrchestrator(orchestratorContext(), {
+    ...paths,
+    sharedExperience: store,
+    runtimeVersions: HOST_VERSIONS,
+    eventBridge: { emit: () => ({ audit: { at: '2026-11-24T00:00:05.000Z' } }) },
+  });
+  return { root, paths, store, start };
+}
+
+test('a late stable receipt older than the first window is published by bounded multi-round startup progress', async (t) => {
+  const earlyId = 'exp-a-early-stable';
+  const snapshots = { [earlyId]: stableSnapshot(earlyId) };
+  for (let index = 1; index <= 20; index += 1) {
+    const id = `exp-z-newer-${String(index).padStart(2, '0')}`;
+    snapshots[id] = stableSnapshotWithTarget(id, `tool:newer-${index}`, `strategy ${index}`);
+  }
+  const { paths, store, start } = await progressiveFixture(t, 'stable-progressive', snapshots);
+  const first = await start().reconcileStableConclusions();
+  assert.ok(first.scanned <= 20, 'each startup processes a bounded batch');
+  assert.equal(first.published, 20);
+  assert.equal(store.findConclusions({
+    target: TARGET,
+    strategyFingerprint: strategyFingerprint(TARGET, STRATEGY),
+    applicability: APPLICABILITY,
+  }).best ?? null, null, 'the earliest experiment is outside the first newest window');
+
+  // Newer sidecars arriving continuously must not push the older receipt out
+  // of the traversal again.
+  for (let index = 0; index < 5; index += 1) {
+    const id = `exp-zz-arrived-${index}`;
+    await fsp.writeFile(path.join(paths.archiveDir, `${id}.evidence.json`),
+      `${JSON.stringify(stableSnapshotWithTarget(id, `tool:arrived-${index}`, `arrived ${index}`), null, 2)}\n`);
+  }
+  const second = await start().reconcileStableConclusions();
+  assert.ok(second.scanned <= 20, `each startup stays inside the batch budget: ${JSON.stringify(second)}`);
+  const found = store.findConclusions({
+    target: TARGET,
+    strategyFingerprint: strategyFingerprint(TARGET, STRATEGY),
+    applicability: APPLICABILITY,
+  });
+  assert.equal(found.best?.decision, 'adopted', 'the older receipt is finally published');
+  assert.equal(found.best?.lastSeen, '2026-11-24T00:00:05.000Z');
+  assert.equal(found.best?.sameApplicability, true, 'the captured applicability is preserved');
+  assert.equal(found.matches.filter((row) => row.sameApplicability).length, 1);
+
+  // Repeated startups wrap over already-processed receipts idempotently;
+  // sidecars that arrived during the traversal are published once, then the
+  // ledger stops changing.
+  for (let round = 0; round < 6; round += 1) {
+    const repeated = await start().reconcileStableConclusions();
+    assert.ok(repeated.scanned <= 20);
+  }
+  const afterTraversal = store.stats();
+  for (let round = 0; round < 6; round += 1) {
+    const repeated = await start().reconcileStableConclusions();
+    assert.ok(repeated.scanned <= 20);
+  }
+  assert.deepEqual(store.stats(), afterTraversal, 'repeated startups do not write a second conclusion');
+  const again = store.findConclusions({
+    target: TARGET,
+    strategyFingerprint: strategyFingerprint(TARGET, STRATEGY),
+    applicability: APPLICABILITY,
+  });
+  assert.equal(again.matches.filter((row) => row.sameApplicability).length, 1);
+});
+
+test('a damaged sidecar and a temporarily unreadable one do not stall stable reconciliation or its progress', async (t) => {
+  const earlyId = 'exp-a-good';
+  const snapshots = { [earlyId]: stableSnapshot(earlyId) };
+  const { paths, store, start } = await progressiveFixture(t, 'stable-retry', snapshots);
+  await fsp.writeFile(path.join(paths.archiveDir, 'exp-z-corrupt.evidence.json'), '{ not json\n');
+  const transientFile = path.join(paths.archiveDir, 'exp-m-transient.evidence.json');
+  const transient = stableSnapshotWithTarget('exp-m-transient', 'tool:transient', 'transient strategy');
+  await fsp.writeFile(transientFile, `${JSON.stringify(transient, null, 2)}\n`);
+  // Interrupt the persisted progress bytes before the next startup.
+  const progressFile = path.join(paths.presetDir, '.evolution-reconcile', 'stable-conclusions.json');
+  await fsp.mkdir(path.dirname(progressFile), { recursive: true });
+  await fsp.writeFile(progressFile, '{"cursor":');
+
+  let transientReads = 0;
+  const originalReadFile = fsp.readFile;
+  fsp.readFile = async function observedReadFile(file, ...rest) {
+    if (String(file) === transientFile && transientReads === 0) {
+      transientReads += 1;
+      throw Object.assign(new Error('temporary read failure'), { code: 'EIO' });
+    }
+    return originalReadFile.call(this, file, ...rest);
+  };
+  try {
+    let earlyPublished = false;
+    let transientPublished = false;
+    const transientConclusion = () => store.findConclusions({
+      target: 'tool:transient',
+      strategyFingerprint: strategyFingerprint('tool:transient', 'transient strategy'),
+      applicability: APPLICABILITY,
+    });
+    for (let round = 0; round < 15 && (!earlyPublished || !transientPublished); round += 1) {
+      const result = await start().reconcileStableConclusions({ maxRecords: 1 });
+      assert.ok(result.scanned <= 1, `one sidecar per round: ${JSON.stringify(result)}`);
+      earlyPublished = store.findConclusions({
+        target: TARGET,
+        strategyFingerprint: strategyFingerprint(TARGET, STRATEGY),
+        applicability: APPLICABILITY,
+      }).best?.decision === 'adopted';
+      transientPublished = transientConclusion().best?.decision === 'adopted';
+    }
+    assert.equal(earlyPublished, true, 'the good older receipt completes despite corrupt, transient and damaged progress state');
+    assert.equal(transientReads, 1, 'the temporarily unreadable sidecar was really retried');
+    assert.equal(transientPublished, true, 'the retried sidecar is eventually published');
+  } finally {
+    fsp.readFile = originalReadFile;
+  }
+});

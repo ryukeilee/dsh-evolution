@@ -5,14 +5,20 @@
 // one bounded `tool/recovery` success fact after five consecutive clean successes
 // in a failure episode, giving the planner a durable resolution.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 import test, { mock } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 
 import { apply as applyCollector } from '../lib/experience-collector.js';
 import { planEvolutionCandidates } from '../lib/experience-plan.js';
+import { experienceEventId, openSharedExperience } from '../lib/shared-experience.js';
+import { normalizeKnowledgeEvent, mergeKnowledgeEntry } from '../lib/dockyard-domain/knowledge.js';
 
 // `planEvolutionCandidates()` refuses to read a clock: `now` is a required
 // input, so this suite passes one explicit timestamp for every plan it builds
@@ -32,6 +38,38 @@ async function mounted(t) {
   await fiber.await();
   t.after(async () => { await fiber.dispose(); });
   return app;
+}
+
+// Two real collector instances, each with its own SQLite connection, sharing
+// one temporary experience database: the cross-instance recovery boundary.
+async function mountedAt(t, root) {
+  const app = new Context();
+  app.provide('tools', { register() {} });
+  const fiber = app.plugin(applyCollector, {
+    dshHome: path.join(root, 'home'),
+    experienceRoot: path.join(root, 'shared-experience'),
+  });
+  await fiber.await();
+  t.after(async () => { await fiber.dispose(); });
+  return { app, store: app.get('evolutionExperience').store };
+}
+
+// Insert one failure event through the same on-disk schema contract as
+// recordFailure(), so a test can commit a newer failure while another writer
+// is waiting for the SQLite write lock.
+function insertFailureRaw(db, id, { code = 'CODE_RUN_FAILED', target = 'tool:read' } = {}) {
+  const base = {
+    type: 'tool/error', code, componentId: target, severity: 'error', status: 'failed',
+    message: `Official operation failed (${code})`,
+  };
+  const contentDigest = createHash('sha256').update(JSON.stringify(base)).digest('hex');
+  const normalized = normalizeKnowledgeEvent({ ...base, eventId: id }, { sourceCollection: 'observations' });
+  const previous = db.prepare('SELECT body FROM knowledge WHERE key=?').get(normalized.knowledgeKey);
+  const next = mergeKnowledgeEntry(previous ? JSON.parse(previous.body) : null, normalized);
+  db.prepare('INSERT INTO events VALUES (?,?)').run(Buffer.from(id, 'hex'), Buffer.from(contentDigest, 'hex'));
+  db.exec('UPDATE clock SET value=value+1');
+  db.prepare('INSERT INTO knowledge VALUES (?,?,(SELECT value FROM clock)) ON CONFLICT(key) DO UPDATE SET body=excluded.body, revision=excluded.revision')
+    .run(normalized.knowledgeKey, JSON.stringify(next));
 }
 
 const failed = (code = 'CODE_RUN_FAILED') => ({ isError: true, error: { message: 'failed', info: { code } } });
@@ -293,4 +331,200 @@ test('a same-millisecond recovery waits for a later clean success and stays one 
   } finally {
     mock.timers.reset();
   }
+});
+
+// --- Cross-instance recovery boundary -------------------------------------
+// Two collectors on the same shared store: one instance's older failure
+// episode must not write a recovery that closes the other instance's newer
+// failure. The store checks identity inside the recovery write transaction.
+
+test('cross-instance: a stale collector cannot close a newer failure and the fresh batch recovers after five clean successes', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const a = await mountedAt(t, root);
+    const b = await mountedAt(t, root);
+    assert.notEqual(a.store, b.store, 'the two collectors must use independent connections');
+    const agentA = { id: 'cross-a' };
+    const agentB = { id: 'cross-b' };
+    emitRun(a.app, agentA, 'cross-a', 3, 4);
+
+    mock.timers.setTime(t0 + 1000);
+    emitRun(b.app, agentB, 'cross-b', 1, 0);
+    mock.timers.setTime(t0 + 2000);
+    a.app.emit('tools/result', { agent: agentA, name: 'read', callId: 'cross-a-stale' }, succeeded());
+
+    const stale = a.store.discover().records;
+    assert.equal(recoveryRows(stale).length, 0, 'A must not persist a recovery for its superseded failure episode');
+    const stalePlan = planEvolutionCandidates({ knowledge: stale, failureMemory: [] }, { now: PLANNER_NOW });
+    assert.ok(stalePlan.candidates.some((row) => row.problemKey === 'tool read'),
+      `the newer failure must stay visible: ${JSON.stringify(stalePlan)}`);
+
+    mock.timers.setTime(t0 + 3000);
+    emitRun(b.app, agentB, 'cross-b-ok', 0, 5);
+    const recovered = a.store.discover().records;
+    const recoveries = recoveryRows(recovered);
+    assert.equal(recoveries.length, 1, 'the fresh five-success batch writes one recovery');
+    assert.equal(recoveries[0].successCount, 1);
+    const settled = planEvolutionCandidates({ knowledge: recovered, failureMemory: [] }, { now: PLANNER_NOW });
+    assert.equal(settled.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+
+    const events = a.store.stats().events;
+    mock.timers.setTime(t0 + 4000);
+    emitRun(a.app, agentA, 'cross-a-extra', 0, 3);
+    emitRun(b.app, agentB, 'cross-b-extra', 0, 3);
+    assert.equal(a.store.stats().events, events, 'continuing clean successes must not write another recovery');
+    assert.equal(recoveryRows(a.store.discover().records)[0].successCount, 1);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('cross-instance: a stale episode neither inherits pre-failure successes nor consumes the new batch recovery', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const a = await mountedAt(t, root);
+    const b = await mountedAt(t, root);
+    const agentA = { id: 'consume-a' };
+    const agentB = { id: 'consume-b' };
+    emitRun(a.app, agentA, 'consume-a', 3, 4);
+    mock.timers.setTime(t0 + 1000);
+    emitRun(b.app, agentB, 'consume-b-fail', 1, 0);
+    mock.timers.setTime(t0 + 2000);
+    a.app.emit('tools/result', { agent: agentA, name: 'read', callId: 'consume-a-stale' }, succeeded());
+    assert.equal(recoveryRows(a.store.discover().records).length, 0,
+      'the stale success is not inherited as recovery');
+    // The stale rejection reset A to the newest failure with only the current
+    // clean success counted; four more clean successes complete a fresh batch.
+    mock.timers.setTime(t0 + 3000);
+    emitRun(a.app, agentA, 'consume-a-fresh', 0, 4);
+    const recoveries = recoveryRows(a.store.discover().records);
+    assert.equal(recoveries.length, 1, 'A must remain able to recover the newer failure batch');
+    assert.equal(recoveries[0].successCount, 1);
+    const settled = planEvolutionCandidates({ knowledge: a.store.discover().records, failureMemory: [] }, { now: PLANNER_NOW });
+    assert.equal(settled.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('cross-instance: two failures in the same millisecond stay distinguishable by event identity', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const a = await mountedAt(t, root);
+    const b = await mountedAt(t, root);
+    const agentA = { id: 'same-ms-a' };
+    const agentB = { id: 'same-ms-b' };
+    emitRun(a.app, agentA, 'same-ms-a', 3, 4);
+    // Same target, same code and the same millisecond, but a newer commit.
+    emitRun(b.app, agentB, 'same-ms-b', 1, 0);
+    mock.timers.setTime(t0 + 1000);
+    a.app.emit('tools/result', { agent: agentA, name: 'read', callId: 'same-ms-stale' }, succeeded());
+    assert.equal(recoveryRows(a.store.discover().records).length, 0,
+      'equal timestamps must not let the older failure batch close the newer one');
+    mock.timers.setTime(t0 + 2000);
+    emitRun(b.app, agentB, 'same-ms-b-ok', 0, 5);
+    const recoveries = recoveryRows(a.store.discover().records);
+    assert.equal(recoveries.length, 1);
+    assert.equal(planEvolutionCandidates({ knowledge: a.store.discover().records, failureMemory: [] }, { now: PLANNER_NOW })
+      .rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('cross-instance: a newer failure committed while the recovery write waits for the lock rejects the recovery', async (t) => {
+  const root = temporary(t);
+  const shared = path.join(root, 'shared-experience');
+  const store = openSharedExperience(shared);
+  t.after(() => { try { store.close(); } catch { /* closed */ } });
+  const failureId = experienceEventId('race-failure', 1);
+  store.recordFailure({ id: failureId, type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:read' });
+  const newerFailureId = experienceEventId('race-failure', 2);
+  const recoveryId = experienceEventId('race-recovery');
+  const db = new DatabaseSync(path.join(shared, 'experience.sqlite'));
+  t.after(() => { try { db.close(); } catch { /* closed */ } });
+  db.exec('BEGIN IMMEDIATE');
+  const moduleUrl = new URL('../lib/shared-experience.js', import.meta.url).href;
+  const script = `
+    import { openSharedExperience } from ${JSON.stringify(moduleUrl)};
+    const store = openSharedExperience(${JSON.stringify(shared)});
+    process.stdout.write('ready\\n');
+    const result = store.recordToolRecovery({
+      id: ${JSON.stringify(recoveryId)},
+      target: 'tool:read',
+      expectedFailureId: ${JSON.stringify(failureId)},
+    });
+    process.stdout.write(JSON.stringify(result) + '\\n');
+    store.close();`;
+  const child = spawn(process.execPath, ['--max-old-space-size=4096', '--input-type=module', '-e', script], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stderr.on('data', (value) => { stderr += value; });
+  let markReady;
+  const ready = new Promise((resolve) => { markReady = resolve; });
+  child.stdout.on('data', (value) => {
+    stdout += value;
+    if (stdout.includes('ready')) markReady();
+  });
+  const exited = once(child, 'exit');
+  try {
+    await ready;
+    // Commit the newer failure while the child's recovery write is blocked on
+    // the database write lock. The guard must run after the lock is acquired.
+    insertFailureRaw(db, newerFailureId, { code: 'CODE_RUN_FAILED', target: 'tool:read' });
+    db.exec('COMMIT');
+    const [code] = await exited;
+    assert.equal(code, 0, stderr);
+  } finally {
+    try { db.exec('ROLLBACK'); } catch { /* already committed */ }
+  }
+  const resultLine = stdout.split('\n').find((line) => line.startsWith('{'));
+  assert.ok(resultLine, `child output missing result: ${stdout} ${stderr}`);
+  const result = JSON.parse(resultLine);
+  assert.equal(result.committed, false, `the recovery must reject the superseded failure: ${resultLine}`);
+  assert.equal(result.stale, true);
+  assert.equal(recoveryRows(store.discover().records).length, 0);
+});
+
+test('cross-instance: a failure on another target does not block recovery of this target', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const a = await mountedAt(t, root);
+    const b = await mountedAt(t, root);
+    const agentA = { id: 'targets-a' };
+    const agentB = { id: 'targets-b' };
+    emitRun(a.app, agentA, 'targets-a', 3, 4);
+    mock.timers.setTime(t0 + 1000);
+    emitBashRun(b.app, agentB, 'targets-b', 3, 0);
+    mock.timers.setTime(t0 + 2000);
+    a.app.emit('tools/result', { agent: agentA, name: 'read', callId: 'targets-a-ok' }, succeeded());
+    const records = a.store.discover().records;
+    assert.equal(recoveryRows(records).length, 1, 'another target failure must not reject this recovery');
+    const plan = planEvolutionCandidates({ knowledge: records, failureMemory: [] }, { now: PLANNER_NOW });
+    assert.equal(plan.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+    assert.ok(plan.candidates.some((row) => row.problemKey === 'tool bash'));
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('healthy successes without any failure never write to the shared store', async (t) => {
+  const root = temporary(t);
+  const collector = await mountedAt(t, root);
+  const agent = { id: 'healthy' };
+  emitRun(collector.app, agent, 'healthy-read', 0, 20);
+  for (let index = 0; index < 10; index += 1) {
+    collector.app.emit('tools/result', { agent, name: 'bash', callId: `healthy-bash-${index}` }, bashExited(0));
+  }
+  assert.deepEqual(collector.store.stats(), { events: 0, knowledge: 0 });
 });
