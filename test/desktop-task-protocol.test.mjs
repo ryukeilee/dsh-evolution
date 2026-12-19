@@ -532,3 +532,45 @@ test('task prompt and expect are validated after trimming surrounding whitespace
       `expected an empty-${field} issue, got ${result.issues.join('; ')}`);
   }
 });
+
+test('task expect must normalize through parseExpectTokens to at least one expected value', () => {
+  const host = 'return { name: "ctx", inject: ["tools"], apply() {} };';
+  const requestFor = (expect, answers) => ({
+    schemaVersion: SCHEMA_VERSION,
+    protocol: PROTOCOL_VERSION,
+    taskId: mintTaskId(),
+    createdAt: new Date().toISOString(),
+    requester: { profile: 'acp' },
+    plan: {
+      proposal: {
+        why: 'w', target: 'plugin:ctx', impactScope: ['s'], successMetrics: ['m'],
+        improvement: 'context-policy', benefitModel: { kind: 'workflow' },
+      },
+      composition: { name: 'ctx', purpose: 'p', code: { host } },
+      verification: {
+        observations: 2,
+        task: {
+          id: 'count-letters', prompt: 'Count letters.', expect, runs: 3,
+          ...(answers === undefined ? {} : { answers }),
+        },
+        functionalCheck: { tool: 'read', arguments: { path: '/tmp/x' }, expected: 'ok' },
+      },
+      requestedTargetProfiles: ['acp'],
+    },
+  });
+  for (const expect of ['[]', '[123]', '  []  ', '[""]']) {
+    const result = validateTaskRequest(requestFor(expect));
+    assert.equal(result.ok, false, JSON.stringify(expect));
+    assert.ok(result.issues.some((issue) => issue.includes('plan.verification.task.expect')),
+      `${JSON.stringify(expect)} must point at plan.verification.task.expect: ${result.issues.join('; ')}`);
+  }
+  for (const [expect, answers] of [
+    ['Count letters.', undefined],
+    ['["alpha","beta"]', undefined],
+    ['["alpha","beta"]', { 'a.txt': 'alpha', 'b.txt': 'beta' }],
+    [' "alpha" ', undefined],
+  ]) {
+    const result = validateTaskRequest(requestFor(expect, answers));
+    assert.equal(result.ok, true, `${JSON.stringify(expect)} / ${JSON.stringify(answers)}: ${(result.issues ?? []).join('; ')}`);
+  }
+});

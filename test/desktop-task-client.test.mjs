@@ -897,6 +897,20 @@ test('delegate rejects invalid plans and unknown actions without writing', async
   assert.ok(invalidPlan.message.length <= 500);
   assert.deepEqual(await listJsonFiles(taskChannelPaths(home).inbox), []);
 
+  for (const [index, expect] of ['[]', '[123]'].entries()) {
+    const invalidExpect = structuredClone(PLAN);
+    invalidExpect.verification.task = {
+      id: `invalid-expect-${index}`, prompt: 'Count letters.', expect, runs: 3,
+    };
+    const taskId = `desktop-task-invalid-expect-${index}`;
+    const result = await tool.execute({ action: 'delegate', plan: invalidExpect, taskId }, {});
+    assert.equal(result.ok, false, expect);
+    assert.equal(result.code, 'E_DESKTOP_TASK_INVALID', expect);
+    assert.match(result.message, /plan\.verification\.task\.expect/, expect);
+    assert.deepEqual(await listJsonFiles(taskChannelPaths(home).inbox), [],
+      `${expect}: the client must not write a request`);
+  }
+
   const unknown = await tool.execute({ action: 'bogus' }, {});
   assert.equal(unknown.ok, false);
   assert.equal(unknown.code, 'E_DESKTOP_ACTION_INVALID');
