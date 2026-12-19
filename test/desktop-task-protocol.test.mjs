@@ -446,6 +446,25 @@ test('task prompt and expect are validated after trimming surrounding whitespace
     const result = validateTaskRequest(requestFor(prompt, expect));
     assert.equal(result.ok, true, `${JSON.stringify(prompt)} / ${JSON.stringify(expect)}: ${(result.issues ?? []).join('; ')}`);
   }
+  const promptAtLimit = ` ${'a'.repeat(1998)} `;
+  const expectAtLimit = ` ${'e'.repeat(498)} `;
+  assert.equal(promptAtLimit.length, 2000);
+  assert.equal(expectAtLimit.length, 500);
+  const atLimit = validateTaskRequest(requestFor(promptAtLimit, expectAtLimit));
+  assert.equal(atLimit.ok, true, `raw limit must stay accepted: ${(atLimit.issues ?? []).join('; ')}`);
+  const promptOverLimit = ` ${'a'.repeat(1999)} `;
+  const expectOverLimit = ` ${'e'.repeat(499)} `;
+  assert.equal(promptOverLimit.length, 2001);
+  assert.equal(expectOverLimit.length, 501);
+  for (const [field, prompt, expect, atMost] of [
+    ['prompt', promptOverLimit, '3', 2000],
+    ['expect', 'Count letters.', expectOverLimit, 500],
+  ]) {
+    const result = validateTaskRequest(requestFor(prompt, expect));
+    assert.equal(result.ok, false, `raw over-limit ${field} must be rejected even when trimmed text fits`);
+    assert.ok(result.issues.some((issue) => issue.includes(`task.${field}`) && issue.includes(`must be at most ${atMost} characters`)),
+      `expected an over-limit ${field} issue, got ${result.issues.join('; ')}`);
+  }
   for (const [field, prompt, expect] of [
     ['prompt', ' \n\t\r ', '3'],
     ['expect', 'Count letters.', ' \r\n\t '],
