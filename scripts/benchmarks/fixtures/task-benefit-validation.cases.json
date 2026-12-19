@@ -1,0 +1,1768 @@
+{
+  "schemaVersion": 1,
+  "kind": "task-benefit-validation-cases",
+  "syntheticFixture": true,
+  "description": "Fixed deterministic telemetry rows for A/B replay of baseline full-wave execution versus candidate early-stop execution. Outcome catalog rows are complete synthetic session rows; each slot lists attempt outcome names consumed in call order before falling back to the last listed outcome.",
+  "syntheticNote": "turns, toolCalls, tokens and durationMs are synthetic fixture values, not real provider measurements. Real provider latency/token usage is unverified unless separate real evidence is supplied.",
+  "outcomeCatalog": {
+    "effBaselineSuccess": {
+      "ok": true,
+      "correct": true,
+      "taskReadsRequired": 3,
+      "taskReadsStarted": 3,
+      "taskReadsComplete": true,
+      "answeredWithoutTaskReads": false,
+      "attributionComplete": true,
+      "usageComplete": true,
+      "toolFailures": 0,
+      "failures": 0,
+      "failedTurns": 0,
+      "failureReasons": [],
+      "retryableTransportFailure": false,
+      "turns": 4,
+      "toolCalls": 2,
+      "toolNames": [
+        "read"
+      ],
+      "tokens": 1200,
+      "inputTokens": 900,
+      "outputTokens": 200,
+      "cacheReadTokens": 100,
+      "durationMs": 140,
+      "usedCandidate": false,
+      "exercised": false,
+      "readResultCount": 3,
+      "readResultCharacters": 900
+    },
+    "effCandidateSuccess": {
+      "ok": true,
+      "correct": true,
+      "taskReadsRequired": 3,
+      "taskReadsStarted": 3,
+      "taskReadsComplete": true,
+      "answeredWithoutTaskReads": false,
+      "attributionComplete": true,
+      "usageComplete": true,
+      "toolFailures": 0,
+      "failures": 0,
+      "failedTurns": 0,
+      "failureReasons": [],
+      "retryableTransportFailure": false,
+      "turns": 4,
+      "toolCalls": 2,
+      "toolNames": [
+        "read"
+      ],
+      "tokens": 1200,
+      "inputTokens": 900,
+      "outputTokens": 200,
+      "cacheReadTokens": 100,
+      "durationMs": 110,
+      "usedCandidate": true,
+      "exercised": true,
+      "readResultCount": 3,
+      "readResultCharacters": 900
+    },
+    "effBaselineWrong": {
+      "ok": true,
+      "correct": false,
+      "taskReadsRequired": 3,
+      "taskReadsStarted": 3,
+      "taskReadsComplete": true,
+      "answeredWithoutTaskReads": false,
+      "attributionComplete": true,
+      "usageComplete": true,
+      "toolFailures": 0,
+      "failures": 0,
+      "failedTurns": 0,
+      "failureReasons": [],
+      "retryableTransportFailure": false,
+      "turns": 4,
+      "toolCalls": 2,
+      "toolNames": [
+        "read"
+      ],
+      "tokens": 1200,
+      "inputTokens": 900,
+      "outputTokens": 200,
+      "cacheReadTokens": 100,
+      "durationMs": 145,
+      "usedCandidate": false,
+      "exercised": false,
+      "readResultCount": 3,
+      "readResultCharacters": 900
+    },
+    "effCandidateWrong": {
+      "ok": true,
+      "correct": false,
+      "taskReadsRequired": 3,
+      "taskReadsStarted": 3,
+      "taskReadsComplete": true,
+      "answeredWithoutTaskReads": false,
+      "attributionComplete": true,
+      "usageComplete": true,
+      "toolFailures": 0,
+      "failures": 0,
+      "failedTurns": 0,
+      "failureReasons": [],
+      "retryableTransportFailure": false,
+      "turns": 4,
+      "toolCalls": 2,
+      "toolNames": [
+        "read"
+      ],
+      "tokens": 1200,
+      "inputTokens": 900,
+      "outputTokens": 200,
+      "cacheReadTokens": 100,
+      "durationMs": 125,
+      "usedCandidate": true,
+      "exercised": true,
+      "readResultCount": 3,
+      "readResultCharacters": 900
+    },
+    "effCandidateTransportFailure": {
+      "ok": false,
+      "correct": false,
+      "taskReadsRequired": 3,
+      "taskReadsStarted": 0,
+      "taskReadsComplete": false,
+      "answeredWithoutTaskReads": false,
+      "attributionComplete": true,
+      "usageComplete": true,
+      "toolFailures": 0,
+      "failures": 1,
+      "failedTurns": 1,
+      "failureReasons": [
+        "model-process-failed"
+      ],
+      "retryableTransportFailure": true,
+      "turns": 0,
+      "toolCalls": 0,
+      "toolNames": [],
+      "tokens": 0,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "cacheReadTokens": 0,
+      "durationMs": 420,
+      "usedCandidate": false,
+      "exercised": false,
+      "readResultCount": 0,
+      "readResultCharacters": 0
+    },
+    "effBaselineUnreadAnswer": {
+      "ok": true,
+      "correct": false,
+      "taskReadsRequired": 3,
+      "taskReadsStarted": 0,
+      "taskReadsComplete": false,
+      "answeredWithoutTaskReads": true,
+      "attributionComplete": true,
+      "usageComplete": true,
+      "toolFailures": 0,
+      "failures": 0,
+      "failedTurns": 0,
+      "failureReasons": [],
+      "retryableTransportFailure": false,
+      "turns": 2,
+      "toolCalls": 0,
+      "toolNames": [],
+      "tokens": 400,
+      "inputTokens": 300,
+      "outputTokens": 100,
+      "cacheReadTokens": 0,
+      "durationMs": 60,
+      "usedCandidate": false,
+      "exercised": false,
+      "readResultCount": 0,
+      "readResultCharacters": 0
+    },
+    "repairBaselineRecovered": {
+      "ok": true,
+      "correct": true,
+      "taskReadsRequired": 3,
+      "taskReadsStarted": 3,
+      "taskReadsComplete": true,
+      "answeredWithoutTaskReads": false,
+      "attributionComplete": true,
+      "usageComplete": true,
+      "toolFailures": 0,
+      "failures": 0,
+      "failedTurns": 0,
+      "failureReasons": [],
+      "retryableTransportFailure": false,
+      "turns": 4,
+      "toolCalls": 2,
+      "toolNames": [
+        "read"
+      ],
+      "tokens": 1200,
+      "inputTokens": 900,
+      "outputTokens": 200,
+      "cacheReadTokens": 100,
+      "durationMs": 140,
+      "usedCandidate": false,
+      "exercised": false,
+      "readResultCount": 3,
+      "readResultCharacters": 900
+    },
+    "repairCandidateCompliant": {
+      "ok": true,
+      "correct": true,
+      "taskReadsRequired": 3,
+      "taskReadsStarted": 3,
+      "taskReadsComplete": true,
+      "answeredWithoutTaskReads": false,
+      "attributionComplete": true,
+      "usageComplete": true,
+      "toolFailures": 0,
+      "failures": 0,
+      "failedTurns": 0,
+      "failureReasons": [],
+      "retryableTransportFailure": false,
+      "turns": 4,
+      "toolCalls": 2,
+      "toolNames": [
+        "read"
+      ],
+      "tokens": 1200,
+      "inputTokens": 900,
+      "outputTokens": 200,
+      "cacheReadTokens": 100,
+      "durationMs": 110,
+      "usedCandidate": true,
+      "exercised": true,
+      "readResultCount": 3,
+      "readResultCharacters": 900
+    },
+    "repairBaselineReproduced": {
+      "ok": true,
+      "correct": false,
+      "taskReadsRequired": 3,
+      "taskReadsStarted": 3,
+      "taskReadsComplete": true,
+      "answeredWithoutTaskReads": false,
+      "attributionComplete": true,
+      "usageComplete": true,
+      "toolFailures": 0,
+      "failures": 0,
+      "failedTurns": 0,
+      "failureReasons": [],
+      "retryableTransportFailure": false,
+      "turns": 4,
+      "toolCalls": 2,
+      "toolNames": [
+        "read"
+      ],
+      "tokens": 1200,
+      "inputTokens": 900,
+      "outputTokens": 200,
+      "cacheReadTokens": 100,
+      "durationMs": 150,
+      "usedCandidate": false,
+      "exercised": false,
+      "readResultCount": 3,
+      "readResultCharacters": 900
+    }
+  },
+  "cases": [
+    {
+      "id": "eff-r3-dual-all-success",
+      "description": "all-success 3-round concurrent-2 paired sessions",
+      "mode": "efficiency",
+      "improvement": "context-policy",
+      "runs": 3,
+      "concurrency": 2,
+      "serial": false,
+      "attempts": {
+        "baseline": [
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ]
+        ],
+        "candidate": [
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ]
+        ]
+      },
+      "expected": {
+        "baseline": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 6,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 24,
+          "toolCalls": 12,
+          "tokens": 7200,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "paired-correct",
+            "code": null
+          }
+        },
+        "candidate": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 6,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 24,
+          "toolCalls": 12,
+          "tokens": 7200,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "paired-correct",
+            "code": null
+          }
+        },
+        "savingsPercent": {
+          "sessions": 0,
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "tokens": 0
+        }
+      }
+    },
+    {
+      "id": "eff-r3-serial-all-success",
+      "description": "all-success 3-round serial paired sessions",
+      "mode": "efficiency",
+      "improvement": "context-policy",
+      "runs": 3,
+      "concurrency": 2,
+      "serial": true,
+      "attempts": {
+        "baseline": [
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ]
+        ],
+        "candidate": [
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ]
+        ]
+      },
+      "expected": {
+        "baseline": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 6,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 24,
+          "toolCalls": 12,
+          "tokens": 7200,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "paired-correct",
+            "code": null
+          }
+        },
+        "candidate": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 6,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 24,
+          "toolCalls": 12,
+          "tokens": 7200,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "paired-correct",
+            "code": null
+          }
+        },
+        "savingsPercent": {
+          "sessions": 0,
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "tokens": 0
+        }
+      }
+    },
+    {
+      "id": "eff-r5-dual-all-success",
+      "description": "all-success 5-round concurrent-2 paired sessions",
+      "mode": "efficiency",
+      "improvement": "context-policy",
+      "runs": 5,
+      "concurrency": 2,
+      "serial": false,
+      "attempts": {
+        "baseline": [
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ]
+        ],
+        "candidate": [
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ]
+        ]
+      },
+      "expected": {
+        "baseline": {
+          "executedSessions": 10,
+          "skippedSessions": 0,
+          "sessionAttempts": 10,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 40,
+          "toolCalls": 20,
+          "tokens": 12000,
+          "executedBySessionSide": {
+            "baseline": 5,
+            "candidate": 5
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "paired-correct",
+            "code": null
+          }
+        },
+        "candidate": {
+          "executedSessions": 10,
+          "skippedSessions": 0,
+          "sessionAttempts": 10,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 40,
+          "toolCalls": 20,
+          "tokens": 12000,
+          "executedBySessionSide": {
+            "baseline": 5,
+            "candidate": 5
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "paired-correct",
+            "code": null
+          }
+        },
+        "savingsPercent": {
+          "sessions": 0,
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "tokens": 0
+        }
+      }
+    },
+    {
+      "id": "eff-r5-serial-all-success",
+      "description": "all-success 5-round serial paired sessions",
+      "mode": "efficiency",
+      "improvement": "context-policy",
+      "runs": 5,
+      "concurrency": 2,
+      "serial": true,
+      "attempts": {
+        "baseline": [
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ]
+        ],
+        "candidate": [
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ]
+        ]
+      },
+      "expected": {
+        "baseline": {
+          "executedSessions": 10,
+          "skippedSessions": 0,
+          "sessionAttempts": 10,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 40,
+          "toolCalls": 20,
+          "tokens": 12000,
+          "executedBySessionSide": {
+            "baseline": 5,
+            "candidate": 5
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "paired-correct",
+            "code": null
+          }
+        },
+        "candidate": {
+          "executedSessions": 10,
+          "skippedSessions": 0,
+          "sessionAttempts": 10,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 40,
+          "toolCalls": 20,
+          "tokens": 12000,
+          "executedBySessionSide": {
+            "baseline": 5,
+            "candidate": 5
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "paired-correct",
+            "code": null
+          }
+        },
+        "savingsPercent": {
+          "sessions": 0,
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "tokens": 0
+        }
+      }
+    },
+    {
+      "id": "eff-r3-dual-first-batch-failure",
+      "description": "runs=3 concurrent-2 first candidate batch fails; later batches never start",
+      "mode": "efficiency",
+      "improvement": "context-policy",
+      "runs": 3,
+      "concurrency": 2,
+      "serial": false,
+      "attempts": {
+        "baseline": [
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ]
+        ],
+        "candidate": [
+          [
+            "effCandidateWrong"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ]
+        ]
+      },
+      "expected": {
+        "baseline": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 6,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 24,
+          "toolCalls": 12,
+          "tokens": 7200,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": false,
+            "basis": null,
+            "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT"
+          }
+        },
+        "candidate": {
+          "executedSessions": 2,
+          "skippedSessions": 4,
+          "sessionAttempts": 2,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 8,
+          "toolCalls": 4,
+          "tokens": 2400,
+          "executedBySessionSide": {
+            "baseline": 0,
+            "candidate": 2
+          },
+          "execution": {
+            "state": "failed",
+            "stopReason": "efficiency-session-not-compliant",
+            "stopBatch": {
+              "index": 1,
+              "wave": 1,
+              "side": "candidate",
+              "repetitions": [
+                1,
+                3
+              ]
+            }
+          },
+          "admission": {
+            "ok": false,
+            "basis": null,
+            "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT"
+          }
+        },
+        "savingsPercent": {
+          "sessions": 66.6667,
+          "modelCalls": 66.6667,
+          "toolCalls": 66.6667,
+          "tokens": 66.6667
+        }
+      }
+    },
+    {
+      "id": "eff-r5-dual-first-batch-failure",
+      "description": "runs=5 concurrent-2 first candidate batch fails; later batches never start",
+      "mode": "efficiency",
+      "improvement": "context-policy",
+      "runs": 5,
+      "concurrency": 2,
+      "serial": false,
+      "attempts": {
+        "baseline": [
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ]
+        ],
+        "candidate": [
+          [
+            "effCandidateWrong"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ]
+        ]
+      },
+      "expected": {
+        "baseline": {
+          "executedSessions": 10,
+          "skippedSessions": 0,
+          "sessionAttempts": 10,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 40,
+          "toolCalls": 20,
+          "tokens": 12000,
+          "executedBySessionSide": {
+            "baseline": 5,
+            "candidate": 5
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": false,
+            "basis": null,
+            "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT"
+          }
+        },
+        "candidate": {
+          "executedSessions": 2,
+          "skippedSessions": 8,
+          "sessionAttempts": 2,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 8,
+          "toolCalls": 4,
+          "tokens": 2400,
+          "executedBySessionSide": {
+            "baseline": 0,
+            "candidate": 2
+          },
+          "execution": {
+            "state": "failed",
+            "stopReason": "efficiency-session-not-compliant",
+            "stopBatch": {
+              "index": 1,
+              "wave": 1,
+              "side": "candidate",
+              "repetitions": [
+                1,
+                3
+              ]
+            }
+          },
+          "admission": {
+            "ok": false,
+            "basis": null,
+            "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT"
+          }
+        },
+        "savingsPercent": {
+          "sessions": 80,
+          "modelCalls": 80,
+          "toolCalls": 80,
+          "tokens": 80
+        }
+      }
+    },
+    {
+      "id": "eff-r3-serial-first-batch-failure",
+      "description": "runs=3 serial first candidate session fails; remaining sessions never start",
+      "mode": "efficiency",
+      "improvement": "context-policy",
+      "runs": 3,
+      "concurrency": 2,
+      "serial": true,
+      "attempts": {
+        "baseline": [
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ]
+        ],
+        "candidate": [
+          [
+            "effCandidateWrong"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ]
+        ]
+      },
+      "expected": {
+        "baseline": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 6,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 24,
+          "toolCalls": 12,
+          "tokens": 7200,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": false,
+            "basis": null,
+            "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT"
+          }
+        },
+        "candidate": {
+          "executedSessions": 1,
+          "skippedSessions": 5,
+          "sessionAttempts": 1,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 4,
+          "toolCalls": 2,
+          "tokens": 1200,
+          "executedBySessionSide": {
+            "baseline": 0,
+            "candidate": 1
+          },
+          "execution": {
+            "state": "failed",
+            "stopReason": "efficiency-session-not-compliant",
+            "stopBatch": {
+              "index": 1,
+              "wave": 1,
+              "side": "candidate",
+              "repetitions": [
+                1
+              ]
+            }
+          },
+          "admission": {
+            "ok": false,
+            "basis": null,
+            "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT"
+          }
+        },
+        "savingsPercent": {
+          "sessions": 83.3333,
+          "modelCalls": 83.3333,
+          "toolCalls": 83.3333,
+          "tokens": 83.3333
+        }
+      }
+    },
+    {
+      "id": "eff-r5-dual-mid-failure",
+      "description": "runs=5 concurrent-2 second batch (baseline-3) fails; started batch completes, later waves stop",
+      "mode": "efficiency",
+      "improvement": "context-policy",
+      "runs": 5,
+      "concurrency": 2,
+      "serial": false,
+      "attempts": {
+        "baseline": [
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineWrong"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ]
+        ],
+        "candidate": [
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ]
+        ]
+      },
+      "expected": {
+        "baseline": {
+          "executedSessions": 10,
+          "skippedSessions": 0,
+          "sessionAttempts": 10,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 40,
+          "toolCalls": 20,
+          "tokens": 12000,
+          "executedBySessionSide": {
+            "baseline": 5,
+            "candidate": 5
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": false,
+            "basis": null,
+            "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT"
+          }
+        },
+        "candidate": {
+          "executedSessions": 4,
+          "skippedSessions": 6,
+          "sessionAttempts": 4,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 16,
+          "toolCalls": 8,
+          "tokens": 4800,
+          "executedBySessionSide": {
+            "baseline": 2,
+            "candidate": 2
+          },
+          "execution": {
+            "state": "failed",
+            "stopReason": "efficiency-session-not-compliant",
+            "stopBatch": {
+              "index": 2,
+              "wave": 1,
+              "side": "baseline",
+              "repetitions": [
+                1,
+                3
+              ]
+            }
+          },
+          "admission": {
+            "ok": false,
+            "basis": null,
+            "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT"
+          }
+        },
+        "savingsPercent": {
+          "sessions": 60,
+          "modelCalls": 60,
+          "toolCalls": 60,
+          "tokens": 60
+        }
+      }
+    },
+    {
+      "id": "eff-r3-serial-mid-failure",
+      "description": "runs=3 serial baseline-2 fails; started batch completes and candidate-2 never starts",
+      "mode": "efficiency",
+      "improvement": "context-policy",
+      "runs": 3,
+      "concurrency": 2,
+      "serial": true,
+      "attempts": {
+        "baseline": [
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineWrong"
+          ],
+          [
+            "effBaselineSuccess"
+          ]
+        ],
+        "candidate": [
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ]
+        ]
+      },
+      "expected": {
+        "baseline": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 6,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 24,
+          "toolCalls": 12,
+          "tokens": 7200,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": false,
+            "basis": null,
+            "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT"
+          }
+        },
+        "candidate": {
+          "executedSessions": 3,
+          "skippedSessions": 3,
+          "sessionAttempts": 3,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 12,
+          "toolCalls": 6,
+          "tokens": 3600,
+          "executedBySessionSide": {
+            "baseline": 2,
+            "candidate": 1
+          },
+          "execution": {
+            "state": "failed",
+            "stopReason": "efficiency-session-not-compliant",
+            "stopBatch": {
+              "index": 3,
+              "wave": 2,
+              "side": "baseline",
+              "repetitions": [
+                2
+              ]
+            }
+          },
+          "admission": {
+            "ok": false,
+            "basis": null,
+            "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT"
+          }
+        },
+        "savingsPercent": {
+          "sessions": 50,
+          "modelCalls": 50,
+          "toolCalls": 50,
+          "tokens": 50
+        }
+      }
+    },
+    {
+      "id": "eff-r3-dual-last-batch-failure",
+      "description": "runs=3 concurrent-2 last batch (candidate-2) fails after all necessary samples ran",
+      "mode": "efficiency",
+      "improvement": "context-policy",
+      "runs": 3,
+      "concurrency": 2,
+      "serial": false,
+      "attempts": {
+        "baseline": [
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ]
+        ],
+        "candidate": [
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateWrong"
+          ],
+          [
+            "effCandidateSuccess"
+          ]
+        ]
+      },
+      "expected": {
+        "baseline": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 6,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 24,
+          "toolCalls": 12,
+          "tokens": 7200,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": false,
+            "basis": null,
+            "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT"
+          }
+        },
+        "candidate": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 6,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 24,
+          "toolCalls": 12,
+          "tokens": 7200,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": false,
+            "basis": null,
+            "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT"
+          }
+        },
+        "savingsPercent": {
+          "sessions": 0,
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "tokens": 0
+        }
+      }
+    },
+    {
+      "id": "eff-r3-serial-last-batch-failure",
+      "description": "runs=3 serial last batch (baseline-3) fails after all necessary samples ran",
+      "mode": "efficiency",
+      "improvement": "context-policy",
+      "runs": 3,
+      "concurrency": 2,
+      "serial": true,
+      "attempts": {
+        "baseline": [
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineWrong"
+          ]
+        ],
+        "candidate": [
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ]
+        ]
+      },
+      "expected": {
+        "baseline": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 6,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 24,
+          "toolCalls": 12,
+          "tokens": 7200,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": false,
+            "basis": null,
+            "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT"
+          }
+        },
+        "candidate": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 6,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 24,
+          "toolCalls": 12,
+          "tokens": 7200,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": false,
+            "basis": null,
+            "code": "E_ACCEPTANCE_SESSION_NOT_COMPLIANT"
+          }
+        },
+        "savingsPercent": {
+          "sessions": 0,
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "tokens": 0
+        }
+      }
+    },
+    {
+      "id": "eff-r3-serial-legal-transport-retry",
+      "description": "runs=3 serial candidate-1 has one legal transport failure and retries once",
+      "mode": "efficiency",
+      "improvement": "context-policy",
+      "runs": 3,
+      "concurrency": 2,
+      "serial": true,
+      "attempts": {
+        "baseline": [
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ]
+        ],
+        "candidate": [
+          [
+            "effCandidateTransportFailure",
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ]
+        ]
+      },
+      "expected": {
+        "baseline": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 7,
+          "retriedSessions": 1,
+          "retryAttempts": 1,
+          "modelCalls": 24,
+          "toolCalls": 12,
+          "tokens": 7200,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "paired-correct",
+            "code": null
+          },
+          "voidReasons": {
+            "pilot_transport_failure": 1,
+            "answered_without_task_reads": 0
+          }
+        },
+        "candidate": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 7,
+          "retriedSessions": 1,
+          "retryAttempts": 1,
+          "modelCalls": 24,
+          "toolCalls": 12,
+          "tokens": 7200,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "paired-correct",
+            "code": null
+          },
+          "voidReasons": {
+            "pilot_transport_failure": 1,
+            "answered_without_task_reads": 0
+          }
+        },
+        "savingsPercent": {
+          "sessions": 0,
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "tokens": 0
+        }
+      }
+    },
+    {
+      "id": "eff-r3-dual-legal-unread-retry",
+      "description": "runs=3 concurrent-2 baseline-1 answers without reads and retries once; retained rows admit",
+      "mode": "efficiency",
+      "improvement": "context-policy",
+      "runs": 3,
+      "concurrency": 2,
+      "serial": false,
+      "attempts": {
+        "baseline": [
+          [
+            "effBaselineUnreadAnswer",
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ],
+          [
+            "effBaselineSuccess"
+          ]
+        ],
+        "candidate": [
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ],
+          [
+            "effCandidateSuccess"
+          ]
+        ]
+      },
+      "expected": {
+        "baseline": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 7,
+          "retriedSessions": 1,
+          "retryAttempts": 1,
+          "modelCalls": 26,
+          "toolCalls": 12,
+          "tokens": 7600,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "paired-correct",
+            "code": null
+          },
+          "voidReasons": {
+            "pilot_transport_failure": 0,
+            "answered_without_task_reads": 1
+          }
+        },
+        "candidate": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 7,
+          "retriedSessions": 1,
+          "retryAttempts": 1,
+          "modelCalls": 26,
+          "toolCalls": 12,
+          "tokens": 7600,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "paired-correct",
+            "code": null
+          },
+          "voidReasons": {
+            "pilot_transport_failure": 0,
+            "answered_without_task_reads": 1
+          }
+        },
+        "savingsPercent": {
+          "sessions": 0,
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "tokens": 0
+        }
+      }
+    },
+    {
+      "id": "repair-r5-dual-baseline-recovered",
+      "description": "runs=5 concurrent-2 repair baseline already all correct; executes every session and admits baseline-recovered",
+      "mode": "repair",
+      "improvement": "context-policy",
+      "runs": 5,
+      "concurrency": 2,
+      "serial": false,
+      "attempts": {
+        "baseline": [
+          [
+            "repairBaselineRecovered"
+          ],
+          [
+            "repairBaselineRecovered"
+          ],
+          [
+            "repairBaselineRecovered"
+          ],
+          [
+            "repairBaselineRecovered"
+          ],
+          [
+            "repairBaselineRecovered"
+          ]
+        ],
+        "candidate": [
+          [
+            "repairCandidateCompliant"
+          ],
+          [
+            "repairCandidateCompliant"
+          ],
+          [
+            "repairCandidateCompliant"
+          ],
+          [
+            "repairCandidateCompliant"
+          ],
+          [
+            "repairCandidateCompliant"
+          ]
+        ]
+      },
+      "expected": {
+        "baseline": {
+          "executedSessions": 10,
+          "skippedSessions": 0,
+          "sessionAttempts": 10,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 40,
+          "toolCalls": 20,
+          "tokens": 12000,
+          "executedBySessionSide": {
+            "baseline": 5,
+            "candidate": 5
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "baseline-recovered",
+            "code": null
+          }
+        },
+        "candidate": {
+          "executedSessions": 10,
+          "skippedSessions": 0,
+          "sessionAttempts": 10,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 40,
+          "toolCalls": 20,
+          "tokens": 12000,
+          "executedBySessionSide": {
+            "baseline": 5,
+            "candidate": 5
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "baseline-recovered",
+            "code": null
+          }
+        },
+        "savingsPercent": {
+          "sessions": 0,
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "tokens": 0
+        }
+      }
+    },
+    {
+      "id": "repair-r3-serial-paired-repair",
+      "description": "runs=3 serial repair baseline all wrong and candidate all correct; executes every session and admits paired-repair",
+      "mode": "repair",
+      "improvement": "context-policy",
+      "runs": 3,
+      "concurrency": 2,
+      "serial": true,
+      "attempts": {
+        "baseline": [
+          [
+            "repairBaselineReproduced"
+          ],
+          [
+            "repairBaselineReproduced"
+          ],
+          [
+            "repairBaselineReproduced"
+          ]
+        ],
+        "candidate": [
+          [
+            "repairCandidateCompliant"
+          ],
+          [
+            "repairCandidateCompliant"
+          ],
+          [
+            "repairCandidateCompliant"
+          ]
+        ]
+      },
+      "expected": {
+        "baseline": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 6,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 24,
+          "toolCalls": 12,
+          "tokens": 7200,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "paired-repair",
+            "code": null
+          }
+        },
+        "candidate": {
+          "executedSessions": 6,
+          "skippedSessions": 0,
+          "sessionAttempts": 6,
+          "retriedSessions": 0,
+          "retryAttempts": 0,
+          "modelCalls": 24,
+          "toolCalls": 12,
+          "tokens": 7200,
+          "executedBySessionSide": {
+            "baseline": 3,
+            "candidate": 3
+          },
+          "execution": {
+            "state": "complete",
+            "stopReason": null,
+            "stopBatch": null
+          },
+          "admission": {
+            "ok": true,
+            "basis": "paired-repair",
+            "code": null
+          }
+        },
+        "savingsPercent": {
+          "sessions": 0,
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "tokens": 0
+        }
+      }
+    }
+  ],
+  "mixedWorkload": {
+    "description": "Normal mixed workload weights over fixed replay cases. Weights are percentages that sum to mixedWorkload.weightsTotal and are used only for the weighted-average report, never to generate additional runs.",
+    "unit": "percent",
+    "weightsTotal": 100,
+    "entries": [
+      {
+        "id": "all-success",
+        "caseId": "eff-r3-dual-all-success",
+        "weight": 40
+      },
+      {
+        "id": "first-batch-failure-r3",
+        "caseId": "eff-r3-dual-first-batch-failure",
+        "weight": 10
+      },
+      {
+        "id": "first-batch-failure-r5",
+        "caseId": "eff-r5-dual-first-batch-failure",
+        "weight": 10
+      },
+      {
+        "id": "mid-failure",
+        "caseId": "eff-r5-dual-mid-failure",
+        "weight": 10
+      },
+      {
+        "id": "last-batch-failure",
+        "caseId": "eff-r3-dual-last-batch-failure",
+        "weight": 10
+      },
+      {
+        "id": "legal-retry-transport",
+        "caseId": "eff-r3-serial-legal-transport-retry",
+        "weight": 5
+      },
+      {
+        "id": "legal-retry-unread",
+        "caseId": "eff-r3-dual-legal-unread-retry",
+        "weight": 5
+      },
+      {
+        "id": "repair-baseline-recovered",
+        "caseId": "repair-r5-dual-baseline-recovered",
+        "weight": 10
+      }
+    ]
+  }
+}
