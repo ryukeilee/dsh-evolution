@@ -459,3 +459,81 @@ test('plan: a mixed-origin memory source sums its actionable occurrences', () =>
   assert.equal(both.candidates.length, 1);
   assert.equal(both.candidates[0].occurrences, 3, 'cross-source evidence must not double count');
 });
+
+// P2-2: recovery identity must compare against the same effective failure
+// evidence the planner uses for failure time and scoring. Caller-input rows
+// stay in the mixed group's excluded evidence and cannot invalidate a guarded
+// recovery for the actionable failure batch.
+test('plan: recovery identity ignores newer caller-input failures on a mixed target', () => {
+  const codeFailureId = 'a'.repeat(64);
+  const callerFailureId = 'b'.repeat(64);
+  const actionable = record({
+    key: 'knowledge:code', scope: 'tool read', issueType: 'tool failure',
+    problem: 'official operation failure code run failure',
+    failureCount: 5, occurrences: 5, latestEventId: codeFailureId, commitOrder: 10,
+    lastSeen: iso(BASE + DAY),
+  });
+  const caller = record({
+    key: 'knowledge:args', scope: 'tool read', issueType: 'tool failure',
+    problem: 'official operation failure invalid args',
+    failureCount: 2, occurrences: 2, latestEventId: callerFailureId, commitOrder: 20,
+    lastSeen: iso(BASE + 2 * DAY),
+  });
+  const recovery = record({
+    key: 'knowledge:recovery', scope: 'tool read', issueType: 'tool recovery',
+    successCount: 1, failureCount: 0, lastOutcome: 'success', state: 'KNOWN',
+    resolvedFailureId: codeFailureId, occurrences: 1, lastSeen: iso(BASE + 3 * DAY),
+  });
+  const plan = planEvolutionCandidates({ knowledge: [actionable, caller, recovery], failureMemory: [] }, {
+    now: BASE + 4 * DAY, minOccurrences: 3,
+  });
+  assert.equal(plan.candidates.length, 0, JSON.stringify(plan));
+  assert.equal(plan.rejected.find((entry) => entry.problemKey === 'tool read')?.reason, 'already-resolved');
+
+  // Legacy recovery without a resolved failure identity keeps the strict
+  // timestamp rule and is not broken by the newer caller-input failure either.
+  const legacy = planEvolutionCandidates({
+    knowledge: [actionable, caller, { ...recovery, resolvedFailureId: undefined }],
+    failureMemory: [],
+  }, { now: BASE + 4 * DAY, minOccurrences: 3 });
+  assert.equal(legacy.candidates.length, 0, JSON.stringify(legacy));
+  assert.equal(legacy.rejected.find((entry) => entry.problemKey === 'tool read')?.reason, 'already-resolved');
+
+  // A newer real failure batch still reopens the target.
+  const newer = planEvolutionCandidates({
+    knowledge: [
+      { ...actionable, failureCount: 6, occurrences: 6, latestEventId: 'c'.repeat(64), commitOrder: 30, lastSeen: iso(BASE + 4 * DAY) },
+      caller,
+      recovery,
+    ],
+    failureMemory: [],
+  }, { now: BASE + 5 * DAY, minOccurrences: 3 });
+  assert.ok(newer.candidates.some((entry) => entry.problemKey === 'tool read'),
+    `a newer real failure must reopen the target: ${JSON.stringify(newer)}`);
+});
+
+test('plan: recovery identity ignores newer unclassified generic rows beside actionable failures', () => {
+  const codeFailureId = 'd'.repeat(64);
+  const actionable = record({
+    key: 'knowledge:code', scope: 'tool read', issueType: 'tool failure',
+    problem: 'official operation failure code run failure',
+    failureCount: 5, occurrences: 5, latestEventId: codeFailureId, commitOrder: 10,
+    lastSeen: iso(BASE + DAY),
+  });
+  const generic = record({
+    key: 'knowledge:generic', scope: 'tool read', issueType: 'tool failure',
+    problem: 'official operation failure host operation failure',
+    failureCount: 1, occurrences: 1, latestEventId: 'e'.repeat(64), commitOrder: 20,
+    lastSeen: iso(BASE + 2 * DAY),
+  });
+  const recovery = record({
+    key: 'knowledge:recovery', scope: 'tool read', issueType: 'tool recovery',
+    successCount: 1, failureCount: 0, lastOutcome: 'success', state: 'KNOWN',
+    resolvedFailureId: codeFailureId, occurrences: 1, lastSeen: iso(BASE + 3 * DAY),
+  });
+  const plan = planEvolutionCandidates({ knowledge: [actionable, generic, recovery], failureMemory: [] }, {
+    now: BASE + 4 * DAY, minOccurrences: 3,
+  });
+  assert.equal(plan.candidates.length, 0, JSON.stringify(plan));
+  assert.equal(plan.rejected.find((entry) => entry.problemKey === 'tool read')?.reason, 'already-resolved');
+});

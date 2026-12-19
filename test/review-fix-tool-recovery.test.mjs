@@ -40,6 +40,18 @@ async function mounted(t) {
   return app;
 }
 
+// Manually disposed collector for close/remount scenarios on one shared store.
+async function openCollectorAt(root) {
+  const app = new Context();
+  app.provide('tools', { register() {} });
+  const fiber = app.plugin(applyCollector, {
+    dshHome: path.join(root, 'home'),
+    experienceRoot: path.join(root, 'shared-experience'),
+  });
+  await fiber.await();
+  return { app, fiber, store: app.get('evolutionExperience').store };
+}
+
 // Two real collector instances, each with its own SQLite connection, sharing
 // one temporary experience database: the cross-instance recovery boundary.
 async function mountedAt(t, root) {
@@ -527,4 +539,424 @@ test('healthy successes without any failure never write to the shared store', as
     collector.app.emit('tools/result', { agent, name: 'bash', callId: `healthy-bash-${index}` }, bashExited(0));
   }
   assert.deepEqual(collector.store.stats(), { events: 0, knowledge: 0 });
+});
+
+// P2-1: a fresh counter window (cold start or LRU eviction) must recognize an
+// unresolved failure already present in the shared store. Five consecutive
+// clean successes still gate the one recovery fact.
+test('recovery after remount: five clean successes recover a failure left in the shared store', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const agent = { id: 'remount-recovery' };
+    const first = await openCollectorAt(root);
+    emitRun(first.app, agent, 'remount', 5, 0);
+    await first.fiber.dispose();
+
+    const second = await openCollectorAt(root);
+    try {
+      mock.timers.setTime(t0 + 1000);
+      for (let index = 1; index <= 4; index += 1) {
+        second.app.emit('tools/result', { agent, name: 'read', callId: `remount-ok-${index}` }, succeeded());
+      }
+      assert.equal(recoveryRows(second.store.discover().records).length, 0,
+        'the fourth clean success must not recover the pending failure');
+      second.app.emit('tools/result', { agent, name: 'read', callId: 'remount-ok-5' }, succeeded());
+      let recoveries = recoveryRows(second.store.discover().records);
+      assert.equal(recoveries.length, 1, 'the fifth clean success must recover the shared failure batch');
+      assert.equal(recoveries[0].successCount, 1);
+      assert.equal(second.store.stats().events, 6, 'five failures plus one recovery event');
+      for (let index = 6; index <= 10; index += 1) {
+        second.app.emit('tools/result', { agent, name: 'read', callId: `remount-ok-${index}` }, succeeded());
+      }
+      recoveries = recoveryRows(second.store.discover().records);
+      assert.equal(recoveries.length, 1);
+      assert.equal(recoveries[0].successCount, 1, 'the tenth clean success must not repeat the recovery write');
+      assert.equal(second.store.stats().events, 6);
+      const plan = planEvolutionCandidates({ knowledge: second.store.discover().records, failureMemory: [] }, { now: PLANNER_NOW });
+      assert.equal(plan.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+    } finally {
+      await second.fiber.dispose();
+    }
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('recovery after cache eviction: five clean successes recover a failure evicted from the counter LRU', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const collector = await openCollectorAt(root);
+    try {
+      const agent = { id: 'evicted-recovery' };
+      emitRun(collector.app, agent, 'evict', 5, 0);
+      for (let index = 0; index < 256; index += 1) {
+        collector.app.emit('tools/result', { agent, name: `other_${index}`, callId: `evict-other-${index}` }, succeeded());
+      }
+      mock.timers.setTime(t0 + 1000);
+      for (let index = 1; index <= 4; index += 1) {
+        collector.app.emit('tools/result', { agent, name: 'read', callId: `evict-ok-${index}` }, succeeded());
+      }
+      assert.equal(recoveryRows(collector.store.discover().records).length, 0,
+        'the fourth clean success must not recover the evicted failure episode');
+      collector.app.emit('tools/result', { agent, name: 'read', callId: 'evict-ok-5' }, succeeded());
+      let recoveries = recoveryRows(collector.store.discover().records);
+      assert.equal(recoveries.length, 1, 'the fifth clean success must recover the evicted failure batch');
+      assert.equal(collector.store.stats().events, 6);
+      for (let index = 6; index <= 10; index += 1) {
+        collector.app.emit('tools/result', { agent, name: 'read', callId: `evict-ok-${index}` }, succeeded());
+      }
+      recoveries = recoveryRows(collector.store.discover().records);
+      assert.equal(recoveries.length, 1);
+      assert.equal(recoveries[0].successCount, 1);
+      assert.equal(collector.store.stats().events, 6);
+      const plan = planEvolutionCandidates({ knowledge: collector.store.discover().records, failureMemory: [] }, { now: PLANNER_NOW });
+      assert.equal(plan.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+    } finally {
+      await collector.fiber.dispose();
+    }
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+// P2-2: the recovery binding and the planner's effective failure evidence must
+// both ignore caller-input failures for a mixed target.
+test('real store: a newer caller-input failure does not reopen a recovered tool target', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const collector = await openCollectorAt(root);
+    try {
+      const agent = { id: 'caller-input-mixed' };
+      emitRun(collector.app, agent, 'mixed', 5, 0);
+      mock.timers.setTime(t0 + 1000);
+      emitRun(collector.app, agent, 'mixed-ok', 0, 5);
+      assert.equal(recoveryRows(collector.store.discover().records).length, 1);
+      const resolved = planEvolutionCandidates({ knowledge: collector.store.discover().records, failureMemory: [] }, { now: PLANNER_NOW });
+      assert.equal(resolved.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+
+      mock.timers.setTime(t0 + 2000);
+      collector.app.emit('tools/result', { agent, name: 'read', callId: 'mixed-invalid-args' }, {
+        isError: true, error: { message: 'invalid args', info: { code: 'INVALID_ARGS' } },
+      });
+      const afterCallerInput = planEvolutionCandidates({ knowledge: collector.store.discover().records, failureMemory: [] }, { now: PLANNER_NOW });
+      assert.equal(afterCallerInput.candidates.some((row) => row.problemKey === 'tool read'), false,
+        `a caller-input failure must not reopen the recovered target: ${JSON.stringify(afterCallerInput)}`);
+      assert.equal(afterCallerInput.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+
+      mock.timers.setTime(t0 + 3000);
+      emitRun(collector.app, agent, 'mixed-real-again', 1, 0);
+      const reopened = planEvolutionCandidates({ knowledge: collector.store.discover().records, failureMemory: [] }, { now: PLANNER_NOW });
+      assert.ok(reopened.candidates.some((row) => row.problemKey === 'tool read'),
+        `a new real failure must reopen the target: ${JSON.stringify(reopened)}`);
+    } finally {
+      await collector.fiber.dispose();
+    }
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('real store: caller-input failures and later clean successes keep a recovered target resolved', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const collector = await openCollectorAt(root);
+    try {
+      const agent = { id: 'caller-input-successes' };
+      emitRun(collector.app, agent, 'successes', 5, 0);
+      mock.timers.setTime(t0 + 1000);
+      emitRun(collector.app, agent, 'successes-ok', 0, 5);
+      const before = collector.store.stats().events;
+      mock.timers.setTime(t0 + 2000);
+      collector.app.emit('tools/result', { agent, name: 'read', callId: 'successes-invalid-args' }, {
+        isError: true, error: { message: 'invalid args', info: { code: 'INVALID_ARGS' } },
+      });
+      mock.timers.setTime(t0 + 3000);
+      emitRun(collector.app, agent, 'successes-after-args', 0, 5);
+      const records = collector.store.discover().records;
+      assert.equal(recoveryRows(records).length, 1);
+      assert.equal(collector.store.stats().events, before + 1,
+        'only the caller-input failure is added; no recovery is rewritten for it');
+      const plan = planEvolutionCandidates({ knowledge: records, failureMemory: [] }, { now: PLANNER_NOW });
+      assert.equal(plan.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+    } finally {
+      await collector.fiber.dispose();
+    }
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('guarded recovery ignores newer caller-input rows but still rejects a newer real failure batch', async (t) => {
+  const root = temporary(t);
+  const store = openSharedExperience(path.join(root, 'shared-experience'));
+  t.after(() => { try { store.close(); } catch { /* closed */ } });
+  const realFailureId = experienceEventId('guard-real', 1);
+  store.recordFailure({ id: realFailureId, type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:read' });
+  const firstRecovery = store.recordToolRecovery({
+    id: experienceEventId('guard-recovery', 1), target: 'tool:read', expectedFailureId: realFailureId,
+  });
+  assert.equal(firstRecovery.committed, true);
+  const callerFailureId = experienceEventId('guard-caller', 1);
+  store.recordFailure({ id: callerFailureId, type: 'tool/error', code: 'INVALID_ARGS', target: 'tool:read' });
+  const allowed = store.recordToolRecovery({
+    id: experienceEventId('guard-recovery', 2), target: 'tool:read', expectedFailureId: realFailureId,
+  });
+  assert.equal(allowed.stale, undefined, 'a newer caller-input failure must not reject the real batch recovery');
+  assert.equal(allowed.committed, true);
+  const newerRealFailureId = experienceEventId('guard-real', 2);
+  store.recordFailure({ id: newerRealFailureId, type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:read' });
+  const stale = store.recordToolRecovery({
+    id: experienceEventId('guard-recovery', 3), target: 'tool:read', expectedFailureId: realFailureId,
+  });
+  assert.equal(stale.stale, true, 'a newer real failure must still reject the stale recovery');
+  assert.equal(stale.latestFailure?.id, newerRealFailureId);
+});
+
+// P2-2 follow-up: shared failure selection must match the planner's effective
+// evidence grouping. An actionable failure stays the effective failure even
+// when a newer generic (no mode/rootCause) row exists.
+test('real store: generic failure after actionable keeps selection and guarded recovery on the actionable batch', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const store = openSharedExperience(path.join(root, 'shared-experience'));
+    t.after(() => { try { store.close(); } catch { /* closed */ } });
+    const realIds = [1, 2, 3, 4, 5].map((index) => experienceEventId('generic-after-real', index));
+    for (const id of realIds) {
+      store.recordFailure({ id, type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:read' });
+    }
+    const realFailureId = realIds.at(-1);
+    mock.timers.setTime(t0 + 1000);
+    const genericId = experienceEventId('generic-after-real', 'generic');
+    store.recordFailure({ id: genericId, type: 'tool/error', code: null, target: 'tool:read' });
+
+    const latest = store.latestToolFailure('tool:read');
+    assert.equal(latest?.id, realFailureId, 'latestToolFailure must keep the actionable failure over a newer generic row');
+
+    mock.timers.setTime(t0 + 2000);
+    const wrong = store.recordToolRecovery({
+      id: experienceEventId('generic-after-real-recovery', 'wrong'),
+      target: 'tool:read',
+      expectedFailureId: genericId,
+    });
+    assert.equal(wrong.stale, true, 'a recovery bound to the generic row must be rejected when an actionable row exists');
+    assert.equal(wrong.latestFailure?.id, realFailureId);
+
+    const recovery = store.recordToolRecovery({
+      id: experienceEventId('generic-after-real-recovery', 'right'),
+      target: 'tool:read',
+      expectedFailureId: realFailureId,
+    });
+    assert.equal(recovery.stale, undefined);
+    assert.equal(recovery.committed, true);
+
+    const records = store.discover().records;
+    const plan = planEvolutionCandidates({ knowledge: records, failureMemory: [] }, { now: PLANNER_NOW });
+    assert.equal(plan.candidates.some((row) => row.problemKey === 'tool read'), false, JSON.stringify(plan));
+    assert.equal(plan.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('real store: collector recovery after a generic failure binds to the actionable failure batch', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const agent = { id: 'collector-generic-after-real' };
+    const first = await openCollectorAt(root);
+    emitRun(first.app, agent, 'collector-generic', 5, 0);
+    mock.timers.setTime(t0 + 500);
+    first.app.emit('tools/result', { agent, name: 'read', callId: 'collector-generic-no-code' }, {
+      isError: true, error: { message: 'failed' },
+    });
+    const before = first.store.discover().records;
+    const actionableId = before.find((row) => row.issueType === 'tool failure' && /code run/.test(row.problem || ''))?.latestEventId;
+    assert.ok(actionableId, 'the actionable failure row must expose its latest event id');
+    assert.ok(before.some((row) => row.issueType === 'tool failure' && /host operation/.test(row.problem || '')),
+      'the code-less failure must be stored as a generic row');
+    await first.fiber.dispose();
+
+    const second = await openCollectorAt(root);
+    try {
+      mock.timers.setTime(t0 + 1000);
+      emitRun(second.app, agent, 'collector-generic-ok', 0, 5);
+      const records = second.store.discover().records;
+      const recoveries = recoveryRows(records);
+      assert.equal(recoveries.length, 1);
+      assert.equal(recoveries[0].resolvedFailureId, actionableId,
+        'the recovery fact must bind to the actionable failure event id');
+      const plan = planEvolutionCandidates({ knowledge: records, failureMemory: [] }, { now: PLANNER_NOW });
+      assert.equal(plan.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+    } finally {
+      await second.fiber.dispose();
+    }
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('real store: a generic-only failure still recovers and resolves the target', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const store = openSharedExperience(path.join(root, 'shared-experience'));
+    t.after(() => { try { store.close(); } catch { /* closed */ } });
+    const ids = [1, 2, 3, 4, 5].map((index) => experienceEventId('generic-only', index));
+    for (const id of ids) {
+      store.recordFailure({ id, type: 'tool/error', code: null, target: 'tool:read' });
+    }
+    const genericFailureId = ids.at(-1);
+    assert.equal(store.latestToolFailure('tool:read')?.id, genericFailureId);
+    mock.timers.setTime(t0 + 1000);
+    const recovery = store.recordToolRecovery({
+      id: experienceEventId('generic-only-recovery'),
+      target: 'tool:read',
+      expectedFailureId: genericFailureId,
+    });
+    assert.equal(recovery.committed, true);
+    assert.equal(recovery.stale, undefined);
+    const plan = planEvolutionCandidates({ knowledge: store.discover().records, failureMemory: [] }, { now: PLANNER_NOW });
+    assert.equal(plan.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('real store: caller-input plus generic selects the generic row, while caller-only keeps its latest row', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const store = openSharedExperience(path.join(root, 'shared-experience'));
+    t.after(() => { try { store.close(); } catch { /* closed */ } });
+
+    const genericIds = [1, 2, 3].map((index) => experienceEventId('caller-generic', `g${index}`));
+    for (const id of genericIds) {
+      store.recordFailure({ id, type: 'tool/error', code: null, target: 'tool:alpha' });
+    }
+    const callerIds = [1, 2, 3].map((index) => experienceEventId('caller-generic', `c${index}`));
+    for (const id of callerIds) {
+      store.recordFailure({ id, type: 'tool/error', code: 'INVALID_ARGS', target: 'tool:alpha' });
+    }
+    const mixedGenericId = genericIds.at(-1);
+    assert.equal(store.latestToolFailure('tool:alpha')?.id, mixedGenericId,
+      'without an actionable row, the newest generic row is the effective failure beside caller-input rows');
+
+    const callerOnlyIds = [1, 2, 3].map((index) => experienceEventId('caller-only', index));
+    for (const id of callerOnlyIds) {
+      store.recordFailure({ id, type: 'tool/error', code: 'INVALID_ARGS', target: 'tool:beta' });
+    }
+    const callerOnlyId = callerOnlyIds.at(-1);
+    assert.equal(store.latestToolFailure('tool:beta')?.id, callerOnlyId,
+      'a caller-only target keeps its latest caller-input failure identity');
+
+    mock.timers.setTime(t0 + 1000);
+    const mixedRecovery = store.recordToolRecovery({
+      id: experienceEventId('caller-generic-recovery', 'alpha'),
+      target: 'tool:alpha',
+      expectedFailureId: mixedGenericId,
+    });
+    assert.equal(mixedRecovery.committed, true);
+    assert.equal(mixedRecovery.stale, undefined);
+    const callerRecovery = store.recordToolRecovery({
+      id: experienceEventId('caller-only-recovery'),
+      target: 'tool:beta',
+      expectedFailureId: callerOnlyId,
+    });
+    assert.equal(callerRecovery.committed, true);
+    assert.equal(callerRecovery.stale, undefined);
+
+    const plan = planEvolutionCandidates({ knowledge: store.discover().records, failureMemory: [] }, { now: PLANNER_NOW });
+    assert.equal(plan.rejected.find((row) => row.problemKey === 'tool alpha')?.reason, 'already-resolved');
+    assert.equal(plan.rejected.find((row) => row.problemKey === 'tool beta')?.reason, 'already-resolved');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('real store: a newer real failure after recovery reopens and still fails the stale guard', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const store = openSharedExperience(path.join(root, 'shared-experience'));
+    t.after(() => { try { store.close(); } catch { /* closed */ } });
+    const firstIds = [1, 2, 3, 4, 5].map((index) => experienceEventId('reopen-real', index));
+    for (const id of firstIds) {
+      store.recordFailure({ id, type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:read' });
+    }
+    const firstFailureId = firstIds.at(-1);
+    mock.timers.setTime(t0 + 1000);
+    const firstRecovery = store.recordToolRecovery({
+      id: experienceEventId('reopen-real-recovery', 1),
+      target: 'tool:read',
+      expectedFailureId: firstFailureId,
+    });
+    assert.equal(firstRecovery.committed, true);
+
+    mock.timers.setTime(t0 + 2000);
+    store.recordFailure({ id: experienceEventId('reopen-real', 'generic-1'), type: 'tool/error', code: null, target: 'tool:read' });
+    assert.equal(store.latestToolFailure('tool:read'), null,
+      'the resolved actionable row stays effective while the newer generic row is ignored');
+
+    mock.timers.setTime(t0 + 3000);
+    const newerRealId = experienceEventId('reopen-real-new', 2);
+    store.recordFailure({ id: newerRealId, type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:read' });
+    mock.timers.setTime(t0 + 4000);
+    store.recordFailure({ id: experienceEventId('reopen-real', 'generic-2'), type: 'tool/error', code: null, target: 'tool:read' });
+    assert.equal(store.latestToolFailure('tool:read')?.id, newerRealId,
+      'the newest actionable batch stays effective after a newer generic row');
+
+    const stale = store.recordToolRecovery({
+      id: experienceEventId('reopen-real-recovery', 2),
+      target: 'tool:read',
+      expectedFailureId: firstFailureId,
+    });
+    assert.equal(stale.stale, true);
+    assert.equal(stale.latestFailure?.id, newerRealId);
+    const plan = planEvolutionCandidates({ knowledge: store.discover().records, failureMemory: [] }, { now: PLANNER_NOW });
+    assert.ok(plan.candidates.some((row) => row.problemKey === 'tool read'),
+      `the newer real failure must reopen the target: ${JSON.stringify(plan)}`);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('real store: a legacy recovery without a failure identity still resolves a mixed target', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const store = openSharedExperience(path.join(root, 'shared-experience'));
+    t.after(() => { try { store.close(); } catch { /* closed */ } });
+    const ids = [1, 2, 3, 4, 5].map((index) => experienceEventId('legacy-recovery', index));
+    for (const id of ids) {
+      store.recordFailure({ id, type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:read' });
+    }
+    mock.timers.setTime(t0 + 500);
+    store.recordFailure({ id: experienceEventId('legacy-recovery', 'generic'), type: 'tool/error', code: null, target: 'tool:read' });
+    mock.timers.setTime(t0 + 1000);
+    const legacy = store.recordToolRecovery({
+      id: experienceEventId('legacy-recovery', 'legacy'),
+      target: 'tool:read',
+    });
+    assert.equal(legacy.committed, true);
+    assert.equal(store.latestToolFailure('tool:read'), null);
+    const plan = planEvolutionCandidates({ knowledge: store.discover().records, failureMemory: [] }, { now: PLANNER_NOW });
+    assert.equal(plan.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+  } finally {
+    mock.timers.reset();
+  }
 });

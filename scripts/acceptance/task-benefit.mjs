@@ -609,14 +609,24 @@ function failureProjection(error) {
 /**
  * Extract only the final assistant message from the ACP update stream.
  *
- * The final answer is what the model returned after its last tool call; an
- * intermediate message that happened to contain the right values must not make
- * a wrong final answer pass. ACP chunks may carry a `messageId` (group by its
+ * The final answer is what the model returned after its last tool call; any
+ * text before that tool activity is intermediate and cannot be combined with
+ * text produced afterwards. ACP chunks may carry a `messageId` (group by its
  * last run), otherwise contiguous text chunks are separated by any non-chunk
  * session update and the last segment wins.
  */
 export function finalAssistantMessageText(updates) {
-  const chunks = (Array.isArray(updates) ? updates : []).filter((update) =>
+  const stream = Array.isArray(updates) ? updates : [];
+  let afterLastTool = 0;
+  for (let index = stream.length - 1; index >= 0; index -= 1) {
+    const kind = stream[index]?.sessionUpdate;
+    if (kind === 'tool_call' || kind === 'tool_call_update') {
+      afterLastTool = index + 1;
+      break;
+    }
+  }
+  const tail = stream.slice(afterLastTool);
+  const chunks = tail.filter((update) =>
     update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text'
     && typeof update.content.text === 'string');
   if (chunks.length === 0) return '';
@@ -641,7 +651,7 @@ export function finalAssistantMessageText(updates) {
   }
   let current = [];
   const segments = [];
-  for (const update of Array.isArray(updates) ? updates : []) {
+  for (const update of tail) {
     const isChunk = update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text'
       && typeof update.content.text === 'string';
     if (isChunk) current.push(update.content.text);
@@ -790,9 +800,7 @@ export function extractSessionEvidence({ label, side, turns, updates, assistantT
   // legacy substring rule keeps its historical input.
   const resolvedFinalText = typeof finalAssistantText === 'string'
     ? finalAssistantText
-    : (Array.isArray(updates) && updates.some((update) => update?.sessionUpdate === 'agent_message_chunk')
-      ? finalAssistantMessageText(updates)
-      : assistantText);
+    : (Array.isArray(updates) ? finalAssistantMessageText(updates) : assistantText);
   const correct = expectedAnswers !== null && expectedAnswers !== undefined
     ? answerMatches(resolvedFinalText, expectedTokens, expectedAnswers)
     : answerMatches(assistantText, expectedTokens);

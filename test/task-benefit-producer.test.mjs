@@ -151,6 +151,77 @@ test('only the final assistant message is scored for a structured answer contrac
   assert.equal(segmented.correct, false);
 });
 
+test('a structured final answer must be produced after the last tool call', () => {
+  const answers = { 'a.txt': 'sentinel-a', 'b.txt': 'sentinel-b', 'c.txt': 'sentinel-c' };
+  const tokens = ['sentinel-a', 'sentinel-b', 'sentinel-c'];
+  const correct = JSON.stringify(answers);
+  const wrong = JSON.stringify({ ...answers, 'a.txt': 'sentinel-b', 'b.txt': 'sentinel-a' });
+  const turns = turnsWith(['read', null]);
+  const chunk = (text, messageId) => ({
+    sessionUpdate: 'agent_message_chunk',
+    ...(messageId === undefined ? {} : { messageId }),
+    content: { type: 'text', text },
+  });
+  const toolCall = { sessionUpdate: 'tool_call', toolCallId: 'c1', title: 'read' };
+  const toolDone = {
+    sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed',
+    content: [{ type: 'content', content: { type: 'text', text: 'result' } }],
+  };
+  const rowFor = (updates, expectedAnswers = answers) => extractSessionEvidence({
+    label: 'candidate-1', side: 'candidate', turns, updates,
+    assistantText: correct, expectedTokens: tokens, expectedAnswers,
+    candidateTool: null, durationMs: 1,
+  });
+  for (const [mode, messageId] of [['messageId', 'm1'], ['no messageId', undefined]]) {
+    // A pre-tool answer followed by a tool call and completion but no final
+    // assistant text must not score the earlier text.
+    const noFinal = [chunk(correct, messageId), toolCall, toolDone];
+    assert.equal(finalAssistantMessageText(noFinal), '', `${mode}: no post-tool answer is empty`);
+    assert.equal(rowFor(noFinal).correct, false, `${mode}: no post-tool answer cannot score the pre-tool text`);
+    const onlyCall = [chunk(correct, messageId), toolCall];
+    assert.equal(finalAssistantMessageText(onlyCall), '', `${mode}: a tool call without a final answer is empty`);
+    assert.equal(rowFor(onlyCall).correct, false, `${mode}: a tool call without a final answer must fail`);
+
+    // A reused messageId cannot join a pre-tool chunk to a post-tool chunk.
+    const reused = [chunk(correct.slice(0, 18), messageId), toolCall, toolDone, chunk(correct.slice(18), messageId)];
+    assert.equal(finalAssistantMessageText(reused), correct.slice(18), `${mode}: a reused id cannot span a tool call`);
+    assert.equal(rowFor(reused).correct, false, `${mode}: a reused id cannot assemble the pre-tool prefix`);
+
+    const wrongFinal = [chunk(correct, messageId), toolCall, toolDone, chunk(wrong, messageId)];
+    assert.equal(finalAssistantMessageText(wrongFinal), wrong, `${mode}: the wrong final answer wins`);
+    assert.equal(rowFor(wrongFinal).correct, false, `${mode}: a wrong final answer fails`);
+
+    const splitFinal = [
+      chunk(correct, messageId), toolCall, toolDone,
+      chunk(correct.slice(0, 10), messageId), chunk(correct.slice(10), messageId),
+    ];
+    assert.equal(finalAssistantMessageText(splitFinal), correct, `${mode}: post-tool chunks compose the final answer`);
+    assert.equal(rowFor(splitFinal).correct, true, `${mode}: a valid split final answer passes`);
+    for (const invalid of [`Answer: ${correct}`, `\`\`\`json\n${correct}\n\`\`\``]) {
+      const invalidFinal = [chunk(correct, messageId), toolCall, toolDone, chunk(invalid, messageId)];
+      assert.equal(rowFor(invalidFinal).correct, false, `${mode}: the strict JSON contract still rejects wrapped text`);
+    }
+
+    const trailingMetadata = [
+      ...splitFinal,
+      { sessionUpdate: 'current_mode_update', currentModeId: 'default' },
+    ];
+    assert.equal(finalAssistantMessageText(trailingMetadata), correct,
+      `${mode}: trailing non-tool metadata preserves the final answer`);
+    assert.equal(rowFor(trailingMetadata).correct, true,
+      `${mode}: trailing non-tool metadata does not invalidate the answer`);
+  }
+  // Without declared answers the legacy path keeps scoring assistantText.
+  const legacy = rowFor([chunk(correct, 'm1'), toolCall, toolDone], null);
+  assert.equal(legacy.correct, true, 'tasks without a structured contract keep the legacy behavior');
+});
+
+test('the acceptance consumer scores the same post-tool final answer', async () => {
+  const source = await fs.readFile(new URL('../scripts/acceptance/run-task-benefit-loop.mjs', import.meta.url), 'utf8');
+  assert.match(source, /const consumerText = finalAssistantMessageText\(consumerUpdates\);/);
+  assert.match(source, /answerMatches\(consumerText, sentinels, task\.answers\)/);
+});
+
 test('a wrong structured answer cannot become a task benefit even with fewer tool calls', () => {
   const answers = { 'a.txt': 'sentinel-a', 'b.txt': 'sentinel-b', 'c.txt': 'sentinel-c' };
   const tokens = ['sentinel-a', 'sentinel-b', 'sentinel-c'];
