@@ -5,9 +5,127 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import yaml from 'js-yaml';
 
 const BEGIN = '# BEGIN dsh-evolution shared experience';
 const END = '# END dsh-evolution shared experience';
+const PATCH_FORMAT_ERROR = 'Profile patch must be a single valid YAML entry list; preserve the file and resolve it manually';
+const PATCH_REWRITE_ERROR = 'Profile patch could not be safely rewritten; preserve the file and resolve it manually';
+const FLOW_PATCH_ERROR = 'Flow-style profile patch requires manual conversion to a block list';
+const JsExpr = new yaml.Type('tag:yaml.org,2002:js', {
+  kind: 'scalar',
+  resolve: data => typeof data === 'string',
+  construct: data => ({ __jsExpr: data }),
+});
+const PATCH_SCHEMA = yaml.JSON_SCHEMA.extend(JsExpr);
+
+function isContentFree(text) {
+  return text.split('\n').every((raw) => {
+    const line = raw.replace(/\r$/, '');
+    const trimmed = line.trim();
+    return trimmed === '' || trimmed.startsWith('#')
+      || /^---[ \t]*(?:#.*)?$/.test(line) || /^\.\.\.[ \t]*(?:#.*)?$/.test(line) || line.startsWith('%');
+  });
+}
+
+function parsePatchRows(text) {
+  let parsed;
+  try { parsed = yaml.load(text, { schema: PATCH_SCHEMA }); }
+  catch { throw new Error(PATCH_FORMAT_ERROR); }
+  if (Array.isArray(parsed)) return parsed;
+  if ((parsed === undefined || parsed === null) && isContentFree(text)) return [];
+  throw new Error(PATCH_FORMAT_ERROR);
+}
+
+function stripEmptyFlowList(text) {
+  const pattern = /^([ \t]*(?:---[ \t]+)?)\[\]([ \t]*(?:#.*)?)(?=\r?$)/m;
+  if (!pattern.test(text)) throw new Error(FLOW_PATCH_ERROR);
+  return text.replace(pattern, '$1$2');
+}
+
+function blockSequenceIndent(text) {
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/\r$/, '');
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (line.startsWith('%')) continue;
+    if (/^---[ \t]*(?:#.*)?$/.test(line)) continue;
+    if (/^\.\.\.[ \t]*(?:#.*)?$/.test(line)) continue;
+    const match = /^([ \t]*)-(?:[ \t]|$)/.exec(line);
+    return match ? { indent: match[1], line: trimmed } : { indent: null, line: trimmed };
+  }
+  return { indent: '', line: null };
+}
+
+function insertManagedBlock(text, block) {
+  const lines = text.split('\n');
+  let markerOffset = -1;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index].replace(/\r$/, '');
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (/^\.\.\.[ \t]*(?:#.*)?$/.test(line)) {
+      let offset = 0;
+      for (let prior = 0; prior < index; prior += 1) offset += lines[prior].length + 1;
+      markerOffset = offset;
+    }
+    break;
+  }
+  if (markerOffset >= 0) {
+    const before = text.slice(0, markerOffset);
+    const after = text.slice(markerOffset);
+    return before + (before && !before.endsWith('\n') ? '\n' : '') + block + '\n' + after;
+  }
+  return text + (text.endsWith('\n') || !text ? '' : '\n') + block + '\n';
+}
+
+function managedBlock(profile, indent = '') {
+  const rows = [
+    ['hmr', true],
+    ['evolution-experience', false],
+    ['evolution-experience-history', profile === 'desktop'],
+    ['evolution-orchestrator', profile !== 'desktop'],
+    ['evolution-promoted-consumer', profile === 'desktop'],
+    ['evolution-desktop-task-host', profile !== 'desktop'],
+    ['evolution-desktop-task-client', profile !== 'acp'],
+  ];
+  const body = rows.map(([id, disabled]) =>
+    `${indent}- id: ${id}\n${indent}  disabled: ${disabled}`).join('\n');
+  return `${BEGIN}\n${body}\n${END}`;
+}
+
+function blockRows(block, allowEmpty = false) {
+  let parsed;
+  try { parsed = yaml.load(block, { schema: PATCH_SCHEMA }); }
+  catch { throw new Error(PATCH_REWRITE_ERROR); }
+  if (Array.isArray(parsed)) return parsed;
+  if (allowEmpty && (parsed === undefined || parsed === null) && isContentFree(block)) return [];
+  throw new Error(PATCH_REWRITE_ERROR);
+}
+
+function removeContiguous(rows, slice) {
+  if (slice.length === 0) return rows.slice();
+  for (let start = 0; start + slice.length <= rows.length; start += 1) {
+    if (slice.every((row, offset) => isDeepStrictEqual(rows[start + offset], row))) {
+      return rows.slice(0, start).concat(rows.slice(start + slice.length));
+    }
+  }
+  return null;
+}
+
+function validateRewrite(previousRows, oldBlock, next, block) {
+  let nextRows;
+  try { nextRows = yaml.load(next, { schema: PATCH_SCHEMA }); }
+  catch { throw new Error(PATCH_REWRITE_ERROR); }
+  if (!Array.isArray(nextRows)) throw new Error(PATCH_REWRITE_ERROR);
+  const oldRows = oldBlock === null ? [] : blockRows(oldBlock, true);
+  const newRows = blockRows(block);
+  if (nextRows.length !== previousRows.length - oldRows.length + newRows.length) throw new Error(PATCH_REWRITE_ERROR);
+  const withoutOld = removeContiguous(previousRows, oldRows);
+  const withoutNew = removeContiguous(nextRows, newRows);
+  if (!withoutOld || !withoutNew || !isDeepStrictEqual(withoutOld, withoutNew)) throw new Error(PATCH_REWRITE_ERROR);
+}
 /**
  * The one attempt order, shared by the plan and the readback.
  *
@@ -37,29 +155,49 @@ Usage:
   --help, -h        print this help
 `;
 export function managedPatch(previous, profile) {
-  // Official fresh profiles use a flow-style empty list. Appending block
-  // entries after `[]` would make invalid YAML. Preserve comments and remove
-  // only that empty-list token; refuse other flow documents without rewriting.
-  const first = previous.split('\n').find(line => line.trim() && !line.trimStart().startsWith('#'));
-  if (first?.trimStart().startsWith('[')) {
-    if (!/^\s*\[\]\s*(?:#.*)?$/.test(first)) throw new Error('Flow-style profile patch requires manual conversion to a block list');
-    previous = previous.replace(/^(\s*)\[\]([ \t]*(?:#.*)?)$/m, '$1$2');
-  }
   const begin = previous.indexOf(BEGIN);
   const end = previous.indexOf(END);
   if ((begin < 0) !== (end < 0) || (begin >= 0 && (end < begin
     || previous.indexOf(BEGIN, begin + BEGIN.length) >= 0 || previous.indexOf(END, end + END.length) >= 0))) {
     throw new Error('Ambiguous managed patch; preserve the file and resolve its markers manually');
   }
+  const previousRows = parsePatchRows(previous);
   // Official patches replace config wholesale; role selection uses only entry
   // enabled flags, leaving every config (including expressions) intact.
   // Desktop owns the single Evolution kernel and the ACP -> Desktop task host;
   // the ACP profile owns the coordination tool and the promoted-plugin consumer.
   // The Web profile only consumes shared plugins and deliberately mounts neither
   // the kernel nor the ACP control surface.
-  const block = `${BEGIN}\n- id: hmr\n  disabled: true\n- id: evolution-experience\n  disabled: false\n- id: evolution-experience-history\n  disabled: ${profile === 'desktop'}\n- id: evolution-orchestrator\n  disabled: ${profile !== 'desktop'}\n- id: evolution-promoted-consumer\n  disabled: ${profile === 'desktop'}\n- id: evolution-desktop-task-host\n  disabled: ${profile !== 'desktop'}\n- id: evolution-desktop-task-client\n  disabled: ${profile !== 'acp'}\n${END}`;
-  return begin < 0 ? previous + (previous.endsWith('\n') || !previous ? '' : '\n') + block + '\n'
-    : previous.slice(0, begin) + block + previous.slice(end + END.length);
+  if (begin >= 0) {
+    const oldBlock = previous.slice(begin, end + END.length);
+    const indentMatch = /^([ \t]*)-(?:[ \t]|$)/m.exec(oldBlock);
+    const block = managedBlock(profile, indentMatch ? indentMatch[1] : '');
+    const next = previous.slice(0, begin) + block + previous.slice(end + END.length);
+    validateRewrite(previousRows, oldBlock, next, block);
+    return next;
+  }
+  let base = previous;
+  let indent = '';
+  if (previousRows.length === 0) {
+    // Official fresh profiles use a flow-style empty list. Appending block
+    // entries after `[]` would make invalid YAML. Preserve comments and remove
+    // only that empty-list token; refuse other flow documents without rewriting.
+    if (!isContentFree(previous)) {
+      base = stripEmptyFlowList(previous);
+      if (!isContentFree(base)) throw new Error(PATCH_REWRITE_ERROR);
+    }
+  } else {
+    const detected = blockSequenceIndent(previous);
+    if (detected.indent === null) {
+      if (detected.line?.startsWith('[')) throw new Error(FLOW_PATCH_ERROR);
+      throw new Error(PATCH_REWRITE_ERROR);
+    }
+    indent = detected.indent;
+  }
+  const block = managedBlock(profile, indent);
+  const next = insertManagedBlock(base, block);
+  validateRewrite(previousRows, null, next, block);
+  return next;
 }
 
 export function setupPlan({ home, tarball, cli }) {
@@ -122,8 +260,12 @@ function main(argv) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') options.help = true;
     else if (arg === '--apply') options.apply = true;
-    else if (['--home', '--tarball', '--cli'].includes(arg) && argv[i + 1]) options[arg.slice(2)] = argv[++i];
-    else throw new Error('Usage: dsh-evolution-setup --tarball <package.tgz> [--home <DSH_HOME>] [--cli <official dsh>] [--apply]');
+    else if (['--home', '--tarball', '--cli'].includes(arg)) {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('-')) throw new Error(`${arg} requires a value`);
+      options[arg.slice(2)] = value;
+      i += 1;
+    } else throw new Error('Usage: dsh-evolution-setup --tarball <package.tgz> [--home <DSH_HOME>] [--cli <official dsh>] [--apply]');
   }
   if (options.help) { process.stdout.write(HELP); return; }
   if (!options.tarball) throw new Error('--tarball is required; this command never publishes a release');
@@ -169,10 +311,12 @@ function main(argv) {
         }
         const current = fs.existsSync(item.file) ? fs.readFileSync(item.file, 'utf8') : '';
         // The official CLI may create the profile's stock patch on first
-        // install. Recompute over that file, preserving all user entries.
+        // install. Recompute over that file, preserving all user entries, and
+        // only create the temporary file once the rewrite has been validated.
+        const next = managedPatch(current, item.profile);
         const temporary = `${item.file}.${randomUUID()}.tmp`;
         const descriptor = fs.openSync(temporary, 'wx', 0o600);
-        try { fs.writeFileSync(descriptor, managedPatch(current, item.profile)); fs.fsyncSync(descriptor); }
+        try { fs.writeFileSync(descriptor, next); fs.fsyncSync(descriptor); }
         finally { fs.closeSync(descriptor); }
         fs.renameSync(temporary, item.file);
         if (process.platform !== 'win32') {

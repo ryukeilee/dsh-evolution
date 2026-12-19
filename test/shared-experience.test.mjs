@@ -10,6 +10,7 @@ import { openSharedExperience, experienceEventId } from '../lib/shared-experienc
 import { normalizeKnowledgeEvent, mergeKnowledgeEntry } from '../lib/dockyard-domain/knowledge.js';
 import { managedPatch, setupPlan } from '../scripts/setup-experience.mjs';
 import yaml from 'js-yaml';
+import * as OfficialInclude from '@deepseek-ai/cordis-plugin-include';
 import { EvolutionEventBridge } from '../lib/orchestrator.js';
 import { apply as applyCore } from '../lib/registration.js';
 import { Context } from '@deepseek-ai/cordis';
@@ -25,6 +26,23 @@ function temporary(t) {
   return root;
 }
 const input = n => ({ id: experienceEventId('test', n), type: 'tool/error', code: 'ENOENT', target: 'tool:read_file' });
+function parseOfficialPatch(text) {
+  return typeof OfficialInclude.parseEntryYaml === 'function'
+    ? OfficialInclude.parseEntryYaml(text)
+    : yaml.load(text, { schema: OfficialInclude.entryListSchema });
+}
+const MANAGED_IDS = ['hmr', 'evolution-experience', 'evolution-experience-history', 'evolution-orchestrator', 'evolution-promoted-consumer', 'evolution-desktop-task-host', 'evolution-desktop-task-client'];
+function expectProfileRows(rows, profile) {
+  assert.deepEqual(rows.map((row) => row.id), MANAGED_IDS);
+  const disabled = new Map(rows.map((row) => [row.id, row.disabled]));
+  assert.equal(disabled.get('hmr'), true);
+  assert.equal(disabled.get('evolution-experience'), false);
+  assert.equal(disabled.get('evolution-experience-history'), profile === 'desktop');
+  assert.equal(disabled.get('evolution-orchestrator'), profile !== 'desktop');
+  assert.equal(disabled.get('evolution-promoted-consumer'), profile === 'desktop');
+  assert.equal(disabled.get('evolution-desktop-task-host'), profile !== 'desktop');
+  assert.equal(disabled.get('evolution-desktop-task-client'), profile !== 'acp');
+}
 function child(code) {
   const process = spawn(globalThis.process.execPath, ['--max-old-space-size=4096', '--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'pipe'] });
   let stderr = ''; process.stderr.on('data', value => { stderr += value; });
@@ -189,6 +207,168 @@ test('setup is idempotent and preserves unrelated profile contents byte for byte
   const web = yaml.load(managedPatch('# official stock\n[]\n', 'web'));
   assert.equal(web.find((row) => row.id === 'evolution-desktop-task-host').disabled, true);
   assert.equal(web.find((row) => row.id === 'evolution-desktop-task-client').disabled, true);
+});
+
+test('setup patch rewrites safe YAML shapes into a valid single document for every profile', () => {
+  const inputs = [
+    { text: '---\n[]\n', userRows: [] },
+    { text: '  - id: hmr\n    disabled: false\n', userRows: [{ id: 'hmr', disabled: false }] },
+    { text: '- id: hmr\n...\n', userRows: [{ id: 'hmr' }] },
+  ];
+  for (const profile of ['acp', 'web', 'desktop']) {
+    for (const { text, userRows } of inputs) {
+      const next = managedPatch(text, profile);
+      const rows = parseOfficialPatch(next);
+      assert.ok(Array.isArray(rows), `${profile} must produce an entry list`);
+      assert.deepEqual(rows.slice(0, userRows.length), userRows, `${profile} preserves user rows`);
+      expectProfileRows(rows.slice(userRows.length), profile);
+      assert.equal(managedPatch(next, profile), next, `${profile} rewrite is idempotent`);
+    }
+  }
+  const stock = '# official stock\n[]\n';
+  const stockNext = managedPatch(stock, 'acp');
+  assert.match(stockNext, /^# official stock\n/);
+  expectProfileRows(parseOfficialPatch(stockNext), 'acp');
+  assert.equal(managedPatch(stockNext, 'acp'), stockNext);
+  const documentEnd = managedPatch('- id: hmr\n...\n', 'web');
+  assert.match(documentEnd, /\.\.\.\n$/);
+});
+
+test('setup patch preserves comments and expression configs and refuses unsafe documents', () => {
+  const user = '# user comment\n- id: custom\n  config:\n    script: !!js process.env.EXAMPLE\n    nested: [1, 2]\n# tail\n';
+  for (const profile of ['acp', 'web', 'desktop']) {
+    const first = managedPatch(user, profile);
+    assert.ok(first.startsWith(user));
+    const rows = parseOfficialPatch(first);
+    assert.deepEqual(rows[0], { id: 'custom', config: { script: { __jsExpr: 'process.env.EXAMPLE' }, nested: [1, 2] } });
+    expectProfileRows(rows.slice(1), profile);
+    assert.equal(managedPatch(first, profile), first);
+  }
+  const acp = managedPatch(user, 'acp');
+  const switched = managedPatch(acp, 'desktop');
+  assert.deepEqual(switched.slice(0, user.length), user);
+  const switchedRows = parseOfficialPatch(switched);
+  assert.deepEqual(switchedRows[0], { id: 'custom', config: { script: { __jsExpr: 'process.env.EXAMPLE' }, nested: [1, 2] } });
+  expectProfileRows(switchedRows.slice(1), 'desktop');
+  assert.equal(managedPatch(switched, 'desktop'), switched);
+
+  const privateValue = 'private-user-value';
+  const rejected = [
+    `[{ id: ${privateValue} }]\n`,
+    `- id: ${privateValue}\n---\n- id: second\n`,
+    `id: ${privateValue}\n`,
+    `not: [${privateValue}\n`,
+    '[\n]\n',
+    `- id: custom\n  name: !!unknownTag ${privateValue}\n`,
+  ];
+  for (const text of rejected) {
+    assert.throws(() => managedPatch(text, 'acp'), (error) => {
+      assert.ok(!error.message.includes(privateValue), 'refusal must not echo user data');
+      assert.match(error.message, /profile patch|Flow-style|single document|manual/i);
+      return true;
+    });
+  }
+});
+
+test('setup refuses unsafe profile patches in planning and after CLI install without overwriting', (t) => {
+  if (process.platform === 'win32') { t.skip('the stub CLI is a POSIX shell script'); return; }
+  const root = temporary(t);
+  const tarball = path.join(root, 'candidate.tgz');
+  fs.writeFileSync(tarball, 'candidate bytes');
+  const secret = 'private-profile-value';
+  const unsafe = `[{ id: ${secret} }]\n`;
+
+  const planHome = path.join(root, 'plan-home');
+  const planFile = path.join(planHome, 'profiles', 'acp', 'cordis.patch.yml');
+  fs.mkdirSync(path.dirname(planFile), { recursive: true });
+  fs.writeFileSync(planFile, unsafe);
+  assert.throws(() => setupPlan({ home: planHome, tarball, cli: 'dsh' }), (error) => {
+    assert.ok(!error.message.includes(secret));
+    assert.ok(!error.message.includes(planHome));
+    assert.match(error.message, /profile patch|Flow-style|single document|manual/i);
+    return true;
+  });
+  assert.equal(fs.readFileSync(planFile, 'utf8'), unsafe);
+
+  const home = path.join(root, 'apply-home');
+  const file = path.join(home, 'profiles', 'acp', 'cordis.patch.yml');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '[]\n');
+  const fakeCli = path.join(root, 'fake-cli.mjs');
+  fs.writeFileSync(fakeCli, `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+const args = process.argv.slice(2);
+const profile = args[args.indexOf('--profile') + 1];
+const dir = path.join(process.env.DSH_HOME, 'profiles', profile, 'node_modules', 'dsh-evolution');
+fs.mkdirSync(dir, { recursive: true });
+fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'dsh-evolution', version: '0.4.0' }));
+if (profile === 'acp') fs.writeFileSync(path.join(process.env.DSH_HOME, 'profiles', profile, 'cordis.patch.yml'), ${JSON.stringify(unsafe)});
+`);
+  const stub = path.join(root, 'fake-dsh');
+  fs.writeFileSync(stub, `#!/bin/sh\nexec "${process.execPath}" "${fakeCli}" "$@"\n`, { mode: 0o755 });
+  const run = spawnSync(process.execPath, ['--max-old-space-size=4096',
+    path.join(repoRoot, 'scripts', 'setup-experience.mjs'),
+    '--tarball', tarball, '--home', home, '--cli', stub, '--apply',
+  ], { encoding: 'utf8', env: { ...process.env, DSH_HOME: home } });
+  assert.equal(run.status, 1, `exit ${run.status}: ${run.stdout}\n${run.stderr}`);
+  assert.equal(fs.readFileSync(file, 'utf8'), unsafe, 'the file is preserved when readback refuses it');
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ['cordis.patch.yml', 'node_modules'], 'no temporary file is left behind');
+  assert.ok(!run.stderr.includes(secret), 'reported error must not echo user data');
+  assert.ok(!run.stderr.includes(home), 'reported error must not echo private paths');
+  const summary = JSON.parse(run.stdout.slice(run.stdout.indexOf('{\n  "installSummary"')));
+  assert.equal(summary.installSummary.profiles.find((row) => row.profile === 'acp').status, 'failed');
+});
+
+test('setup CLI rejects missing option values without invoking the installer', (t) => {
+  if (process.platform === 'win32') { t.skip('the stub CLI is a POSIX shell script'); return; }
+  const root = temporary(t);
+  const home = path.join(root, 'home');
+  const tarball = path.join(root, 'candidate.tgz');
+  const marker = path.join(root, 'stub-called');
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(tarball, 'candidate bytes');
+  const stub = path.join(root, 'stub-dsh');
+  fs.writeFileSync(stub, '#!/bin/sh\nprintf called > "$SETUP_STUB_MARKER"\nexit 0\n', { mode: 0o755 });
+  const script = path.join(repoRoot, 'scripts', 'setup-experience.mjs');
+  const baseArgs = (option) => {
+    const args = [];
+    if (option !== '--home') args.push('--home', home);
+    if (option !== '--tarball') args.push('--tarball', tarball);
+    if (option !== '--cli') args.push('--cli', stub);
+    return args;
+  };
+  for (const option of ['--home', '--tarball', '--cli']) {
+    for (const trailing of [undefined, '--apply', '--help', '-h', '--unknown-option']) {
+      const args = ['--max-old-space-size=4096', script, ...baseArgs(option), option];
+      if (trailing !== undefined) args.push(trailing);
+      const run = spawnSync(process.execPath, args, {
+        encoding: 'utf8', env: { ...process.env, DSH_HOME: home, SETUP_STUB_MARKER: marker },
+      });
+      assert.equal(run.status, 1, `${option} ${trailing ?? '<missing>'} exits nonzero: ${run.stderr}`);
+      assert.match(run.stderr, new RegExp(`${option} requires a value`), `${option} ${trailing ?? '<missing>'}`);
+      assert.ok(!run.stderr.includes(home), 'argument errors must not echo private paths');
+      assert.equal(fs.existsSync(marker), false, 'the CLI must not be invoked');
+      assert.equal(fs.existsSync(path.join(home, 'profiles')), false, 'no profile files are written');
+    }
+  }
+  for (const flag of ['--help', '-h']) {
+    const help = spawnSync(process.execPath, ['--max-old-space-size=4096', script, flag], {
+      encoding: 'utf8', env: { ...process.env, DSH_HOME: home, SETUP_STUB_MARKER: marker },
+    });
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /Usage:/);
+    assert.equal(help.stderr, '');
+    assert.equal(fs.existsSync(marker), false);
+  }
+  const dry = spawnSync(process.execPath, ['--max-old-space-size=4096', script,
+    '--home', home, '--tarball', tarball, '--cli', stub], {
+    encoding: 'utf8', env: { ...process.env, DSH_HOME: home, SETUP_STUB_MARKER: marker },
+  });
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(JSON.parse(dry.stdout).apply, false);
+  assert.deepEqual(JSON.parse(dry.stdout).profiles.map((row) => row.profile), ['acp', 'web', 'desktop']);
+  assert.equal(fs.existsSync(marker), false);
 });
 
 test('daily collector configuration leaves manual lifecycle and startup canary hooks intact', () => {
