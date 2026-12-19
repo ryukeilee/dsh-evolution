@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -420,4 +420,75 @@ test('recordEvolution bounds canonical targets but still refuses blank ones', t 
   assert.equal(store.recordEvolution({ eventType: 'canary-passed', eventId: 'canary-blank',
     target: '   ', audit: { at } }, 'origin', { sequence: 2, writer: 'w' }).ignored, true);
   assert.equal(store.recall({ problem: 'agent pattern recovery' }).records.length, 1);
+});
+
+// Focus narrows the set of relevant targets; it must not drop the state facts
+// (recovery, degradation, resolutions) of a target whose failure row matched
+// the focus words. Every row comes from the same bounded snapshot.
+test('discover focus preserves same-target state facts that do not contain the focus word', t => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const store = openSharedExperience(root);
+    t.after(() => store.close());
+    for (let index = 0; index < 3; index += 1) {
+      store.recordFailure({ id: experienceEventId('focus-state-failure', index), type: 'tool/error',
+        code: 'E_FOCUS_FAULT', target: 'tool:edge-cache' });
+      store.recordDegradation({ id: experienceEventId('focus-state-loss', index), target: 'tool:edge-cache',
+        kind: 'line-truncated', recoveryTool: 'bash', recoveryCalls: 1 });
+    }
+    store.recordFailure({ id: experienceEventId('focus-state-other'), type: 'tool/error',
+      code: 'E_OTHER_WORD', target: 'tool:other-target' });
+    mock.timers.setTime(t0 + 1000);
+    store.recordToolRecovery({ id: experienceEventId('focus-state-recovery'), target: 'tool:edge-cache' });
+
+    // The focus word appears in the failure fact only; the recovery and
+    // degradation rows carry just the target scope.
+    const focused = store.discover({ window: 500, focus: 'focus-fault' });
+    const issueTypes = focused.records.map((row) => row.issueType).sort();
+    assert.deepEqual(issueTypes, ['tool degradation', 'tool failure', 'tool recovery']);
+    assert.ok(focused.records.every((row) => row.scope === 'tool edge-cache'),
+      'unrelated targets stay outside the focused result');
+    assert.equal(focused.considered, 3);
+    assert.equal(focused.truncated, false);
+
+    // A smaller window caps the preserved state facts and reports truncation
+    // instead of hiding the omission.
+    const windowed = store.discover({ window: 1, focus: 'focus-fault' });
+    assert.equal(windowed.records.length, 1);
+    assert.equal(windowed.considered, 1);
+    assert.equal(windowed.truncated, true, 'a window that withheld same-target state facts must report truncation');
+
+    const none = store.discover({ window: 500, focus: 'no-such-token' });
+    assert.deepEqual(none.records, []);
+    assert.equal(none.considered, 0);
+    assert.equal(none.truncated, false);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('focused discovery keeps the FOCUS_SCAN_LIMIT and one-row truncation probe', t => {
+  const root = temporary(t);
+  const store = openSharedExperience(root);
+  t.after(() => store.close());
+  store.recordFailure({ id: experienceEventId('focus-boundary-target'), type: 'tool/error',
+    code: 'E_FOCUS_FAULT', target: 'tool:edge-cache' });
+  for (let index = 0; index < 1999; index += 1) {
+    store.recordFailure({ id: experienceEventId('focus-boundary-noise', index), type: 'tool/error',
+      code: 'E_NOISE', target: `tool:noise_${index}` });
+  }
+  const exact = store.discover({ window: 500, focus: 'focus-fault' });
+  assert.deepEqual(exact.records.map((row) => row.scope), ['tool edge-cache']);
+  assert.equal(exact.truncated, false);
+  assert.equal(exact.count, 2000, 'the read materializes exactly the bounded scan range');
+  assert.equal(exact.considered, 1);
+
+  store.recordFailure({ id: experienceEventId('focus-boundary-extra'), type: 'tool/error',
+    code: 'E_NOISE', target: 'tool:extra_noise' });
+  const overflow = store.discover({ window: 500, focus: 'focus-fault' });
+  assert.deepEqual(overflow.records, [], 'the oldest target falls outside the bounded scan');
+  assert.equal(overflow.truncated, true);
+  assert.equal(overflow.count, 2001, 'the one extra row proves the scan was truncated');
 });

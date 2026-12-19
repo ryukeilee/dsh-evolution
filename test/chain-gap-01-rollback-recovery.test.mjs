@@ -1833,3 +1833,310 @@ test('rollback-failed keeps its journal, writes no rollback receipt and reports 
   assert.deepEqual(recovery.rollbacks, []);
   assert.equal(findConclusion(env).best?.decision ?? null, null);
 });
+
+// ---------------------------------------------------------------------------
+// Late receipts beyond the fixed newest-20 window and local learning recovery
+// ---------------------------------------------------------------------------
+
+function rollbackSidecar(env, experimentId, index) {
+  const target = index === undefined ? TARGET : `tool:newer-rollback-${index}`;
+  const strategy = index === undefined ? STRATEGY : `newer rollback strategy ${index}`;
+  return {
+    version: 1,
+    state: 'rolled-back',
+    rolledBackAt: '2026-12-01T00:00:01.000Z',
+    experimentId,
+    source: 'rollback-recovery-receipt',
+    rollbackResult: { ok: true, status: 'rolled-back-to-last-known-good' },
+    decision: { version: 1, kind: 'regression', source: 'canary', at: '2026-12-01T00:00:01.000Z', reasons: ['test'] },
+    proposal: {
+      ...env.proposal,
+      target,
+      strategy,
+      strategyFingerprint: strategyFingerprint(target, strategy),
+    },
+  };
+}
+
+async function writeRollbackSidecar(env, experimentId, index) {
+  await fs.writeFile(
+    path.join(env.paths.archiveDir, `${experimentId}.evidence.json`),
+    `${JSON.stringify(rollbackSidecar(env, experimentId, index), null, 2)}\n`,
+  );
+}
+
+test('a late rollback receipt older than the first window is recovered by bounded multi-round startup progress', async (t) => {
+  const env = await scene(t);
+  const child = spawnSync(process.execPath, ['--max-old-space-size=4096', WORKER, env.root, EXPERIMENT], { encoding: 'utf8' });
+  assert.equal(child.signal, 'SIGKILL', `child must die inside archive(): ${child.stdout}${child.stderr}`);
+  assert.equal(await exists(path.join(env.paths.archiveDir, `${EXPERIMENT}.md`)), false);
+  assert.equal(await exists(env.paths.promotionStateDir), false);
+  for (let index = 1; index <= 20; index += 1) {
+    await writeRollbackSidecar(env, `exp-z-rollback-${String(index).padStart(2, '0')}`, index);
+  }
+  const first = await orchestratorFor(env).reconcileRollbackConclusions();
+  assert.ok(first.scanned <= 20, `one startup stays inside the batch budget: ${JSON.stringify(first)}`);
+  assert.equal(first.published, 20);
+  assert.equal(await exists(path.join(env.paths.archiveDir, `${EXPERIMENT}.md`)), false,
+    'the early experiment is outside the first newest window');
+  assert.equal(findConclusion(env).best ?? null, null);
+
+  // Continuously arriving newer sidecars must not push the older receipt out
+  // of the traversal again.
+  for (let index = 0; index < 5; index += 1) {
+    await writeRollbackSidecar(env, `exp-zz-arrived-${index}`, 100 + index);
+  }
+  const second = await orchestratorFor(env).reconcileRollbackConclusions();
+  assert.ok(second.scanned <= 20, `one startup stays inside the batch budget: ${JSON.stringify(second)}`);
+  assert.ok(second.rollbacks.some((row) => row.experimentId === EXPERIMENT && row.state === 'rolled-back'));
+  const archiveFile = path.join(env.paths.archiveDir, `${EXPERIMENT}.md`);
+  assert.equal(await exists(archiveFile), true, 'the terminal rollback archive is rebuilt');
+  assert.match(await fs.readFile(archiveFile, 'utf8'), /- state: rolled-back/);
+  const earlyReceipt = await readEvidenceSnapshot(env.paths.archiveDir, EXPERIMENT);
+  const conclusion = findConclusion(env);
+  assert.equal(conclusion.best?.decision, 'regression');
+  assert.equal(conclusion.best?.lastSeen, earlyReceipt.decision.at);
+  assert.equal(conclusion.best?.sameApplicability, true);
+  assert.equal(conclusion.matches.filter((row) => row.sameApplicability).length, 1);
+  assert.equal(await exists(env.paths.promotionStateDir), false, 'recovery never reopens the canary');
+  assert.equal(await fs.readFile(env.paths.compositionPath, 'utf8'), '[]\n', 'no second physical rollback happens');
+
+  const archiveBefore = await fs.readFile(archiveFile, 'utf8');
+  const earlyMemory = () => orchestratorFor(env).memory.data.entries
+    .filter((entry) => entry.experiment?.target === TARGET && entry.experiment?.id === EXPERIMENT);
+  assert.equal(earlyMemory().length, 1);
+  assert.equal(earlyMemory()[0].count, 1);
+  assert.equal(earlyMemory()[0].status, 'active');
+  for (let round = 0; round < 6; round += 1) {
+    const repeated = await orchestratorFor(env).reconcileRollbackConclusions();
+    assert.ok(repeated.scanned <= 20);
+  }
+  assert.equal(await fs.readFile(archiveFile, 'utf8'), archiveBefore, 'an existing terminal archive is not rewritten');
+  assert.equal(earlyMemory().length, 1);
+  assert.equal(earlyMemory()[0].count, 1, 'repeated startups do not count the same rollback experiment twice');
+  assert.equal(findConclusion(env).matches.filter((row) => row.sameApplicability).length, 1,
+    'repeated startups do not publish a second conclusion');
+  assert.equal(await exists(env.paths.promotionStateDir), false);
+});
+
+test('rollback recovery retries a transient read failure and tolerates corrupt sidecars and interrupted progress', async (t) => {
+  const env = await scene(t);
+  const earlyId = 'exp-a-rollback-early';
+  await writeRollbackSidecar(env, earlyId, undefined);
+  await fs.writeFile(path.join(env.paths.archiveDir, 'exp-z-corrupt.evidence.json'), '{ broken\n');
+  const transientId = 'exp-m-transient';
+  const transientFile = path.join(env.paths.archiveDir, `${transientId}.evidence.json`);
+  await writeRollbackSidecar(env, transientId, 200);
+  const progressFile = path.join(env.paths.presetDir, '.evolution-reconcile', 'rollback-conclusions.json');
+  await fs.mkdir(path.dirname(progressFile), { recursive: true });
+  await fs.writeFile(progressFile, '{"cursor":');
+
+  let transientReads = 0;
+  const originalReadFile = fs.readFile;
+  fs.readFile = async function observedReadFile(file, ...rest) {
+    if (String(file) === transientFile && transientReads === 0) {
+      transientReads += 1;
+      throw Object.assign(new Error('temporary read failure'), { code: 'EIO' });
+    }
+    return originalReadFile.call(this, file, ...rest);
+  };
+  try {
+    let earlyDone = false;
+    let transientDone = false;
+    for (let round = 0; round < 15 && (!earlyDone || !transientDone); round += 1) {
+      const result = await orchestratorFor(env).reconcileRollbackConclusions({ maxRecords: 1 });
+      assert.ok(result.scanned <= 1, `one sidecar per round: ${JSON.stringify(result)}`);
+      earlyDone = await exists(path.join(env.paths.archiveDir, `${earlyId}.md`))
+        && env.store.findConclusions({
+          target: TARGET, strategyFingerprint: FINGERPRINT, applicability: APPLICABILITY,
+        }).best?.decision === 'regression';
+      transientDone = env.store.findConclusions({
+        target: 'tool:newer-rollback-200',
+        strategyFingerprint: strategyFingerprint('tool:newer-rollback-200', 'newer rollback strategy 200'),
+        applicability: APPLICABILITY,
+      }).best?.decision === 'regression';
+    }
+    assert.equal(earlyDone, true, 'the eligible older receipt is not stalled by corrupt or transient siblings');
+    assert.equal(transientDone, true, 'a temporarily unreadable sidecar is retried and eventually published');
+    assert.equal(transientReads, 1);
+  } finally {
+    fs.readFile = originalReadFile;
+  }
+});
+
+function seedCanaryRecord(core, env) {
+  core.experiments.set(EXPERIMENT, {
+    id: EXPERIMENT,
+    ownerId: 'durability-owner',
+    state: 'canary-observing',
+    targets: [],
+    proposal: env.proposal,
+    observations: [],
+    latestObservation: {},
+    canary: { healthObservationWindow: 2, observations: [], startupVerified: false },
+  });
+}
+
+test('crash recovery compensates local failure memory with the same identity as a normal rollback', async (t) => {
+  const normalEnv = await scene(t);
+  const normalCore = orchestratorFor(normalEnv);
+  seedCanaryRecord(normalCore, normalEnv);
+  const normalResult = await normalCore.observeCanary(regressionArgs, execFor());
+  assert.equal(normalResult.phase, 'rolled-back');
+  const normalEntries = orchestratorFor(normalEnv).memory.data.entries;
+  assert.equal(normalEntries.length, 1);
+  const normalMemory = normalEntries[0];
+  assert.equal(normalMemory.status, 'active');
+
+  const env = await scene(t);
+  const child = spawnSync(process.execPath, ['--max-old-space-size=4096', WORKER, env.root, EXPERIMENT], { encoding: 'utf8' });
+  assert.equal(child.signal, 'SIGKILL', `child must die before archive/learning: ${child.stdout}${child.stderr}`);
+  assert.equal(await fs.readFile(path.join(env.root, 'crash-marker'), 'utf8'), 'after-rollback-before-archive\n');
+  assert.ok(await readEvidenceSnapshot(env.paths.archiveDir, EXPERIMENT));
+  assert.equal(await exists(path.join(env.paths.archiveDir, `${EXPERIMENT}.md`)), false);
+  assert.equal(orchestratorFor(env).memory.data.entries.length, 0);
+  assert.equal(findConclusion(env).best ?? null, null);
+
+  const recovery = await orchestratorFor(env).reconcileRollbackConclusions();
+  assert.equal(recovery.published, 1, JSON.stringify(recovery));
+  const recoveredEntries = orchestratorFor(env).memory.data.entries;
+  assert.equal(recoveredEntries.length, 1, 'startup recovery completes the missing local failure memory');
+  const learned = recoveredEntries[0];
+  assert.equal(learned.status, 'active');
+  assert.equal(learned.count, 1);
+  for (const field of ['signature', 'problem', 'prevention']) {
+    assert.equal(learned[field], normalMemory[field], `${field} matches the normal rollback path`);
+  }
+  assert.deepEqual(learned.experiment, normalMemory.experiment, 'experiment identity/target/phase match the normal path');
+  assert.deepEqual(learned.result, normalMemory.result, 'result state/category/decision effect match the normal path');
+  assert.deepEqual(learned.evidence, normalMemory.evidence, 'evidence projection matches the normal path');
+  assert.equal(learned.experiment?.target, TARGET);
+  assert.equal(learned.result?.state, 'rolled-back');
+  assert.equal(await exists(path.join(env.paths.archiveDir, `${EXPERIMENT}.md`)), true);
+  assert.equal(findConclusion(env).best?.decision, 'regression');
+  assert.equal(findConclusion(env).matches.filter((row) => row.sameApplicability).length, 1);
+});
+
+test('shared store unavailability still compensates local rollback memory and later only publishes the missing conclusion', async (t) => {
+  const env = await scene(t);
+  const child = spawnSync(process.execPath, ['--max-old-space-size=4096', WORKER, env.root, EXPERIMENT], { encoding: 'utf8' });
+  assert.equal(child.signal, 'SIGKILL', `${child.stdout}${child.stderr}`);
+  const offline = new EvolutionOrchestrator(orchestratorContext(), {
+    ...env.paths, startupDrift: false, eventBridge: { emit: () => ({}) },
+  });
+  const first = await offline.reconcileRollbackConclusions();
+  assert.equal(first.status, 'unavailable');
+  assert.equal(first.published, 0);
+  const archiveFile = path.join(env.paths.archiveDir, `${EXPERIMENT}.md`);
+  assert.equal(await exists(archiveFile), true, 'local archive is rebuilt without the shared store');
+  assert.match(await fs.readFile(archiveFile, 'utf8'), /- state: rolled-back/);
+  const memoryAfterOffline = orchestratorFor(env).memory.data;
+  assert.equal(memoryAfterOffline.entries.length, 1);
+  assert.equal(memoryAfterOffline.entries[0].status, 'active');
+  assert.equal(findConclusion(env).best ?? null, null);
+
+  const archiveBefore = await fs.readFile(archiveFile, 'utf8');
+  const second = await orchestratorFor(env).reconcileRollbackConclusions();
+  assert.equal(second.published, 1, JSON.stringify(second));
+  assert.equal(second.archived, 0);
+  assert.deepEqual(orchestratorFor(env).memory.data, memoryAfterOffline, 'recovery available does not learn the entry twice');
+  assert.equal(await fs.readFile(archiveFile, 'utf8'), archiveBefore, 'the existing archive is not rewritten');
+  assert.equal(findConclusion(env).best?.decision, 'regression');
+  assert.equal(findConclusion(env).matches.filter((row) => row.sameApplicability).length, 1);
+});
+
+test('an existing archive and conclusion still receive the missing local failure memory on startup', async (t) => {
+  const env = await scene(t);
+  const core = orchestratorFor(env);
+  seedCanaryRecord(core, env);
+  const result = await core.observeCanary(regressionArgs, execFor());
+  assert.equal(result.phase, 'rolled-back');
+  const archiveFile = path.join(env.paths.archiveDir, `${EXPERIMENT}.md`);
+  const archiveBefore = await fs.readFile(archiveFile, 'utf8');
+  const normalMemory = orchestratorFor(env).memory.data.entries[0];
+  const statsBefore = env.store.stats();
+  await fs.rm(orchestratorFor(env).paths.memoryPath, { force: true });
+  assert.equal(orchestratorFor(env).memory.data.entries.length, 0);
+
+  const recovery = await orchestratorFor(env).reconcileRollbackConclusions();
+  assert.equal(recovery.archived, 0);
+  assert.equal(recovery.published, 0);
+  assert.equal(recovery.duplicates, 1);
+  const recovered = orchestratorFor(env).memory.data.entries;
+  assert.equal(recovered.length, 1);
+  assert.equal(recovered[0].signature, normalMemory.signature);
+  assert.equal(recovered[0].status, 'active', 'a missing local memory is rebuilt even when archive and conclusion exist');
+  assert.equal(await fs.readFile(archiveFile, 'utf8'), archiveBefore);
+  assert.deepEqual(env.store.stats(), statsBefore, 'an existing shared conclusion is not republished');
+});
+
+test('local memory written before the crash is preserved while the missing archive and conclusion are completed', async (t) => {
+  const env = await scene(t);
+  const child = spawnSync(process.execPath, ['--max-old-space-size=4096', WORKER, env.root, EXPERIMENT, 'after-memory'], { encoding: 'utf8' });
+  assert.equal(child.signal, 'SIGKILL', `${child.stdout}${child.stderr}`);
+  assert.equal(await fs.readFile(path.join(env.root, 'crash-marker'), 'utf8'), 'after-memory-before-archive-markdown\n');
+  const archiveFile = path.join(env.paths.archiveDir, `${EXPERIMENT}.md`);
+  assert.equal(await exists(archiveFile), false);
+  const before = orchestratorFor(env).memory.data;
+  assert.equal(before.entries.length, 1);
+  assert.equal(before.entries[0].status, 'active');
+
+  const recovery = await orchestratorFor(env).reconcileRollbackConclusions();
+  assert.equal(recovery.archived, 1, JSON.stringify(recovery));
+  assert.equal(recovery.published, 1, JSON.stringify(recovery));
+  assert.deepEqual(orchestratorFor(env).memory.data, before, 'the already-written local memory keeps its count and fields');
+  assert.equal(await exists(archiveFile), true);
+  assert.equal(findConclusion(env).best?.decision, 'regression');
+});
+
+test('a recovery interrupted before the archive markdown keeps the learned memory and completes on the next startup', async (t) => {
+  const env = await scene(t);
+  const child = spawnSync(process.execPath, ['--max-old-space-size=4096', WORKER, env.root, EXPERIMENT], { encoding: 'utf8' });
+  assert.equal(child.signal, 'SIGKILL', `${child.stdout}${child.stderr}`);
+  const interrupted = orchestratorFor(env);
+  interrupted.archive = async () => { throw new Error('simulated interruption before markdown'); };
+  const first = await interrupted.reconcileRollbackConclusions();
+  assert.ok(first.failed.some((row) => row.experimentId === EXPERIMENT && row.reason === 'archive-failed'), JSON.stringify(first));
+  assert.equal(await exists(path.join(env.paths.archiveDir, `${EXPERIMENT}.md`)), false);
+  const learned = orchestratorFor(env).memory.data.entries;
+  assert.equal(learned.length, 1, 'local learning happens before the interrupted archive write');
+  assert.equal(learned[0].status, 'active');
+
+  const second = await orchestratorFor(env).reconcileRollbackConclusions();
+  assert.equal(second.archived, 1, JSON.stringify(second));
+  assert.equal(second.published, 1, JSON.stringify(second));
+  const after = orchestratorFor(env).memory.data.entries;
+  assert.equal(after.length, 1);
+  assert.equal(after[0].count, 1, 'the interrupted compensation does not double-count on retry');
+  assert.equal(after[0].signature, learned[0].signature);
+  assert.equal(await exists(path.join(env.paths.archiveDir, `${EXPERIMENT}.md`)), true);
+  assert.equal(findConclusion(env).best?.decision, 'regression');
+});
+
+test('rollback recovery counts different experiments with the same signature twice but never re-learns one experiment or reactivates resolved memory', async (t) => {
+  const env = await scene(t);
+  const ids = ['exp-rollback-same-1', 'exp-rollback-same-2'];
+  for (const id of ids) {
+    await fs.writeFile(
+      path.join(env.paths.archiveDir, `${id}.evidence.json`),
+      `${JSON.stringify(rollbackSidecar(env, id, undefined), null, 2)}\n`,
+    );
+  }
+  const first = await orchestratorFor(env).reconcileRollbackConclusions({ maxRecords: 2 });
+  assert.equal(first.published, 2, JSON.stringify(first));
+  const entries = orchestratorFor(env).memory.data.entries.filter((entry) => entry.experiment?.target === TARGET);
+  assert.equal(entries.length, 1, 'both experiments share one signature entry');
+  assert.equal(entries[0].count, 2, 'two distinct experiments still accumulate under the original rule');
+  assert.equal(entries[0].status, 'active');
+  assert.deepEqual([...entries[0].experimentIds].sort(), ids);
+
+  const core = orchestratorFor(env);
+  assert.equal(core.memory.resolve(entries[0].signature), true);
+  const repeated = await orchestratorFor(env).reconcileRollbackConclusions({ maxRecords: 2 });
+  assert.equal(repeated.published, 0, JSON.stringify(repeated));
+  assert.equal(repeated.duplicates, 2, JSON.stringify(repeated));
+  const after = orchestratorFor(env).memory.data.entries.filter((entry) => entry.experiment?.target === TARGET);
+  assert.equal(after.length, 1);
+  assert.equal(after[0].count, 2, 'repeated startups do not count the same experiments again');
+  assert.equal(after[0].status, 'resolved', 'a resolved historical memory is not reactivated');
+});

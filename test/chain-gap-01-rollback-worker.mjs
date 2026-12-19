@@ -10,7 +10,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const [root, experimentId] = process.argv.slice(2);
+const [root, experimentId, stage = 'before-archive'] = process.argv.slice(2);
 const base = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const load = (name) => import(pathToFileURL(path.join(base, 'lib', name)).href);
 const { EvolutionOrchestrator } = await load('orchestrator.js');
@@ -42,10 +42,21 @@ core.experiments.set(experimentId, {
   latestObservation: {},
   canary: { healthObservationWindow: 2, observations: [], startupVerified: false },
 });
-core.archive = async () => {
-  await fs.writeFile(path.join(root, 'crash-marker'), 'after-rollback-before-archive\n');
-  process.kill(process.pid, 'SIGKILL');
-};
+if (stage === 'after-memory') {
+  const { writeFileSync } = await import('node:fs');
+  const originalRecord = core.memory.record.bind(core.memory);
+  core.memory.record = (...args) => {
+    const result = originalRecord(...args);
+    writeFileSync(path.join(root, 'crash-marker'), 'after-memory-before-archive-markdown\n');
+    process.kill(process.pid, 'SIGKILL');
+    return result;
+  };
+} else {
+  core.archive = async () => {
+    await fs.writeFile(path.join(root, 'crash-marker'), 'after-rollback-before-archive\n');
+    process.kill(process.pid, 'SIGKILL');
+  };
+}
 await core.observeCanary({
   experimentId,
   metricRegression: true,
