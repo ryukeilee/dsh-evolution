@@ -17,7 +17,12 @@ import { Context } from '@deepseek-ai/cordis';
 
 import { apply as applyCollector } from '../lib/experience-collector.js';
 import { planEvolutionCandidates } from '../lib/experience-plan.js';
-import { experienceEventId, openSharedExperience } from '../lib/shared-experience.js';
+import {
+  experienceEventId, openSharedExperience,
+  TOOL_SCOPE_INDEX_NAME, TOOL_SCOPE_IRREGULAR_INDEX_NAME,
+  TOOL_SCOPE_INDEX_SQL, TOOL_SCOPE_IRREGULAR_INDEX_SQL,
+} from '../lib/shared-experience.js';
+import { installToolScopeIndexes } from '../lib/shared-experience-migration.js';
 import { normalizeKnowledgeEvent, mergeKnowledgeEntry } from '../lib/dockyard-domain/knowledge.js';
 
 // `planEvolutionCandidates()` refuses to read a clock: `now` is a required
@@ -959,4 +964,375 @@ test('real store: a legacy recovery without a failure identity still resolves a 
   } finally {
     mock.timers.reset();
   }
+});
+
+
+// --- Tool-scope index equivalence (cold recovery lookup) --------------------
+// The lookup indexes are additive: new stores create them, historical stores
+// keep the original full scan until the explicit offline installer adds them.
+// Every scenario below compares a store with both indexes against a byte copy
+// of the same store with both indexes dropped, so the SQL fast path and the
+// original scan must agree on results, errors and writes.
+
+function outcomeOfCall(fn) {
+  try { return { ok: true, value: fn() }; }
+  catch (error) {
+    return { ok: false, name: error?.name ?? null, code: error?.code ?? null, message: String(error?.message ?? error) };
+  }
+}
+
+function copyStoreRoot(sourceRoot, prefix) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  fs.chmodSync(root, 0o700);
+  fs.copyFileSync(path.join(sourceRoot, 'experience.sqlite'), path.join(root, 'experience.sqlite'));
+  fs.chmodSync(path.join(root, 'experience.sqlite'), 0o600);
+  return root;
+}
+
+function storeWithoutToolScopeIndexes(sourceRoot, prefix) {
+  const root = copyStoreRoot(sourceRoot, prefix);
+  const db = new DatabaseSync(path.join(root, 'experience.sqlite'));
+  try {
+    db.exec(`DROP INDEX ${TOOL_SCOPE_INDEX_NAME}; DROP INDEX ${TOOL_SCOPE_IRREGULAR_INDEX_NAME};`);
+  } finally { db.close(); }
+  return root;
+}
+
+function withStorePair(t, sourceRoot, fn) {
+  const indexedRoot = copyStoreRoot(sourceRoot, 'evolution-scope-indexed-');
+  const plainRoot = storeWithoutToolScopeIndexes(sourceRoot, 'evolution-scope-plain-');
+  t.after(() => {
+    fs.rmSync(indexedRoot, { recursive: true, force: true });
+    fs.rmSync(plainRoot, { recursive: true, force: true });
+  });
+  const indexed = openSharedExperience(indexedRoot);
+  const plain = openSharedExperience(plainRoot);
+  t.after(() => { try { indexed.close(); } catch { /* closed */ } });
+  t.after(() => { try { plain.close(); } catch { /* closed */ } });
+  return fn({ indexed, plain, indexedRoot, plainRoot });
+}
+
+test('new stores create both tool-scope indexes and ordinary reads leave the database untouched', (t) => {
+  const root = temporary(t);
+  const store = openSharedExperience(root);
+  const failureId = experienceEventId('scope-index', 'failure');
+  store.recordFailure({ id: failureId, type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:read' });
+  store.close();
+  const file = path.join(root, 'experience.sqlite');
+  const db = new DatabaseSync(file);
+  t.after(() => { try { db.close(); } catch { /* closed */ } });
+  for (const [name, sql] of [
+    [TOOL_SCOPE_INDEX_NAME, TOOL_SCOPE_INDEX_SQL],
+    [TOOL_SCOPE_IRREGULAR_INDEX_NAME, TOOL_SCOPE_IRREGULAR_INDEX_SQL],
+  ]) {
+    const row = db.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type='index' AND name=?").get(name);
+    assert.deepEqual({ name: row?.name, tbl_name: row?.tbl_name, sql: row?.sql }, { name, tbl_name: 'knowledge', sql });
+  }
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
+  db.close();
+  const before = fs.readFileSync(file);
+  const reopened = openSharedExperience(root);
+  assert.equal(reopened.latestToolFailure('tool:read')?.id, failureId);
+  assert.equal(reopened.latestToolFailure('tool:read')?.id, failureId);
+  reopened.close();
+  assert.deepEqual(fs.readFileSync(file), before, 'ordinary lookups must not rewrite the database bytes');
+});
+
+test('indexed and unindexed stores agree on failure selection, recovery resolution and planning', (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const store = openSharedExperience(root);
+    const fail = (id, target, code) => store.recordFailure({
+      id: experienceEventId('scope-matrix', id), type: 'tool/error', code, target,
+    });
+    // Mixed actionable/generic/caller-input rows across several scopes.
+    fail('read-real', 'tool:read', 'CODE_RUN_FAILED');
+    mock.timers.setTime(t0 + 1);
+    fail('read-generic', 'tool:read', null);
+    mock.timers.setTime(t0 + 2);
+    fail('read-caller', 'tool:read', 'INVALID_ARGS');
+    fail('alpha-generic', 'tool:alpha', null);
+    fail('alpha-caller', 'tool:alpha', 'INVALID_ARGS');
+    fail('beta-caller', 'tool:beta', 'INVALID_ARGS');
+    fail('gamma-real', 'tool:gamma', 'CODE_RUN_FAILED');
+    mock.timers.setTime(t0 + 3);
+    store.recordToolRecovery({
+      id: experienceEventId('scope-matrix', 'gamma-recovery'),
+      target: 'tool:gamma',
+      expectedFailureId: experienceEventId('scope-matrix', 'gamma-real-fixed'),
+    });
+    // Unbound legacy recovery (no binding) in a strictly later millisecond.
+    fail('delta-real', 'tool:delta', 'CODE_RUN_FAILED');
+    mock.timers.setTime(t0 + 4);
+    store.recordToolRecovery({ id: experienceEventId('scope-matrix', 'delta-recovery'), target: 'tool:delta' });
+    // Same-millisecond legacy recovery must not resolve the failure.
+    fail('same-real', 'tool:same', 'CODE_RUN_FAILED');
+    store.recordToolRecovery({ id: experienceEventId('scope-matrix', 'same-recovery'), target: 'tool:same' });
+    // Recovery followed by a newer real failure reused after another instance.
+    fail('reopen-real-1', 'tool:reopen', 'CODE_RUN_FAILED');
+    mock.timers.setTime(t0 + 5);
+    store.recordToolRecovery({ id: experienceEventId('scope-matrix', 'reopen-recovery'), target: 'tool:reopen' });
+    mock.timers.setTime(t0 + 6);
+    fail('reopen-real-2', 'tool:reopen', 'CODE_RUN_FAILED');
+    for (let i = 0; i < 12; i += 1) fail(`noise-${i}`, `tool:noise_${i}`, 'CODE_RUN_FAILED');
+    // Failure denominator fields must round-trip identically on both paths.
+    store.recordFailure({
+      id: experienceEventId('scope-matrix', 'metrics'),
+      type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:metrics',
+      metrics: { attemptsSinceFailure: 4, successesSinceFailure: 3 },
+    });
+    store.close();
+    const targets = ['tool:read', 'tool:alpha', 'tool:beta', 'tool:gamma', 'tool:delta', 'tool:same', 'tool:reopen', 'tool:missing', 'tool:read_file'];
+    withStorePair(t, root, ({ indexed, plain }) => {
+      for (const target of targets) {
+        assert.deepEqual(outcomeOfCall(() => indexed.latestToolFailure(target)),
+          outcomeOfCall(() => plain.latestToolFailure(target)), `latestToolFailure mismatch for ${target}`);
+      }
+      // Both paths keep the whole canonical projection, effect stats and
+      // failure denominator identical.
+      assert.deepEqual(indexed.discover().records, plain.discover().records);
+      assert.equal(indexed.discover().records.find(row => row.scope === 'tool metrics')?.metrics.attemptssincefailure.sum, 4);
+      const indexedPlan = planEvolutionCandidates({ knowledge: indexed.discover().records, failureMemory: [] }, { now: PLANNER_NOW });
+      const plainPlan = planEvolutionCandidates({ knowledge: plain.discover().records, failureMemory: [] }, { now: PLANNER_NOW });
+      assert.deepEqual(indexedPlan, plainPlan);
+    });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('indexed and unindexed stores agree on guarded recovery writes and stale rejection', (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const store = openSharedExperience(root);
+    const realId = experienceEventId('scope-write', 'real');
+    store.recordFailure({ id: realId, type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:read' });
+    mock.timers.setTime(t0 + 1);
+    store.recordFailure({ id: experienceEventId('scope-write', 'caller'), type: 'tool/error', code: 'INVALID_ARGS', target: 'tool:read' });
+    const wrongId = experienceEventId('scope-write', 'wrong');
+    const rightId = experienceEventId('scope-write', 'right');
+    store.close();
+    withStorePair(t, root, ({ indexed, plain }) => {
+      const indexedStale = indexed.recordToolRecovery({
+        id: experienceEventId('scope-write', 'stale'), target: 'tool:read', expectedFailureId: wrongId,
+      });
+      const plainStale = plain.recordToolRecovery({
+        id: experienceEventId('scope-write', 'stale'), target: 'tool:read', expectedFailureId: wrongId,
+      });
+      assert.equal(indexedStale.stale, true);
+      assert.deepEqual(indexedStale, plainStale);
+      assert.deepEqual(indexed.discover().records.map(row => row.key).sort(),
+        plain.discover().records.map(row => row.key).sort());
+      mock.timers.setTime(t0 + 2);
+      const indexedOk = indexed.recordToolRecovery({
+        id: experienceEventId('scope-write', 'ok'), target: 'tool:read', expectedFailureId: realId,
+      });
+      const plainOk = plain.recordToolRecovery({
+        id: experienceEventId('scope-write', 'ok'), target: 'tool:read', expectedFailureId: realId,
+      });
+      assert.deepEqual(indexedOk, plainOk);
+      assert.equal(indexedOk.committed, true);
+      assert.equal(indexed.latestToolFailure('tool:read'), null);
+      assert.equal(plain.latestToolFailure('tool:read'), null);
+      assert.deepEqual(indexed.stats(), plain.stats());
+    });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('indexed lookups fall back to the original scan on irregular or malformed rows and still agree', (t) => {
+  const root = temporary(t);
+  const store = openSharedExperience(root);
+  store.recordFailure({ id: experienceEventId('irregular', 'base'), type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:read' });
+  store.close();
+  const file = path.join(root, 'experience.sqlite');
+  const db = new DatabaseSync(file);
+  const insert = (key, body, revision) => db.prepare('INSERT INTO knowledge VALUES (?,?,?)').run(key, body, revision);
+  const goodId = experienceEventId('irregular', 'inserted');
+  // Pretty-printed JSON does not contain the exact canonical marker substring,
+  // so neither path may match it.
+  insert('knowledge:pretty', `{ "issueType": "tool failure", "scope": "tool:pretty", "lastSeen": "2026-11-01T00:00:00.000Z", "eventIds": ["${goodId}"] }`, 100);
+  // Escaped scope decodes to the same value but lacks the exact marker text.
+  insert('knowledge:escaped', JSON.stringify({ issueType: 'tool failure', scope: 'tool escaped', lastSeen: '2026-11-01T00:00:00.000Z', eventIds: [goodId] }).replace('tool escaped', 'tool\\u0020escaped'), 101);
+  // Duplicate scope key: the original scan matches either marker occurrence and
+  // JSON.parse keeps the last value; the irregular index routes this to it.
+  insert('knowledge:duplicate-scope', `{"issueType":"tool failure","scope":"tool write","scope":"tool dup","lastSeen":"2026-11-01T00:00:00.000Z","eventIds":["${goodId}"]}`, 102);
+  // Nested marker with a different top-level issueType: the original `instr`
+  // matches the nested text, JSON.parse classifies the top-level fields.
+  insert('knowledge:nested', JSON.stringify({
+    issueType: 'other', lastSeen: '2026-11-01T00:00:00.000Z', eventIds: [goodId],
+    nested: { issueType: 'tool failure', scope: 'tool nested' },
+  }), 103);
+  // Malformed body that still contains both marker substrings: both paths must
+  // reach JSON.parse and reject identically instead of silently skipping it.
+  insert('knowledge:malformed', '{"issueType":"tool failure","scope":"tool malformed",', 104);
+  // Malformed recovery row for a scope with a real failure.
+  db.prepare('INSERT INTO knowledge VALUES (?,?,?)').run('knowledge:bad-recovery',
+    '{"issueType":"tool recovery","scope":"tool read",', 105);
+  db.close();
+  withStorePair(t, root, ({ indexed, plain }) => {
+    for (const target of ['tool:read', 'tool:pretty', 'tool escaped', 'tool write', 'tool dup', 'tool nested', 'tool malformed', 'tool:missing']) {
+      const indexedOutcome = outcomeOfCall(() => indexed.latestToolFailure(target));
+      const plainOutcome = outcomeOfCall(() => plain.latestToolFailure(target));
+      assert.deepEqual(indexedOutcome, plainOutcome, `irregular lookup mismatch for ${target}`);
+    }
+    assert.equal(outcomeOfCall(() => indexed.latestToolFailure('tool:read')).ok, false,
+      'a malformed matching recovery row is rejected, not skipped');
+  });
+});
+
+test('historical schema 1 stores without indexes keep working and can install the tool-scope indexes offline', async (t) => {
+  const { openSharedExperienceV1Baseline } = await import('./fixtures/shared-experience-v1.js');
+  const root = temporary(t);
+  const seed = openSharedExperienceV1Baseline(root);
+  seed.recordFailure({ id: experienceEventId('v1-scope', 1), type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:read' });
+  seed.close();
+  const beforeStore = openSharedExperience(root);
+  assert.equal(beforeStore.schemaVersion, 1);
+  const failureId = beforeStore.latestToolFailure('tool:read')?.id;
+  assert.ok(failureId);
+  beforeStore.close();
+  const report = installToolScopeIndexes(root);
+  assert.equal(report.installed, true);
+  assert.deepEqual(report.installedIndexes.sort(), [TOOL_SCOPE_INDEX_NAME, TOOL_SCOPE_IRREGULAR_INDEX_NAME].sort());
+  assert.equal(report.schemaVersion, 1);
+  assert.equal(report.userVersionBefore, 1);
+  assert.equal(report.userVersionAfter, 1);
+  const afterStore = openSharedExperience(root);
+  try {
+    assert.equal(afterStore.schemaVersion, 1);
+    assert.equal(afterStore.latestToolFailure('tool:read')?.id, failureId);
+    assert.equal(afterStore.recordToolRecovery({ id: experienceEventId('v1-scope', 2), target: 'tool:read' }).committed, true);
+    assert.equal(afterStore.latestToolFailure('tool:read'), null);
+  } finally { afterStore.close(); }
+});
+
+
+test('many same-scope failure rows keep selection and guarded recovery identical across paths', (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const store = openSharedExperience(root);
+    const alpha = (index) => {
+      let n = index + 1; let out = '';
+      while (n > 0) { const r = (n - 1) % 26; out = String.fromCharCode(97 + r) + out; n = Math.floor((n - 1) / 26); }
+      return out;
+    };
+    let latestActionableId = null;
+    for (let i = 0; i < 120; i += 1) {
+      latestActionableId = experienceEventId('bulk-scope', i);
+      store.recordFailure({
+        id: latestActionableId, type: 'tool/error', code: `CODE_${alpha(i).toUpperCase()}`, target: 'tool:bulk',
+      });
+    }
+    mock.timers.setTime(t0 + 100);
+    const genericId = experienceEventId('bulk-scope', 'generic');
+    store.recordFailure({ id: genericId, type: 'tool/error', code: null, target: 'tool:bulk' });
+    mock.timers.setTime(t0 + 200);
+    const callerId = experienceEventId('bulk-scope', 'caller');
+    store.recordFailure({ id: callerId, type: 'tool/error', code: 'INVALID_ARGS', target: 'tool:bulk' });
+    store.close();
+    withStorePair(t, root, ({ indexed, plain }) => {
+      assert.equal(indexed.latestToolFailure('tool:bulk')?.id, latestActionableId);
+      assert.deepEqual(indexed.latestToolFailure('tool:bulk'), plain.latestToolFailure('tool:bulk'));
+      assert.deepEqual(indexed.discover().records, plain.discover().records);
+      const indexedStale = indexed.recordToolRecovery({
+        id: experienceEventId('bulk-scope', 'stale-recovery'), target: 'tool:bulk', expectedFailureId: callerId,
+      });
+      const plainStale = plain.recordToolRecovery({
+        id: experienceEventId('bulk-scope', 'stale-recovery'), target: 'tool:bulk', expectedFailureId: callerId,
+      });
+      assert.equal(indexedStale.stale, true);
+      assert.deepEqual(indexedStale, plainStale);
+      mock.timers.setTime(t0 + 300);
+      const indexedOk = indexed.recordToolRecovery({
+        id: experienceEventId('bulk-scope', 'recovery'), target: 'tool:bulk', expectedFailureId: latestActionableId,
+      });
+      const plainOk = plain.recordToolRecovery({
+        id: experienceEventId('bulk-scope', 'recovery'), target: 'tool:bulk', expectedFailureId: latestActionableId,
+      });
+      assert.deepEqual(indexedOk, plainOk);
+      assert.equal(indexedOk.committed, true);
+      assert.equal(indexed.latestToolFailure('tool:bulk'), null);
+      assert.equal(plain.latestToolFailure('tool:bulk'), null);
+    });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+
+test('nested, spaced, escaped, duplicate and aliased scope markers fall back and match unindexed', (t) => {
+  const root = temporary(t);
+  const store = openSharedExperience(root);
+  store.close();
+  const db = new DatabaseSync(path.join(root, 'experience.sqlite'));
+  const at = (second) => `2026-11-01T00:00:${String(second).padStart(2, '0')}.000Z`;
+  const event = (name) => createHash('sha256').update(`scope-marker:${name}`).digest('hex');
+  const insert = (key, body, revision) => db.prepare('INSERT INTO knowledge VALUES (?,?,?)').run(key, body, revision);
+  // Exact reported regression: top-level issueType matches, no top-level scope,
+  // nested payload marker is the scope the original `instr` scan matches.
+  insert('knowledge:nested-no-top', JSON.stringify({
+    issueType: 'tool failure', lastSeen: at(1), eventIds: [event('nested-no-top')],
+    payload: { scope: 'tool nested scope' },
+  }), 1);
+  // Top-level scope key has whitespace and a different value; the nested
+  // canonical marker is what the original scan matches.
+  insert('knowledge:nested-spaced', JSON.stringify({
+    issueType: 'tool failure', scope: 'tool spaced outer', lastSeen: at(2), eventIds: [event('nested-spaced')],
+    payload: { scope: 'tool nested spaced' },
+  }).replace('"scope":"tool spaced outer"', '"scope": "tool spaced outer"'), 2);
+  // Escaped top-level scope key decodes differently from the nested canonical
+  // marker; the single raw `"scope":` occurrence is nested, not top-level.
+  insert('knowledge:nested-escaped-key', `{"issueType":"tool failure","sc\\u006fpe":"top level value","payload":{"scope":"tool nested escaped"},"lastSeen":${JSON.stringify(at(3))},"eventIds":[${JSON.stringify(event('nested-escaped'))}]}`, 3);
+  // Duplicate scope keys: both raw markers exist and JSON.parse keeps the last.
+  insert('knowledge:duplicate-scope', `{"issueType":"tool failure","scope":"tool first scope","scope":"tool duplicate scope","lastSeen":${JSON.stringify(at(4))},"eventIds":[${JSON.stringify(event('duplicate'))}]}`, 4);
+  // IssueType alias: only a nested marker matches the old raw `instr` scan.
+  insert('knowledge:nested-issue-alias', JSON.stringify({
+    issueType: 'other', lastSeen: at(5), eventIds: [event('alias')],
+    payload: { issueType: 'tool failure', scope: 'tool alias scope' },
+  }), 5);
+  // Canonical failure plus a nested recovery row resolves the target.
+  insert('knowledge:nested-recovered-failure', JSON.stringify({
+    issueType: 'tool failure', scope: 'tool nested recovered', lastSeen: at(6), eventIds: [event('nested-recovered-failure')],
+  }), 6);
+  insert('knowledge:nested-recovered-recovery', JSON.stringify({
+    issueType: 'tool recovery', lastSeen: at(7), eventIds: [event('nested-recovered-recovery')],
+    payload: { scope: 'tool nested recovered' },
+  }), 7);
+  // Escaped scope value alone: raw marker does not exist for "tool escaped",
+  // and both paths must agree that it is absent.
+  insert('knowledge:escaped-scope-value', JSON.stringify({
+    issueType: 'tool failure', scope: 'tool escaped', lastSeen: at(8), eventIds: [event('escaped-value')],
+  }).replace('tool escaped', 'tool\\u0020escaped'), 8);
+  db.close();
+
+  withStorePair(t, root, ({ indexed, plain }) => {
+    const targets = [
+      'tool:nested_scope', 'tool:nested_spaced', 'tool:nested_escaped', 'tool:first_scope',
+      'tool:duplicate_scope', 'tool:alias_scope', 'tool:nested_recovered', 'tool:escaped',
+      'tool:missing',
+    ];
+    for (const target of targets) {
+      const indexedOutcome = outcomeOfCall(() => indexed.latestToolFailure(target));
+      const plainOutcome = outcomeOfCall(() => plain.latestToolFailure(target));
+      assert.deepEqual(indexedOutcome, plainOutcome, `marker fallback mismatch for ${target}`);
+    }
+    for (const target of ['tool:nested_scope', 'tool:nested_spaced', 'tool:nested_escaped',
+      'tool:first_scope', 'tool:duplicate_scope', 'tool:alias_scope']) {
+      const result = indexed.latestToolFailure(target);
+      assert.ok(result?.id, `expected a failure for ${target}, got ${JSON.stringify(result)}`);
+    }
+    assert.equal(indexed.latestToolFailure('tool:nested_recovered'), null,
+      'a nested-marker recovery newer than its failure must resolve the target');
+    assert.equal(plain.latestToolFailure('tool:nested_recovered'), null);
+    assert.equal(indexed.latestToolFailure('tool:escaped'), null);
+    assert.equal(plain.latestToolFailure('tool:escaped'), null);
+  });
 });

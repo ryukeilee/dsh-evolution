@@ -19,6 +19,7 @@
  *   node scripts/migrate-experience-store.mjs [--root <dir> | --home <DSH_HOME>]
  *     [--backup <path>] [--no-backup] [--no-vacuum] [--json]
  *   node scripts/migrate-experience-store.mjs --install-conclusion-index [--dry-run]
+  node scripts/migrate-experience-store.mjs --install-tool-scope-indexes [--dry-run]
  *     [--root <dir> | --home <DSH_HOME>] [--json]
  *
  * `--install-conclusion-index` is a separate explicit offline action: it adds
@@ -32,10 +33,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveEvolutionPaths } from '../lib/diagnostics.js';
-import { installConclusionIndex, migrateSharedExperience } from '../lib/shared-experience-migration.js';
+import { installConclusionIndex, installToolScopeIndexes, migrateSharedExperience } from '../lib/shared-experience-migration.js';
 
 function parseArgs(argv) {
-  const options = { json: false, help: false, dryRun: false, backup: true, vacuum: true, installConclusionIndex: false };
+  const options = { json: false, help: false, dryRun: false, backup: true, vacuum: true, installConclusionIndex: false, installToolScopeIndexes: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const value = () => {
@@ -51,9 +52,13 @@ function parseArgs(argv) {
     else if (arg === '--no-vacuum') options.vacuum = false;
     else if (arg === '--dry-run') options.dryRun = true;
     else if (arg === '--install-conclusion-index') options.installConclusionIndex = true;
+    else if (arg === '--install-tool-scope-indexes') options.installToolScopeIndexes = true;
     else if (arg === '--json') options.json = true;
     else if (arg === '--help' || arg === '-h') options.help = true;
     else throw new Error(`unknown argument: ${arg}`);
+  }
+  if (options.installConclusionIndex && options.installToolScopeIndexes) {
+    throw new Error('--install-conclusion-index and --install-tool-scope-indexes are separate offline actions');
   }
   return options;
 }
@@ -68,6 +73,7 @@ Usage:
   node scripts/migrate-experience-store.mjs [--root <dir> | --home <DSH_HOME>]
   node scripts/migrate-experience-store.mjs --dry-run [--json]
   node scripts/migrate-experience-store.mjs --install-conclusion-index [--dry-run]
+  node scripts/migrate-experience-store.mjs --install-tool-scope-indexes [--dry-run]
 
 Options:
   --root <dir>       shared experience store directory (default: $DSH_HOME/storages/evolution-experience)
@@ -79,6 +85,10 @@ Options:
                      idempotently install the conclusion partial index on a schema 1
                      or schema 2 store without converting, changing user_version,
                      writing a backup or deleting data (undo with DROP INDEX)
+  --install-tool-scope-indexes
+                     idempotently install the tool failure/recovery scope lookup indexes
+                     on a schema 1 or schema 2 store without converting, changing
+                     user_version, writing a backup or deleting data (undo with DROP INDEX)
   --dry-run          read-only report; does not modify the database or write a backup
   --json             machine-readable report
 `;
@@ -181,6 +191,43 @@ function humanIndexReport(report, root) {
   return lines.join('\n') + '\n';
 }
 
+function humanToolScopeIndexReport(report, root) {
+  const lines = [`store: ${root}`];
+  if (report.missing === true) return lines.concat('no store database found; nothing to do').join('\n') + '\n';
+  if (report.empty === true) return lines.concat('the database is uninitialized; nothing to install').join('\n') + '\n';
+  if (report.dryRun) {
+    lines.push(`dry run, schema version: ${report.schemaVersion}`);
+    for (const name of report.indexes) {
+      const state = report.indexStates[name];
+      lines.push(`tool scope index ${name}: ${state.present ? 'present' : 'absent'}${state.present ? '' : ' (would install)'}`);
+      if (state.indexBytes !== null && state.indexBytes !== undefined) lines.push(`index pages: ${megabytes(state.indexBytes)}`);
+    }
+    if (report.bytes) {
+      lines.push(`main database: ${megabytes(report.bytes.mainBytes)}, WAL: ${megabytes(report.bytes.walBytes)}`);
+    }
+    return lines.join('\n') + '\n';
+  }
+  if (report.alreadyPresent) {
+    lines.push(`tool scope indexes already present (schema ${report.schemaVersion}, user_version unchanged)`);
+    for (const name of report.indexes) {
+      const bytes = report.indexBytes[name];
+      if (bytes !== null && bytes !== undefined) lines.push(`${name} pages: ${megabytes(bytes)}`);
+    }
+    return lines.join('\n') + '\n';
+  }
+  lines.push(`installed tool scope indexes on schema ${report.schemaVersion} in ${report.durationMs} ms`);
+  lines.push(`user_version unchanged: ${report.userVersionBefore}; no schema conversion, backup or data deleted`);
+  for (const name of report.indexes) {
+    const bytes = report.indexBytes[name];
+    if (bytes !== null && bytes !== undefined) lines.push(`${name} pages: ${megabytes(bytes)}`);
+  }
+  if (report.bytes?.before && report.bytes?.after) {
+    lines.push(`main database: ${megabytes(report.bytes.before.mainBytes)} -> ${megabytes(report.bytes.after.mainBytes)}`);
+  }
+  lines.push(`undo: DROP INDEX ${report.indexes.join('; DROP INDEX ')}`);
+  return lines.join('\n') + '\n';
+}
+
 function exitCodeFor(error) {
   const message = String(error?.message || error);
   if (/^E_EXPERIENCE_(MIGRATION|SCHEMA|UNKNOWN_DATABASE|PRIVATE)/.test(message)) return 1;
@@ -197,12 +244,17 @@ function main(argv) {
   try {
     const result = options.installConclusionIndex
       ? installConclusionIndex(root, { dryRun: options.dryRun })
-      : migrateSharedExperience(root, {
-        dryRun: options.dryRun, backup: options.backup, vacuum: options.vacuum,
-      });
+      : options.installToolScopeIndexes
+        ? installToolScopeIndexes(root, { dryRun: options.dryRun })
+        : migrateSharedExperience(root, {
+          dryRun: options.dryRun, backup: options.backup, vacuum: options.vacuum,
+        });
     if (options.json) process.stdout.write(`${JSON.stringify({ root, ...result }, null, 2)}\n`);
     else process.stdout.write(options.installConclusionIndex
-      ? humanIndexReport(result, root) : humanReport(result, options, root));
+      ? humanIndexReport(result, root)
+      : options.installToolScopeIndexes
+        ? humanToolScopeIndexReport(result, root)
+        : humanReport(result, options, root));
     return 0;
   } catch (error) {
     const result = { root, error: String(error?.message || error), code: error?.code ?? null,
