@@ -2,7 +2,7 @@
 
 本文件记录 `dsh-evolution` 当前稳定版的产物、验证入口、已执行验收的证据，以及**尚未消除**的发布风险。本仓库公开分发 GitHub Release 资产，不发布 npm 包。
 
-当前版本：`0.4.0`——`0.3.3` 的稳定后继，把兼容范围扩展到 DSH `0.3.0-rc.3`（精确宿主由十个增为十一个，前十个与全部旧宿主声明原样保留）。`0.3.0-rc.3` 的内置 Chat 会话在 Web/Desktop/sdk-preset 预设中通过自己的原生根限制插件工具暴露为当时可用的 `web_search` / `web_fetch`，被排除的工具返回 `UNKNOWN_TOOL`；Standard 会话仍可见并执行插件工具。本 bundle 只经官方 `ctx.tools.register()` 注册、不替换宿主根，也不通过 PTC 绕过模式权限：Desktop 任务宿主在选中 Chat 预设而拿不到 `evolution_*` 时以 `E_DESKTOP_TOOL_UNAVAILABLE` 失败关闭，并新增回归测试。`0.3.0-rc.3` 把 Include 推到 `1.2.1`（发布包与 `1.2.0` 除 `package.json` 外逐字节相同）与 Cordis `4.2.1`（既有 `^4.0.1` 已覆盖），`peerDependencies` 只在 `@deepseek-ai/dsh`、`@deepseek-ai/dsh-cordis-host-runner`、`@deepseek-ai/dsh-tools` 精确追加 `0.3.0-rc.3`、在 Include 追加 `1.2.1`；`lib/` 运行时代码未改。默认 `persistent-in-memory` scoped-REPL PTC 运行时语义未变，新增真实宿主契约探针对 Standard/Chat 工具可见性、重复调用、捕获日志结果传输、保留状态、顶层 `return` 拒绝与嵌套失败恢复做回归；`0.4.0` 同时纳入 main 上已合并的晋升证据完整性（#164）与结构化答案/完整 canary 校验（#165）修复。相对 `0.3.3` 固定产物，随包内容改版本号、`package.json`/`package-lock.json` 的精确声明、四份随包文档，以及 #164/#165 已在 main 修改的 `lib/orchestrator.js`、`lib/desktop-task-host.js`、`lib/desktop-task-client.js`、`lib/desktop-task-protocol.js`、`lib/canary-verification.js`、`lib/task-answer-contract.js` 等；`package.json#files` 条目数随 #165 新增的 `lib/task-answer-contract.js` 由 74 变为 75。持久化 schema 与 schema 版本、12 个工具及参数结构、授权来源、八项无条件晋升门禁、Host-only 晋升、Cordis 信任根与 `engines` 不变。`0.3.3` 的 tag、Release 与 `release/dsh-evolution-0.3.3.tgz` 原样保留、未被覆盖；十一个官方宿主针对本版本的固定产物重新验收，逐条说明见 `CHANGELOG.md` 的 `0.4.0` 一节。
+当前版本：`0.4.1`——`0.4.0` 的稳定后继，把兼容范围扩展到 DSH `0.3.0-rc.4`（精确宿主由十一个增为十二个，前十一个与全部旧宿主声明原样保留）。`0.3.0-rc.4` 仅改变内置 `bash` 工具的执行参数兼容性与客户端 `ui-tool` terminal card 展示：schema 仍把 `description` 列为必填并要求模型先输出，执行时接受省略 `description`（也可提供非空白字符串，两种字段顺序均可），`presentBashCall` 在无 `description` 时省略对应字段；Cordis `4.2.1`、Include `1.2.1`、loader `1.2.1`、`js-yaml` 与 `engines.node` 代际与 rc.3 相同。本 bundle 不调用或覆盖 `bash` 工具，只让宿主行为透传，`peerDependencies` 只在 `@deepseek-ai/dsh`、`@deepseek-ai/dsh-cordis-host-runner` 与 `@deepseek-ai/dsh-tools` 三条精确宿主声明追加 `0.3.0-rc.4`；本次适配提交不修改 `lib/`、`package.json#files`、持久化 schema 与 schema 版本、12 个工具及参数结构、授权来源、八项无条件晋升门禁、Host-only 晋升、Cordis 信任根、`engines` 或 Include/Cordis/`js-yaml` 范围。`0.4.1` 同时纳入 `0.4.0` 固定产物之后 main 上已合并的 #167–#171 修复（任务轮次归因与 scope 损失收口、Desktop workload canary 义务与重启重放、恢复一致性、可靠性审计修复与共享经验工具恢复查询索引），所以相对 `0.4.0` 固定产物的分发内容还包含这些已在 main 的 `lib/` 与 `scripts/` 改动。隔离验收入口在 rc.3 两步之外为 rc.4 增加 `bash-description-optional` 一步（共 28 步）；`0.4.0` 的 tag、Release 与 `release/dsh-evolution-0.4.0.tgz` 原样保留、未被覆盖。逐条说明见 `CHANGELOG.md` 的 `0.4.1` 一节。
 
 `0.3.2` 是 `0.3.1` 的稳定后继：修复 PTC self-evolution preset 下官方执行器直接调用拒绝文案与 `run_code` 输出契约在 `0.3.0-rc.2` 改变后，Desktop 任务宿主与 `evolution_probe` workload 步骤无法识别该拒绝、或在 `run_code` 只返回捕获日志时取不回工具结果的问题。相对 `0.3.1` 固定产物，分发内容只改 `lib/ptc-transport.js`、`lib/orchestrator.js`、版本号与四份随包文档（`README.md`、`COMPATIBILITY.md`、`CHANGELOG.md`、`RELEASE.md`）；验收探针（不随包分发）也识别两种文案并走官方 `run_code` 回退。持久化 schema 与 schema 版本、协议、12 个工具及参数结构、授权来源、八项无条件晋升门禁的数量与标识、Host-only 晋升、Cordis 信任根、`engines`、`peerDependencies`（同样十个精确宿主）与 `package.json#files` 白名单条目数（74）均未改变；`0.3.1` 的 tag、Release 与 `release/dsh-evolution-0.3.1.tgz` 原样保留、未被覆盖。十个官方宿主必须针对本版本的固定产物全部重新验收；逐条说明见 `CHANGELOG.md` 的 `0.3.2` 一节。
 
@@ -62,7 +62,7 @@
 
 `0.2.0-rc.14` 的内容（`knowledge.js` 冷档案身份路径上五处可证明等价的冗余计算 A–E）与 `0.2.0-rc.13` 的内容（宿主支持扩到官方 DSH `0.2.1-rc.2` 与六处“doctor / 运行时 / 磁盘事实不一致”修复）都原样保留：rc.16 只动了 `lib/dockyard-domain/memory.js`、`lib/domain-storage.js` 与 `lib/dockyard-domain/PORTS.md` 三个分发文件，rc.17 在它之上只动 `lib/dockyard-domain/memory.js` 与 `lib/domain-storage.js` 两个，两者都未回退更早的 `lib/` 改动，也未改动宿主支持范围。这些版本的历史 tarball、校验和与 tag 字节保持不变，未被覆盖。
 
-源码、固定产物和十一个官方宿主验收必须对应同一内容及字节。固定点通过 `npm run release:pack`、`npm run release:publish -- --force` 和针对固定 tarball 的十一宿主验收生成；具体摘要和证据路径见 `release/manifest.json`。rc.18、rc.19 与 `0.2.0` 的 tag、Release 和历史 tarball 保留。
+源码、固定产物和十二个官方宿主验收必须对应同一内容及字节。固定点通过 `npm run release:pack`、`npm run release:publish -- --force` 和针对固定 tarball 的十二宿主验收生成；具体摘要和证据路径见 `release/manifest.json`。rc.18、rc.19 与 `0.2.0` 的 tag、Release 和历史 tarball 保留。
 
 **漂移按同一流程逐轮关闭：rc.15、rc.16 与 rc.17 各自完成了当时候选的重新固定。** `0.2.0-rc.14` 之后积压的未发布改动曾使工作树内容不等于任何固定点，`npm run pack:check` 因此如实报出三条固定点失败；rc.15 按第 2 节重新构建、重跑三宿主验收并重新固定后，这三条检查转绿（`pack:check` 共 16 项，全绿）。`7cd5453` 之后同样：三个分发文件再次离开固定点、`pack:check` 再次报出三条固定点失败，rc.16 按同一节重新固定后回到 16 项全绿。rc.16 发布之后的两轮性能优化（`e185525`、`5381299`）与一轮重放修复（`84cbe3a`）再次把工作树推离固定点，rc.17 同样按第 2 节重新构建、重跑三宿主验收并重新固定。rc.18 同样按第 2 节重新构建、重跑三宿主验收并重新固定，`pack:check` 回到 16 项全绿。rc.19 之后、rc.20 之前的 35 个提交又把工作树推离固定点（分发文件里的 `lib/archive-stage.js`、`lib/domain-storage.js`、`lib/dockyard-domain/memory.js`、`lib/experience-recall.js`、`lib/registration.js`、`lib/dockyard-domain/PORTS.md`，加上当时轮的版本号与随包文档），rc.20 按同一节重新构建、重跑三宿主验收并重新固定。`0.2.0` 同理：`0.2.0-rc.20` 固定之后的 10 个提交（包含 PR #12–#15）把工作树推离固定点（分发文件里的八个 `lib/` 文件，加上版本号与随包文档），`0.2.0` 按同一节重新构建、重跑三宿主验收并重新固定。`0.2.1` 同样：`0.2.0` 固定之后的提交（包含 PR #16–#29，含 `0.2.2-rc.1` 适配、自主观察者修复与热窗口上限）再次把工作树推离固定点（分发文件里的五个 `lib/` 文件，加上版本号与随包文档），`0.2.1` 按同一节重新构建、重跑四宿主验收并重新固定。`0.2.2` 同样：`0.2.1` 固定之后的 42 个提交（包含 PR #31–#41）再次把工作树推离固定点（分发文件里的五个 `lib/` 文件与 `lib/dockyard-domain/PORTS.md`，加上版本号与随包文档），`0.2.2` 按同一节重新构建、重跑四宿主验收并重新固定。`0.2.3` 同样：`0.2.2` 固定之后 PR #43 的修复再次把工作树推离固定点（分发文件里的 `lib/guard.js`，加上版本号与随包文档），`0.2.3` 按同一节重新构建、重跑四宿主验收并重新固定。`0.2.9` 同样：`0.2.8` 固定之后 PR #60 的修复再次把工作树推离固定点（分发文件里的 `lib/promoted-consumer.js`，加上版本号与随包文档），`0.2.9` 按同一节重新构建、重跑五宿主验收并重新固定。`0.2.10` 同样：`0.2.9` 固定之后为支持 DSH `0.2.2-rc.3` 而扩展的版本号、`peerDependencies`、CI 矩阵与随包文档再次把工作树推离固定点，`0.2.10` 按同一节重新构建、重跑六宿主验收并重新固定。`0.2.11` 同样：`0.2.10` 固定之后 PR #67 与 #68 的 lib 改动（真实分母、失败归因、诚实收益来源与 Desktop 配对工作流证据）加上版本号与随包文档再次把工作树推离固定点，`0.2.11` 按同一节重新构建、重跑六宿主验收并重新固定。`0.2.12` 同样：`0.2.11` 固定之后 PR #69–#72 的 lib 改动（统一归因、真实失败率排序、stable 插件价值、taskBenefit 门禁与 producer、功能复验、非错误退化观测）加上版本号与随包文档再次把工作树推离固定点，`0.2.12` 按同一节重新构建、重跑六宿主验收并重新固定。`0.2.13` 同样：`0.2.12` 固定之后 PR #74 的 rc.4 / rc.5 宿主扩展再次把工作树推离固定点（`package.json` 的版本与 `peerDependencies`，加上随包文档），`0.2.13` 按同一节重新构建、重跑八宿主验收并重新固定。`0.2.14` 与 `0.2.15` 同样按同一节重新固定。`0.2.16` 同样：`0.2.15` 固定之后 PR #79 与 #80 的经验采集改动再次把工作树推离固定点（分发文件里的 `lib/cordis-compat.js`、`lib/desktop-task-host.js`、`lib/experience-collector.js`、`lib/orchestrator.js`、`lib/registration.js`、新增 `lib/verification-call.js`，加上版本号与随包文档），`0.2.16` 同样：`0.2.15` 固定之后的经验采集改动再次把工作树推离固定点，`0.2.16` 按同一节重新构建、重跑八宿主验收并重新固定。`0.2.17` 同样：`0.2.16` 固定之后 PR #81、#83、#84 与 #85 的用量接入、候选形态与 capped read 改动再次把工作树推离固定点（分发文件里的 `lib/desktop-task-client.js`、`lib/experience-plan.js`、`lib/orchestrator.js`、`lib/promoted-sharing.js`、`lib/registration.js`、`lib/self-evolution-review.js`、新增 `lib/capability-usage.js`，加上版本号与随包文档），`0.2.17` 按同一节重新构建、重跑八宿主验收并重新固定。`0.2.18` 同样：`0.2.17` 固定之后 PR #87、#88 与 #89 的自主循环、评审缺口与跨进程 claim / 证明绑定改动再次把工作树推离固定点（分发文件里的 `lib/desktop-task-host.js`、`lib/event-log-checkpoint.js`、`lib/experience-recall.js`、`lib/guard.js`、`lib/orchestrator.js`、`lib/promoted-consumer.js`、`lib/promoted-sharing.js`、`lib/ptc-transport.js`、`lib/self-evolution-review.js`、`lib/shared-experience.js`、`scripts/shared-plugins.mjs`，把 `docs/audit/replay/capability-usage.mjs` 加入分发白名单，加上版本号与随包文档），`0.2.18` 按同一节重新构建、重跑八宿主验收并重新固定。`0.2.19` 同样：`0.2.18` 固定之后 PR #91–#94 的全链路可靠性改动再次把工作树推离固定点（分发文件中的 12 个既有 `lib/` 模块、`docs/audit/replay/capability-usage.mjs`、新增 `lib/canary-verification.js`，加上版本号与随包文档），`0.2.19` 按同一节重新构建、重跑八宿主验收并重新固定。`0.2.20` 同样：`0.2.19` 固定之后 PR #98 与 #99 的全链路可靠性改动再次把工作树推离固定点（分发文件中的 12 个既有 `lib/` 模块，加上版本号与随包文档），`0.2.20` 按同一节重新构建、重跑八宿主验收并重新固定。`0.3.0` 同样：`0.2.27` 固定之后，Include 1.2 适配、`0.3.0-rc.1` 精确声明、ACP-only 重验证与工具目录单一读取器四个提交再次把工作树推离固定点（分发文件里的 `lib/cordis-compat.js`、`lib/promotion-include.js`、`lib/diagnostics.js`、`lib/orchestrator.js`、`lib/promoted-consumer.js`、`lib/promoted-sharing.js`、`lib/self-evolution-review.js`、`scripts/doctor.mjs`、`scripts/shared-plugins.mjs`，加上版本号、`peerDependencies` 与随包文档），`0.3.0` 按同一节重新构建、重跑九宿主验收并重新固定。`0.3.1` 同样：`0.3.0` 固定之后，PR #147–#159 的 68 个提交再次把工作树推离固定点（上面列出的 15 个 `lib/` 模块与 5 个 `scripts/` 模块，加上版本号、`peerDependencies` 与四份随包文档），`0.3.1` 按同一节重新构建、重跑十宿主验收并重新固定。`0.3.2` 同样：`0.3.1` 固定之后，PTC 拒绝文案与 `run_code` 输出契约的兼容修复再次把工作树推离固定点（分发文件里的 `lib/ptc-transport.js` 与 `lib/orchestrator.js`，加上版本号与四份随包文档），`0.3.2` 按同一节重新构建、重跑十宿主验收并重新固定。`0.3.3` 同样：`0.3.2` 固定之后，scoped-REPL statement-only 包装程序修复再次把工作树推离固定点（分发文件里的 `lib/ptc-transport.js` 与 `lib/orchestrator.js`，加上版本号与四份随包文档），`0.3.3` 按同一节重新构建、重跑十宿主验收并重新固定。`0.4.0` 同样：`0.3.3` 固定之后，main 的 #164/#165 晋升验证修复与 rc.3 兼容（版本号、peerDependencies、随包文档以及不随包分发的测试/验收入口探针）再次把工作树推离固定点，`0.4.0` 按同一节重新构建、重跑十一宿主验收并重新固定。处置流程与判据保留在第 6 节第 16 条。
 
@@ -70,7 +70,7 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `release/dsh-evolution-0.4.0.tgz` | **发布产物本体**：随仓库固定的那一次构建的字节 |
+| `release/dsh-evolution-0.4.1.tgz` | **发布产物本体**：随仓库固定的那一次构建的字节 |
 | `release/manifest.json` | 发布固定点：`sha256`（发布字节）、`contentSha256`（跨环境内容摘要）、`sourceCommit`（产物来自哪个 commit）、条目数、权限、构建工具链、验收宿主与证据路径 |
 | `release/SHA256SUMS` | 随 Release 附件一起提供的校验文件 |
 | `dist/`（不入库） | 本机重新构建的产物与 `manifest.json`，仅用于验证与对比 |
@@ -135,17 +135,17 @@ rc.18 发布之前，最后公开的是 `v0.2.0-rc.17`（tag 指向 `2d44efc`，
 ## 2. 校验命令
 
 ```sh
-# 当前本地候选（0.4.0，仓库内容）
+# 当前本地候选（0.4.1，仓库内容）
 npm run pack:check                              # 开发阶段：打包稳定性、白名单、权限、锁文件、文档一致性 + 工作树/固定点关系
 npm run pack:check -- --release                 # 发布阶段：另外要求工作树就是固定内容（release.yml 用这一条）
 npm run release:verify                          # 固定产物：字节 sha256 + 内容摘要 + 条目 + 权限
 npm run release:verify -- dist/<构建>.tgz --content-only   # 本机重建：只比内容（字节可不同）
 # 发布后：验证 tag -> commit -> 固定点 -> 工作树（发布前在同一 commit 上也能跑）
-# 在 v0.4.0 tag 对应的 checkout 上执行
-node scripts/release/verify-provenance.mjs --tag v0.4.0 --require-source-commit
+# 在 v0.4.1 tag 对应的 checkout 上执行
+node scripts/release/verify-provenance.mjs --tag v0.4.1 --require-source-commit
 
 # 已公开的 v0.2.0-rc.1（用该 Release 自带的 SHA256SUMS 校验；
-# 本仓库的 release/ 已改为固定 0.4.0，不再覆盖旧版本）
+# 本仓库的 release/ 已改为固定 0.4.1，不再覆盖旧版本）
 BASE=https://github.com/ryukeilee/dsh-evolution/releases/download/v0.2.0-rc.1
 curl -fL "$BASE/SHA256SUMS" -o SHA256SUMS
 curl -fL "$BASE/dsh-evolution-0.2.0-rc.1.tgz" -o dsh-evolution-0.2.0-rc.1.tgz
@@ -181,6 +181,7 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.2.2-rc.5 --no-hmr --exp
 node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --experience-evolution
 node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.2 --no-hmr --experience-evolution
 node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.3 --no-hmr --experience-evolution
+node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.4 --no-hmr --experience-evolution
 # 追加跨入口覆盖（独立记录，不替代基础记录）
 node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --experience-evolution --cross-entry
 ```
@@ -190,9 +191,9 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --exp
 保存的选择在下一次启动生效。`0.2.2-rc.1` 至 `0.2.2-rc.5` 上的 profile 变更在 HMR 可用前开始时会命中一个属于上游的
 `PluginManager` / HMR 事务缺口（只用官方 bundle 就能复现），所以这两个版本只验收这个部署形态；
 根因、复现与证据范围见 `COMPATIBILITY.md` 的 “The upstream HMR transaction gap on 0.2.2-rc.1 through 0.2.2-rc.5”。
-`0.3.0-rc.1`、`0.3.0-rc.2` 与 `0.3.0-rc.3` 也用同一形态验收，但没有对这些版本的启动窗口做受控复现：那里的 `--no-hmr` 是沿用操作者实际部署形态，不是一条已证明的上游缺陷记录。
+`0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3` 与 `0.3.0-rc.4` 也用同一形态验收，但没有对这些版本的启动窗口做受控复现：那里的 `--no-hmr` 是沿用操作者实际部署形态，不是一条已证明的上游缺陷记录。
 
-脚本是自包含的：它在一个临时目录里用 pnpm 安装指定版本的官方 `@deepseek-ai/dsh`，在全新的 `$DSH_HOME` 里用官方 `dsh plugin --profile web add` 安装 tarball，然后驱动真实宿主完成 21 步（`--experience-evolution` 在 `0.2.2-rc.1` 以后的宿主上加 4 个独立进程 phase，共 25 步；`0.3.0-rc.3` 另加 `tool-visibility-standard-chat` 与 `ptc-default-persistent-scoped-repl` 两步，共 27 步；`--cross-entry` 再加 14 步，共 39 步）：
+脚本是自包含的：它在一个临时目录里用 pnpm 安装指定版本的官方 `@deepseek-ai/dsh`，在全新的 `$DSH_HOME` 里用官方 `dsh plugin --profile web add` 安装 tarball，然后驱动真实宿主完成 21 步（`--experience-evolution` 在 `0.2.2-rc.1` 以后的宿主上加 4 个独立进程 phase，共 25 步；`0.3.0-rc.3` 另加 `tool-visibility-standard-chat` 与 `ptc-default-persistent-scoped-repl` 两步，共 27 步；`0.3.0-rc.4` 保留这两步并增加 `bash-description-optional`，共 28 步；`--cross-entry` 再加 14 步，共 39 步）：
 
 1. 官方 CLI 只读诊断（`host.version` 必须是 `verified: true`，状态不得为 `blocked`）
 2. 核心流程：`runtime_inspect → propose → trial → measure → revert`，要求 `runtimeRecovered: true`，以及 12 个工具全部注册
@@ -203,7 +204,7 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --exp
 7. 真实 promotion：`propose → trial → measure → 二次确认门 → promote → canary 观察`，监听器可被真实触发并跨进程重启存活
 8. 重启后 startup canary 提交为 `stable`；新候选注入 `metricRegression` 触发 canary 回滚，且只回滚新候选、保留已提交候选
 9. 再次重启后已提交候选仍存活、被回滚候选未复活，最终诊断 `healthy`
-10. （`0.3.0-rc.3` 的额外两步）真实隔离宿主内的会话边界与默认 PTC 契约：Standard 预设可见并执行 12 个 Evolution 工具；内置 Chat 预设只列出当时可用的 Web 工具，Evolution 与 `run_code` 的查找为 `undefined`、官方批量调用返回 `UNKNOWN_TOOL`，且共享 PTC 拒绝判定不匹配这一策略错误；内置 `ptc` 预设不设任何 `ptc-runtime` 配置时报告 `programFormat: "scoped-repl"` / 保留状态，包装程序重复调用经捕获日志取回结果、保留计数跨调用与嵌套失败保持连续、顶层 `return` 被 `CODE_RUN_FAILED` 拒绝、嵌套非法工具调用失败且不解析出成功信封、随后同 Agent 调用可恢复、共享 probe 程序成功
+10. （`0.3.0-rc.3` 的额外两步；`0.3.0-rc.4` 额外三步）真实隔离宿主内的会话边界与默认 PTC 契约：Standard 预设可见并执行 12 个 Evolution 工具；内置 Chat 预设只列出当时可用的 Web 工具，Evolution 与 `run_code` 的查找为 `undefined`、官方批量调用返回 `UNKNOWN_TOOL`，且共享 PTC 拒绝判定不匹配这一策略错误；内置 `ptc` 预设不设任何 `ptc-runtime` 配置时报告 `programFormat: "scoped-repl"` / 保留状态，包装程序重复调用经捕获日志取回结果、保留计数跨调用与嵌套失败保持连续、顶层 `return` 被 `CODE_RUN_FAILED` 拒绝、嵌套非法工具调用失败且不解析出成功信封、随后同 Agent 调用可恢复、共享 probe 程序成功；`0.3.0-rc.4` 另在 Standard 会话经官方批量管线分别以省略与提供的 `description` 调用内置 `bash`，要求两次均 `isError !== true`、`exitCode === 0` 且输出包含固定夹具标记（`bash-description-optional`）
 11. （`0.2.2-rc.1` 以后的宿主，`--experience-evolution`）经验驱动实验：真实工具失败入库 → `evolution_plan` 发现候选 → baseline/candidate probe → measure 派生指标 → 收益候选经确认晋升并跨重启存活 / 无效候选被门禁拒绝并回滚 / 回归候选被回归门禁拒绝并恢复 → 结构化结论跨重启可检索；旧宿主没有官方 batch tool executor，脚本明确拒绝该开关
 
 验收证据（每次运行由脚本重写，本地路径脱敏为 `<work>` / `$DSH_HOME`）：
@@ -219,6 +220,7 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --exp
 - `docs/evidence/dsh-0.3.0-rc.1.json`（`hostLiveApply: "disabled"`，25/25 步，含 `--experience-evolution`）
 - `docs/evidence/dsh-0.3.0-rc.2.json`（`hostLiveApply: "disabled"`，25/25 步，含 `--experience-evolution`）
 - `docs/evidence/dsh-0.3.0-rc.3.json`（`hostLiveApply: "disabled"`，27/27 步，含 `--experience-evolution`，并含 Standard/Chat 工具可见性与默认持久 scoped-REPL PTC 两步；模块代际 Cordis `4.2.1`、Include `1.2.1`、loader `1.2.1`、`js-yaml` `4.3.3`）
+- `docs/evidence/dsh-0.3.0-rc.4.json`（`hostLiveApply: "disabled"`，28 步，含 `--experience-evolution`、rc.3 两步与 `bash-description-optional`；模块代际 Cordis `4.2.1`、Include `1.2.1`、loader `1.2.1`、`js-yaml` `4.3.3`；记录由本轮 `0.4.1` 隔离验收生成并核验）
 - `docs/evidence/cross-entry-0.3.0-rc.1.json`（同一宿主、`--cross-entry`，39/39 步）
 - `docs/evidence/host-probe-0.3.0-rc.1-tool-surface.json`（真实 `0.3.0-rc.1` boot 内的只读探针有界摘录：`getAll` 存在 / `schemas` 缺位 / `execute` 存在、`getAll` 读到 16 个工具（其中 12 个 `evolution_*`）、三次真实批量调用已结算、live doctor `toolCatalogue: "getAll"`）
 - `docs/evidence/cross-entry-0.2.2-rc.2.json`（同一宿主、`--cross-entry`，31/31 步）
@@ -235,6 +237,8 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --exp
 证据同时记录 `contentSha256`（内容）与 `tarballSha256`（实际安装的字节）。`pack:check` 与 `test/release-pin.test.mjs` 按宿主分两条通道核对：固定点验收过的宿主核对**发布固定点**，固定点之后新增的宿主核对**本树构建的内容**（`npm pack` 字节随 npm 版本变化，候选没有可核对的固定产物，所以新增宿主只核对内容摘要）。任何被发布文件的变化都会改变**下一次**固定点将要记录的内容：固定点覆盖的宿主在重新固定时重跑，新增宿主的记录则必须立即重跑才能通过 `pack:check`。开发阶段的判定差别见第 6 节第 16 条。
 
 ### 4.1 已执行的验收记录
+
+`0.4.1` 的十二宿主验收矩阵结构为：三个旧宿主各 21 步，`0.2.2-rc.1` 至 `0.2.2-rc.5`、`0.3.0-rc.1` 与 `0.3.0-rc.2` 各 25 步，`0.3.0-rc.3` 27 步，`0.3.0-rc.4` 28 步（含 `bash-description-optional`）。逐宿主的通过数与最终 doctor 状态以本轮隔离验收生成的 `docs/evidence/dsh-<host>.json` 为准；本适配提交不预写通过结论，固定点、证据摘要与字节在发布步骤由 `release/manifest.json`、`npm run release:verify` 与 `npm run pack:check -- --release` 核对。
 
 `0.4.0` 的十一宿主验收矩阵为：三个旧宿主各 21 步，`0.2.2-rc.1` 至 `0.2.2-rc.5`、`0.3.0-rc.1` 与 `0.3.0-rc.2` 以 `--no-hmr --experience-evolution` 各 25 步，`0.3.0-rc.3` 以 `--no-hmr --experience-evolution` 27 步（含 Standard/Chat 与默认持久 PTC 两步）。逐宿主的通过数与最终 doctor 状态以 `docs/evidence/dsh-<host>.json` 的记录为准；固定点、证据摘要与字节由 `release/manifest.json`、`npm run release:verify` 与 `npm run pack:check -- --release` 核对。`0.4.0` 没有重跑 `--cross-entry`：既有 `cross-entry-*.json` 记录属于 `0.3.0` 固定产物。逐条改动与兼容依据见 `CHANGELOG.md` 的 `0.4.0` 一节与 `COMPATIBILITY.md` 的 `0.3.0-rc.2 -> 0.3.0-rc.3` 接口表。
 
@@ -254,7 +258,7 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --exp
 
 `0.3.0` 的运行时与文档改动为 `lib/cordis-compat.js`（Include 1.1 / 1.2 的 entry-YAML 编解码器与 `getAll` / `schemas` 工具目录单一读取器）、`lib/promotion-include.js`、`lib/diagnostics.js`、`lib/orchestrator.js`、`lib/promoted-consumer.js`、`lib/promoted-sharing.js`（按 consumer profile 归因的宿主身份）、`lib/self-evolution-review.js`、`scripts/doctor.mjs`、`scripts/shared-plugins.mjs`；九个宿主按新固定产物重跑。逐条说明见 `CHANGELOG.md` 的 `0.3.0` 一节。
 
-Desktop 证据边界：本机已安装的 Desktop 应用（官方签名）内部 CLI 是 `0.2.2-rc.5`，所以 `docs/evidence/desktop-builtin-cli-0.2.2-rc.5-dsh-evolution-0.3.0.json` 证明的是 `0.3.0` 在那个**现有**运行时上依旧无豁免安装（`dsh plugin --profile web add` exit 0，`host.version` `verified: true`），**不是**后续 Desktop 版本的证据。`0.3.1`、`0.3.2` 与 `0.3.3` 不新增 Desktop 运行时证据。该文件同时记录该路径的两个 `not-evaluated`：Desktop CLI 从自己的 asar-packed runtime 解析宿主模块，`host.modules` 因 `host-package-root-unavailable` 不可评估，`host.composition` 因 profile 未完全初始化不可评估。`0.4.0` 的真实 Desktop Standard/Chat 与真实 T3 默认持久 ACP 现场验收不属于本仓库固定点的十一宿主隔离验收，需在真实客户端另行完成并留存独立证据；本仓库固定点仍以十一宿主隔离验收与源码/单元回归为准，不用探针或模拟结果替代真实客户端验收。
+Desktop 证据边界：本机已安装的 Desktop 应用（官方签名）内部 CLI 是 `0.2.2-rc.5`，所以 `docs/evidence/desktop-builtin-cli-0.2.2-rc.5-dsh-evolution-0.3.0.json` 证明的是 `0.3.0` 在那个**现有**运行时上依旧无豁免安装（`dsh plugin --profile web add` exit 0，`host.version` `verified: true`），**不是**后续 Desktop 版本的证据。`0.3.1`、`0.3.2` 与 `0.3.3` 不新增 Desktop 运行时证据。该文件同时记录该路径的两个 `not-evaluated`：Desktop CLI 从自己的 asar-packed runtime 解析宿主模块，`host.modules` 因 `host-package-root-unavailable` 不可评估，`host.composition` 因 profile 未完全初始化不可评估。`0.4.0` 与 `0.4.1` 的真实 Desktop Standard/Chat 与真实 T3 默认持久 ACP 现场验收不属于本仓库固定点的十二宿主隔离验收，需在真实客户端另行完成并留存独立证据；本仓库固定点仍以十二宿主隔离验收（含 rc.4 的 `bash-description-optional` 步骤）与源码/单元回归为准，不用探针或模拟结果替代真实客户端验收。
 
 `0.2.27` 的八宿主验收矩阵为：三个旧宿主各 21 步，`0.2.2-rc.1` 至 `0.2.2-rc.5` 以 `--no-hmr --experience-evolution` 各 25 步；逐宿主的通过数与最终 doctor 状态以 `docs/evidence/dsh-<host>.json` 的记录为准。历史轮次证据保留在 `docs/evidence/`，不能代替当前固定点验收。
 
@@ -270,14 +274,14 @@ Desktop 证据边界：本机已安装的 Desktop 应用（官方签名）内部
 
 `0.2.9` 还在**正式**（非隔离）ACP profile 上做了多会话验收：一个 live 会话挂载两个已发布 stable 插件（探针回执证明工具注册与可调用），一个在 Include 启动/挂载窗口被关闭的短命会话不得覆盖它的 `active` 报告，read-side review 不产生 `restart-consumer`；记录见 `docs/evidence/promoted-consumer-real-acp-0.2.9.json`（本地 home 路径已脱敏）。它只读隔离验收的同一条 consumer 代码路径，不替代五宿主验收。
 
-固定点与工作树仍是两条通道：固定点自己的 `verifiedHosts` 这一段覆盖十一个宿主，它们的记录按固定产物的内容与字节核对；固定点之后新增的宿主（当前没有）只核对本树构建的内容。两条通道的分配由固定点自己的 `verifiedHosts` 决定，不随工作树改写，所以既有历史证据不可变，新增宿主的记录也不会被误当作发布验收。重新固定的流程是：把 `peerDependencies` 与 `release/manifest.json` 的 `verifiedHosts` / `evidence` 对齐、`sourceCommit` 指向本次提交，再对固定产物重跑全部宿主的验收并 `npm run release:publish -- --force`。
+固定点与工作树仍是两条通道：固定点自己的 `verifiedHosts` 这一段覆盖十二个宿主，它们的记录按固定产物的内容与字节核对；固定点之后新增的宿主（当前没有）只核对本树构建的内容。两条通道的分配由固定点自己的 `verifiedHosts` 决定，不随工作树改写，所以既有历史证据不可变，新增宿主的记录也不会被误当作发布验收。重新固定的流程是：把 `peerDependencies` 与 `release/manifest.json` 的 `verifiedHosts` / `evidence` 对齐、`sourceCommit` 指向本次提交，再对固定产物重跑全部宿主的验收并 `npm run release:publish -- --force`。
 
 ## 5. CI 与发布链
 
 - `.github/workflows/ci.yml`
   - `test`：Node `22.19.0` 与 `24.x`，`npm ci --ignore-scripts`，`npm test`；作业级 `env: NODE_OPTIONS=--max-old-space-size=4096`（`AGENTS.md` 第 5 节要求的堆上限，由 `test/workflows.test.mjs` 断言，安装步骤与 runner 起的每个子进程都带同一个上限）
   - `package`：`pack:check`（开发阶段判定：工作树是固定点，或是它的已提交后继并逐条列出差异）、对固定产物的 `release:verify`、本机重建的 `--content-only --tree` 校验（证明本机打包复现的就是工作树内容；发布字节仍由 `release/` 固定）、从**发布 tarball** 解包后在没有任何 `node_modules` 的情况下启动 doctor、`sha256sum --check`
-  - `host-acceptance`：矩阵 `0.2.0-rc.2` / `0.2.1-alpha.1` / `0.2.1-rc.2` / `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` / `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3`（后八者带 `--no-hmr`，`0.2.2-rc.1` 以后的宿主再带 `--experience-evolution`），用真实官方宿主执行第 4 节的全部步骤，并证明记录的 `contentSha256` 等于**本树**内容（与固定点的比较在 `package` job）
+  - `host-acceptance`：矩阵 `0.2.0-rc.2` / `0.2.1-alpha.1` / `0.2.1-rc.2` / `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` / `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4`（后九者带 `--no-hmr`，`0.2.2-rc.1` 以后的宿主再带 `--experience-evolution`；`0.3.0-rc.4` 另执行 `bash-description-optional` 步骤），用真实官方宿主执行第 4 节的全部步骤，并证明记录的 `contentSha256` 等于**本树**内容（与固定点的比较在 `package` job）
 - `.github/workflows/codeql.yml`：对 `javascript-typescript` 在 `main`、pull request 与每周运行 CodeQL，并把 SARIF 上传到 GitHub code scanning（job 权限仅 `security-events: write` + 只读内容）
 - `.github/workflows/release.yml`：tag push 或 `workflow_dispatch` 时
   1. 校验 tag 形如 `v*`，并核对 tag 版本、checkout 到的 commit、`release/manifest.json` 的 `sourceCommit`（新版本必须有，必须是 tag 历史中的祖先，并从 git 对象计算其实际包内容摘要）与工作树内容摘要（`scripts/release/verify-provenance.mjs`）
@@ -301,7 +305,7 @@ rc.18 没有改变 CI job 集、宿主矩阵或 publish 顺序。随候选新增
 
 仓库已设为 public，`v0.2.0-rc.1` 的 tarball、`SHA256SUMS` 与 `manifest.json` 可由无仓库权限的用户直接下载。此前“私有仓库导致 Release 资产无法匿名下载”的限制已解除。
 
-以下条目是仍未消除的边界与风险（第 1–14、16–55 条）；第 15 条已关闭，保留在原编号位置只为让旧说明不再误导。第 30–31 条记录 rc.17 的边界；第 25 条按 rc.18 的尾记录协议更新，仍描述事件桥的残余边界；第 32–37 条记录 rc.18 新增或明确的限制；第 38–42 条记录 rc.20 新增或改写的边界；第 43–50 条记录 `0.2.2` 新增或改写的边界；第 51–54 条记录 `0.2.12` 新增或明确的边界；`0.2.0` 没有新增边界条目，只是把 rc.20 之后的修复固定为正式版；`0.2.1` 同样没有新增风险条目，把 `0.2.2-rc.1` 适配、自主观察者修复与 canonical knowledge 热窗口上限固定为四个宿主的稳定版；`0.2.3` 同样没有新增风险条目，只在第 3 条补充了写动词边界的现状（`0.2.4` 不新增风险条目，边界记录在 `CHANGELOG.md` 的“可靠性收口”一节；`0.2.5` 不新增这类边界条目，schema 2 与一次性迁移的边界记录在 `README.md` 的「共享经验库 schema 2 与一次性迁移」与 `CHANGELOG.md` 的 `0.2.5` 一节；`0.2.9` 的 consumer 启动取消边界记录在 `docs/evidence/promoted-consumer-shutdown-state-20261113.md`；`0.2.10` 不新增风险条目，只把 rc.3 兼容声明固定下来；`0.2.11` 不新增风险条目，只把真实分母、失败归因、诚实收益来源与 Desktop 配对工作流证据固定下来，隔离配对实验只证明质量收益、不宣称生产收益；`0.2.13` 不新增风险条目，只把 `0.2.2-rc.4` / `rc.5` 的精确宿主声明与八宿主验收固定进发布产物；`0.2.14` 不新增风险条目，只把 PTC 官方 `run_code` 传输与真实 Desktop 闭环固定进发布产物；`0.2.15` 不新增风险条目，只把 probe 的 PTC workload 传输与真实 PTC/native workload 验收固定进发布产物；`0.2.16` 不新增风险条目，只把验证流量隔离与 PTC 恢复归因及其隔离对照验收固定进发布产物；`0.2.17` 不新增风险条目，把用量投影、候选形态与 capped read 的改动及其隔离/八宿主验收固定进发布产物；`0.2.18` 不新增编号风险条目，把跨阶段闭环可靠性与跨入口共享 / 消费的改动及其隔离/八宿主验收固定进发布产物，并把 PR #89 复审提到的宿主检测器字段混合（属于 review / doctor 既有共用实现，本轮未改）记录为后续风险；`0.2.19` 不新增实质性风险条目，五轮研究与最终收敛已确认的非阻塞项集中登记在第 55 条；`0.2.20` 不新增编号风险条目，第八、九轮剩余边界记录在对应报告 §5（round8 §5 与 round9 §5），其中 SIGKILL 用例已由 9cd0131 补齐/本版本固定；`0.2.24` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.2.24` 一节；`0.2.25` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.2.25` 一节；`0.2.26` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.2.26` 一节与 `docs/performance/r17-reclaim-single-pass.md`；`0.2.27` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.2.27` 一节；`0.3.1` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.3.1` 一节；`0.3.2` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.3.2` 一节；`0.3.3` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.3.3` 一节；`0.4.0` 不新增编号风险条目，rc.3 兼容边界与验证记录在 `CHANGELOG.md` 的 `0.4.0` 一节与 `COMPATIBILITY.md`）：
+以下条目是仍未消除的边界与风险（第 1–14、16–55 条）；第 15 条已关闭，保留在原编号位置只为让旧说明不再误导。第 30–31 条记录 rc.17 的边界；第 25 条按 rc.18 的尾记录协议更新，仍描述事件桥的残余边界；第 32–37 条记录 rc.18 新增或明确的限制；第 38–42 条记录 rc.20 新增或改写的边界；第 43–50 条记录 `0.2.2` 新增或改写的边界；第 51–54 条记录 `0.2.12` 新增或明确的边界；`0.2.0` 没有新增边界条目，只是把 rc.20 之后的修复固定为正式版；`0.2.1` 同样没有新增风险条目，把 `0.2.2-rc.1` 适配、自主观察者修复与 canonical knowledge 热窗口上限固定为四个宿主的稳定版；`0.2.3` 同样没有新增风险条目，只在第 3 条补充了写动词边界的现状（`0.2.4` 不新增风险条目，边界记录在 `CHANGELOG.md` 的“可靠性收口”一节；`0.2.5` 不新增这类边界条目，schema 2 与一次性迁移的边界记录在 `README.md` 的「共享经验库 schema 2 与一次性迁移」与 `CHANGELOG.md` 的 `0.2.5` 一节；`0.2.9` 的 consumer 启动取消边界记录在 `docs/evidence/promoted-consumer-shutdown-state-20261113.md`；`0.2.10` 不新增风险条目，只把 rc.3 兼容声明固定下来；`0.2.11` 不新增风险条目，只把真实分母、失败归因、诚实收益来源与 Desktop 配对工作流证据固定下来，隔离配对实验只证明质量收益、不宣称生产收益；`0.2.13` 不新增风险条目，只把 `0.2.2-rc.4` / `rc.5` 的精确宿主声明与八宿主验收固定进发布产物；`0.2.14` 不新增风险条目，只把 PTC 官方 `run_code` 传输与真实 Desktop 闭环固定进发布产物；`0.2.15` 不新增风险条目，只把 probe 的 PTC workload 传输与真实 PTC/native workload 验收固定进发布产物；`0.2.16` 不新增风险条目，只把验证流量隔离与 PTC 恢复归因及其隔离对照验收固定进发布产物；`0.2.17` 不新增风险条目，把用量投影、候选形态与 capped read 的改动及其隔离/八宿主验收固定进发布产物；`0.2.18` 不新增编号风险条目，把跨阶段闭环可靠性与跨入口共享 / 消费的改动及其隔离/八宿主验收固定进发布产物，并把 PR #89 复审提到的宿主检测器字段混合（属于 review / doctor 既有共用实现，本轮未改）记录为后续风险；`0.2.19` 不新增实质性风险条目，五轮研究与最终收敛已确认的非阻塞项集中登记在第 55 条；`0.2.20` 不新增编号风险条目，第八、九轮剩余边界记录在对应报告 §5（round8 §5 与 round9 §5），其中 SIGKILL 用例已由 9cd0131 补齐/本版本固定；`0.2.24` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.2.24` 一节；`0.2.25` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.2.25` 一节；`0.2.26` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.2.26` 一节与 `docs/performance/r17-reclaim-single-pass.md`；`0.2.27` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.2.27` 一节；`0.3.1` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.3.1` 一节；`0.3.2` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.3.2` 一节；`0.3.3` 不新增编号风险条目，边界与验证记录在 `CHANGELOG.md` 的 `0.3.3` 一节；`0.4.0` 不新增编号风险条目，rc.3 兼容边界与验证记录在 `CHANGELOG.md` 的 `0.4.0` 一节与 `COMPATIBILITY.md`；`0.4.1` 不新增编号风险条目，rc.4 兼容边界与验证记录在 `CHANGELOG.md` 的 `0.4.1` 一节与 `COMPATIBILITY.md`）：
 
 1. **发布字节由人工固定的 `release/` 决定，而不是由 CI 重新构建。** 这是刻意的（见第 1 节），但它意味着：如果 `release/` 里的 tarball 被替换而 `release/manifest.json` 未同步，两者会不一致——`pack:check`、`release:verify` 和 `test/release-pin.test.mjs` 都会失败，因此只可能被“同时改对”而无法静默漂移。
 2. **`v0.2.0-rc.1` 的 tag 与同名 Release 的已发布字节不一致。** tag 指向 `98a6425`，该 commit 固定的产物是 `d24f5e52…`（内容 `5bf862ec…`）；而 Release 上实际可下载的是 `fc41f0e0…`（内容 `763707ab…`），来自后续的 `4c87c99`（`git show 4c87c99:release/manifest.json` 可复现该固定点）。加固后的 workflow 现在会在这种 tag/manifest/产物不一致时**明确失败**。要修复历史 Release 需要移动 tag 或覆盖附件，两者都被本次目标禁止，因此它作为已知风险记录在此，而不是被修复。这也是 `release/` 只固定当前版本、旧版本只能靠 tag/commit 历史或 Release 附件校验的原因。
