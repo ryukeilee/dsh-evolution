@@ -329,6 +329,51 @@ function perRoundTaskEvidenceFor(h, experimentId, mode) {
   };
 }
 
+/** Five-round paired artifact: mechanism effective only on the first two rounds. */
+function crossMetricTaskEvidenceFor(h, experimentId, { mode = 'cross-metric' } = {}) {
+  const record = h.orchestrator.requireOwned(experimentId, h.exec.agent);
+  assert.equal(typeof record.composition?.hostSha256, 'string', 'the Trial must bind its Host source');
+  const noImprovement = mode === 'no-improvement';
+  const effective = noImprovement ? { turns: 4, toolCalls: 6 } : { turns: 5, toolCalls: 5 };
+  const unattended = noImprovement ? { turns: 4, toolCalls: 6 } : { turns: 3, toolCalls: 7 };
+  const baselineRounds = Array.from({ length: 5 }, (_, index) => ({
+    round: index + 1, turns: 4, toolCalls: 6, correct: true, failures: 0,
+    usedCandidate: false, exercised: false,
+  }));
+  const candidateRounds = Array.from({ length: 5 }, (_, index) => {
+    const on = index < 2;
+    const values = on ? effective : unattended;
+    return {
+      round: index + 1, turns: values.turns, toolCalls: values.toolCalls,
+      correct: true, failures: 0, usedCandidate: on, exercised: false,
+    };
+  });
+  const total = (rows, key) => rows.reduce((sum, row) => sum + row[key], 0);
+  return {
+    schemaVersion: 1,
+    kind: 'paired-real-session',
+    complete: true,
+    taskId: 'task-rounds-cross-metric',
+    task: { id: 'paired-rounds-cross-metric', promptSha256: sha256('prompt'), expectSha256: sha256('expect') },
+    candidateHostSha256: record.composition.hostSha256,
+    model: 'test-model',
+    host: { dsh: HOST_VERSIONS.host, cordis: HOST_VERSIONS.cordis },
+    runs: { baseline: 5, candidate: 5 },
+    baseline: {
+      sessions: 5, correct: 5, failures: 0,
+      turns: total(baselineRounds, 'turns'), toolCalls: total(baselineRounds, 'toolCalls'),
+      tokens: 100000, durationMs: 60000,
+    },
+    candidate: {
+      sessions: 5, correct: 5, failures: 0,
+      turns: total(candidateRounds, 'turns'), toolCalls: total(candidateRounds, 'toolCalls'),
+      tokens: 100000, durationMs: 60000,
+    },
+    adoption: { sessionsUsingCandidate: 2, sessionsExercised: 0 },
+    rounds: { baseline: baselineRounds, candidate: candidateRounds },
+  };
+}
+
 /** A paired real-session artifact bound to this experiment's Trial source. */
 function taskEvidenceFor(h, experimentId, overrides = {}) {
   const record = h.orchestrator.requireOwned(experimentId, h.exec.agent);
@@ -884,6 +929,138 @@ test('unattributed per-round savings stay neutral, leave no failure memory, and 
   assert.equal(measuredA.observation.taskBenefit.efficiencyAttribution.attributed, true);
   assert.equal(measuredA.gates.taskBenefit, true);
   await h.orchestrator.revert({ experimentId: again.experimentId, reason: 'test complete' }, h.exec);
+});
+
+test('cross-metric per-round savings stay insufficient, fail the gate, leave no failure memory, and allow re-propose', async (t) => {
+  const events = [];
+  const h = await createHarness(t, 'task-rounds-cross-metric', { config: {
+    eventBridge: { emit: (type, record, payload) => { events.push({ type, learn: payload?.learn }); return { audit: { at: new Date().toISOString() } }; } },
+  } });
+  seedFailures(h.store, TARGET, 3);
+  const first = await proposeExperiment(h, { benefitModel: { kind: 'workflow' } });
+  await startTrial(h, first);
+  const measured = h.orchestrator.measure({
+    experimentId: first,
+    taskId: 'task-rounds-cross-metric',
+    observation: measuredObservation({
+      orphanResources: ['none'],
+      taskBenefit: crossMetricTaskEvidenceFor(h, first),
+    }),
+  }, h.exec);
+  assert.equal(measured.ok, true);
+  assert.equal(measured.decision.kind, 'insufficient-evidence');
+  assert.match(measured.decision.reasons.join(' '), /same-metric|unattributed/);
+  assert.equal(measured.gates.taskBenefit, false);
+  assert.equal(measured.gates.eligible, false);
+  const attribution = measured.observation.taskBenefit.efficiencyAttribution;
+  assert.equal(attribution.outcome, 'unattributed');
+  assert.equal(attribution.attributed, false);
+  assert.equal(attribution.unattributedSavings, true);
+  assert.deepEqual(attribution.aggregateSavings, { turns: 1, toolCalls: -1 });
+  assert.deepEqual(attribution.effectiveSavings, { turns: -2, toolCalls: 2 });
+  assert.deepEqual(attribution.qualifyingMetrics, []);
+  assert.match(measured.observation.benefitEvidence, /efficiency attribution outcome=unattributed/);
+  assert.match(measured.observation.benefitEvidence, /aggregateSavings turns=1 toolCalls=-1/);
+  assert.match(measured.observation.benefitEvidence, /effectiveSavings turns=-2 toolCalls=2/);
+  assert.match(measured.observation.benefitEvidence, /effectiveRounds=1,2/);
+  assert.ok(measured.observation.benefitEvidence.length <= 900);
+
+  const gate = await h.orchestrator.promote({ experimentId: first, confirmation: true }, h.exec);
+  assert.equal(gate.ok, false);
+  assert.equal(gate.reason, 'promotion-gate');
+  assert.equal(gate.decision.kind, 'insufficient-evidence');
+  assert.ok(!events.some((event) => event.type === 'failure-learned'), 'cross-metric savings must not emit failure-learned');
+  assert.equal(h.orchestrator.memory.data.entries.length, 0, 'cross-metric savings must not write local failure memory');
+
+  const reverted = await h.orchestrator.revert({ experimentId: first, reason: 're-measure with same-metric evidence' }, h.exec);
+  assert.equal(reverted.ok, true);
+  assert.equal(h.orchestrator.memory.data.entries.length, 0, 'revert must not turn cross-metric savings into failure memory');
+  const found = h.store.findConclusions({ target: TARGET, applicability: APPLICABILITY, strategyFingerprint: strategyFingerprint(TARGET, STRATEGY) });
+  assert.equal(found.best?.decision, 'insufficient-evidence');
+
+  const again = h.orchestrator.propose({
+    target: TARGET, strategy: STRATEGY, rootCause: ROOT_CAUSE,
+    why: 're-measure the same hypothesis with same-metric evidence',
+    impactScope: ['test'], successMetrics: ['successRate'],
+    benefitModel: { kind: 'workflow' },
+  }, h.exec);
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.equal(again.phase, 'proposed');
+  await startTrial(h, again.experimentId);
+  const measuredAgain = h.orchestrator.measure({
+    experimentId: again.experimentId,
+    observation: measuredObservation({
+      orphanResources: ['none'],
+      taskBenefit: perRoundTaskEvidenceFor(h, again.experimentId, 'attributed'),
+    }),
+  }, h.exec);
+  assert.equal(measuredAgain.ok, true);
+  assert.equal(measuredAgain.decision.kind, 'benefit');
+  assert.equal(measuredAgain.observation.taskBenefit.efficiencyAttribution.outcome, 'attributed');
+  assert.equal(measuredAgain.gates.taskBenefit, true);
+  await h.orchestrator.revert({ experimentId: again.experimentId, reason: 'test complete' }, h.exec);
+});
+
+test('paired task evidence with no efficiency improvement stays no-benefit', async (t) => {
+  const h = await createHarness(t, 'task-rounds-no-improvement');
+  seedFailures(h.store, TARGET, 3);
+  const experimentId = await proposeExperiment(h, { benefitModel: { kind: 'workflow' } });
+  await startTrial(h, experimentId);
+  const measured = h.orchestrator.measure({
+    experimentId,
+    taskId: 'task-rounds-cross-metric',
+    observation: measuredObservation({
+      orphanResources: ['none'],
+      taskBenefit: crossMetricTaskEvidenceFor(h, experimentId, { mode: 'no-improvement' }),
+    }),
+  }, h.exec);
+  assert.equal(measured.ok, true);
+  assert.equal(measured.decision.kind, 'no-benefit');
+  assert.match(measured.decision.reasons.join(' '), /no-improvement/);
+  assert.equal(measured.gates.taskBenefit, false);
+  const attribution = measured.observation.taskBenefit.efficiencyAttribution;
+  assert.equal(attribution.outcome, 'no-improvement');
+  assert.equal(attribution.attributed, false);
+  assert.equal(attribution.unattributedSavings, false);
+  assert.deepEqual(attribution.aggregateSavings, { turns: 0, toolCalls: 0 });
+  assert.deepEqual(attribution.effectiveSavings, { turns: 0, toolCalls: 0 });
+  assert.deepEqual(attribution.qualifyingMetrics, []);
+  assert.match(measured.observation.taskBenefit.issues.join(' '), /did not reduce turns or tool calls/);
+  assert.match(measured.observation.benefitEvidence, /efficiency attribution outcome=no-improvement/);
+  await h.orchestrator.revert({ experimentId, reason: 'test complete' }, h.exec);
+});
+
+test('inconsistent effective rounds are rejected before any observation or decision is written', async (t) => {
+  const events = [];
+  const h = await createHarness(t, 'task-rounds-inconsistent', { config: {
+    eventBridge: { emit: (type, record, payload) => { events.push({ type, learn: payload?.learn }); return { audit: { at: new Date().toISOString() } }; } },
+  } });
+  seedFailures(h.store, TARGET, 3);
+  const experimentId = await proposeExperiment(h, { benefitModel: { kind: 'workflow' } });
+  await startTrial(h, experimentId);
+  const malformed = crossMetricTaskEvidenceFor(h, experimentId);
+  malformed.rounds.candidate[1].round = 1;
+  assert.throws(() => h.orchestrator.measure({
+    experimentId,
+    taskId: 'task-rounds-cross-metric',
+    observation: measuredObservation({
+      orphanResources: ['none'],
+      taskBenefit: malformed,
+    }),
+  }, h.exec), (error) => {
+    assert.equal(error.code, 'E_EVOLUTION_TASK_EVIDENCE');
+    assert.match(error.message, /duplicate round 1/);
+    return true;
+  });
+  const after = h.orchestrator.requireOwned(experimentId, h.exec.agent);
+  assert.equal(after.state, 'trial');
+  assert.equal(after.latestObservation, undefined, 'no observation is written for invalid evidence');
+  assert.equal(after.decision, undefined, 'no decision is written for invalid evidence');
+  assert.equal((after.observations ?? []).length, 0);
+  assert.equal(h.orchestrator.memory.data.entries.length, 0);
+  assert.deepEqual(h.store.findConclusions({ target: TARGET, applicability: APPLICABILITY }).matches, []);
+  assert.ok(!events.some((event) => event.type === 'failure-learned'));
+  await h.orchestrator.revert({ experimentId, reason: 'test complete' }, h.exec);
 });
 
 test('proposal lossKinds propagate to adopted conclusions and canary-passed events', async (t) => {

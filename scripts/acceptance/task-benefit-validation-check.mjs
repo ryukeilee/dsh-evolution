@@ -149,17 +149,63 @@ try {
     applicability: artifact.host,
   };
   const producedVerdict = validateTaskBenefit(artifact, binding);
+  // The early stop leaves the measured artifact incomplete. Build a separate
+  // structurally complete artifact with the same binding fields where the
+  // baseline answered correctly and the candidate is wrong but uses fewer
+  // turns/tool calls: even a faster wrong answer must fail the contract.
+  const completeRuns = Number.isInteger(artifact.runs?.baseline) ? artifact.runs.baseline : 3;
+  const baselinePerRound = { turns: 4, toolCalls: 3 };
+  const candidatePerRound = { turns: 3, toolCalls: 2 };
   const completeWrongArtifact = {
-    ...artifact,
+    schemaVersion: 1,
+    kind: 'paired-real-session',
     complete: true,
-    baseline: { ...artifact.baseline, correct: 3 },
-    candidate: { ...artifact.candidate, correct: 0 },
-    ...(Array.isArray(artifact.rounds?.candidate) ? {
-      rounds: {
-        baseline: artifact.rounds.baseline.map((row) => ({ ...row, correct: true })),
-        candidate: artifact.rounds.candidate.map((row) => ({ ...row, correct: false })),
-      },
-    } : {}),
+    taskId: artifact.taskId,
+    task: { ...artifact.task },
+    candidateHostSha256: artifact.candidateHostSha256,
+    model: artifact.model,
+    host: { ...artifact.host },
+    runs: { baseline: completeRuns, candidate: completeRuns },
+    baseline: {
+      sessions: completeRuns,
+      correct: completeRuns,
+      failures: 0,
+      turns: completeRuns * baselinePerRound.turns,
+      toolCalls: completeRuns * baselinePerRound.toolCalls,
+      tokens: 1000,
+      durationMs: 1000,
+    },
+    candidate: {
+      sessions: completeRuns,
+      correct: 0,
+      failures: 0,
+      turns: completeRuns * candidatePerRound.turns,
+      toolCalls: completeRuns * candidatePerRound.toolCalls,
+      tokens: 1000,
+      durationMs: 1000,
+    },
+    adoption: { sessionsUsingCandidate: 0, sessionsExercised: completeRuns },
+    rounds: {
+      baseline: Array.from({ length: completeRuns }, (_, index) => ({
+        round: index + 1,
+        turns: baselinePerRound.turns,
+        toolCalls: baselinePerRound.toolCalls,
+        correct: true,
+        failures: 0,
+        usedCandidate: false,
+        exercised: false,
+      })),
+      candidate: Array.from({ length: completeRuns }, (_, index) => ({
+        round: index + 1,
+        turns: candidatePerRound.turns,
+        toolCalls: candidatePerRound.toolCalls,
+        correct: false,
+        failures: 0,
+        usedCandidate: false,
+        exercised: true,
+      })),
+    },
+    tokenBasis: artifact.tokenBasis ?? 'model-bill: input + output + cache.read',
   };
   const completeWrongVerdict = validateTaskBenefit(completeWrongArtifact, binding);
   const rawVariants = {
@@ -200,12 +246,29 @@ try {
       savedTurns: artifact.baseline.turns > artifact.candidate.turns,
       savedToolCalls: artifact.baseline.toolCalls > artifact.candidate.toolCalls,
       admission: result.report.admission,
+      earlyStop: result.report.execution ? {
+        state: result.report.execution.state,
+        skippedSessions: result.report.execution.skippedSessions,
+        stopReason: result.report.execution.stopReason,
+        stopDetail: result.report.execution.stopDetail,
+        stopBatch: result.report.execution.stopBatch,
+      } : null,
+      execution: result.report.execution,
       baselineSessions: baselineRows,
       candidateSessions: candidateRows,
     },
     validator: {
       produced: { ok: producedVerdict.ok, benefit: producedVerdict.benefit, issues: producedVerdict.issues },
-      completeWrongCandidate: { ok: completeWrongVerdict.ok, benefit: completeWrongVerdict.benefit, issues: completeWrongVerdict.issues },
+      completeWrongCandidate: {
+        ok: completeWrongVerdict.ok,
+        benefit: completeWrongVerdict.benefit,
+        issues: completeWrongVerdict.issues,
+        complete: completeWrongArtifact.complete,
+        runs: completeWrongArtifact.runs,
+        improved: completeWrongVerdict.artifact?.improved === true,
+        baselineCorrect: completeWrongArtifact.baseline.correct,
+        candidateCorrect: completeWrongArtifact.candidate.correct,
+      },
     },
     structuredVariants: rawVariants,
     intermediateMessage: {
@@ -538,10 +601,19 @@ const answer = evidence.answerMismatch;
 const host = evidence.hostValidation;
 evidence.ok = Boolean(
   answer && answer.producer.ok === false
+    && answer.producer.complete === false
+    && answer.producer.admission?.ok === false
     && answer.producer.candidate.correct === 0
-    && answer.producer.savedTurns === true
+    && answer.producer.candidateSessions.length > 0
+    && answer.producer.candidateSessions.every((row) => row.correct === false)
+    && answer.producer.earlyStop?.skippedSessions > 0
+    && answer.producer.earlyStop?.stopReason === 'efficiency-session-not-compliant'
+    && answer.validator.produced.ok === false
     && answer.validator.produced.benefit === false
+    && answer.validator.completeWrongCandidate.ok === false
     && answer.validator.completeWrongCandidate.benefit === false
+    && answer.validator.completeWrongCandidate.improved === true
+    && answer.validator.completeWrongCandidate.issues.some((issue) => /every session on both sides must answer the task correctly/.test(issue))
     && answer.structuredVariants.equivalentOrder === true
     && Object.entries(answer.structuredVariants).every(([key, value]) => key === 'equivalentOrder' || value === false)
     && answer.intermediateMessage.correct === false

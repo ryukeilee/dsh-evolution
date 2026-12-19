@@ -2521,6 +2521,10 @@ test('efficiency benefit is attributed only to paired rounds where the candidate
     toolCallsSaved: 2,
     attributed: true,
     unattributedSavings: false,
+    aggregateSavings: { turns: 2, toolCalls: 2 },
+    effectiveSavings: { turns: 2, toolCalls: 2 },
+    qualifyingMetrics: ['turns', 'toolCalls'],
+    outcome: 'attributed',
   });
 
   const verdictB = validateTaskBenefit(artifactB, roundBinding(artifactB));
@@ -2553,6 +2557,32 @@ test('tool-form per-round attribution uses usedCandidate, not aggregate adoption
   assert.equal(verdictB.ok, true, verdictB.issues.join('; '));
   assert.equal(verdictB.benefit, false);
   assert.equal(verdictB.artifact.efficiencyAttribution.unattributedSavings, true);
+});
+
+test('efficiency attribution requires the same metric to save in aggregate and on effective rounds', () => {
+  const baseline = [4, 4, 4].map((turns) => roundRow('baseline', turns, 6, { exercised: false, usedCandidate: false }));
+  const candidate = [
+    roundRow('candidate', 5, 4, { exercised: true, usedCandidate: true }),
+    roundRow('candidate', 5, 4, { exercised: true, usedCandidate: true }),
+    roundRow('candidate', 1, 10, { exercised: false, usedCandidate: false }),
+  ];
+  for (const improvement of ['context-policy', 'tool']) {
+    const adoption = improvement === 'context-policy'
+      ? { sessionsUsingCandidate: 0, sessionsExercised: 2 }
+      : { sessionsUsingCandidate: 2, sessionsExercised: 0 };
+    const artifact = roundArtifact({ baseline, candidate, adoption });
+    const verdict = validateTaskBenefit(artifact, roundBinding(artifact, improvement));
+    assert.equal(verdict.ok, true, `${improvement}: ${verdict.issues.join('; ')}`);
+    assert.equal(verdict.benefit, false, improvement);
+    const attribution = verdict.artifact.efficiencyAttribution;
+    assert.equal(attribution.attributed, false, improvement);
+    assert.equal(attribution.unattributedSavings, true, improvement);
+    assert.equal(attribution.outcome, 'unattributed', improvement);
+    assert.deepEqual(attribution.aggregateSavings, { turns: 1, toolCalls: 0 }, improvement);
+    assert.deepEqual(attribution.effectiveSavings, { turns: -2, toolCalls: 4 }, improvement);
+    assert.deepEqual(attribution.qualifyingMetrics, [], improvement);
+    assert.match(verdict.artifact.issues.join(' '), /not observed on rounds where it took effect/, improvement);
+  }
 });
 
 test('per-round rows are validated for shape, duplicate/missing rounds, aggregates and adoption counts', () => {
