@@ -42,7 +42,7 @@ import {
   produceTaskBenefit,
   safeErrorCode,
 } from './task-benefit.mjs';
-import { taskAnswersDigest } from '../../lib/task-answer-contract.js';
+import { normalizeTaskText, taskAnswersDigest } from '../../lib/task-answer-contract.js';
 import {
   classifyExperimentDecision,
   promotionGates,
@@ -448,8 +448,8 @@ function evaluateBinding({ artifact, taskId, scenario, hostSha256, task, files, 
         promptSha256: artifact.task?.promptSha256 ?? null,
         expectSha256: artifact.task?.expectSha256 ?? null,
         answersSha256: artifact.task?.answersSha256 ?? null,
-        expectedPromptSha256: sha(task.prompt),
-        expectedExpectSha256: sha(task.expect),
+        expectedPromptSha256: sha(normalizeTaskText(task.prompt)),
+        expectedExpectSha256: sha(normalizeTaskText(task.expect)),
         expectedAnswersSha256: taskAnswersDigest(answers),
         taskModeDeclared: artifact.task?.mode ?? null,
         taskModeExpected: expectedTaskMode === null ? 'default(efficiency)' : expectedTaskMode,
@@ -877,8 +877,8 @@ async function runScenario(scenario) {
 
     const taskSummary = {
       id: task.id,
-      promptSha256: sha(task.prompt),
-      expectSha256: sha(task.expect),
+      promptSha256: sha(normalizeTaskText(task.prompt)),
+      expectSha256: sha(normalizeTaskText(task.expect)),
       answersSha256: taskAnswersDigest(answers),
     };
     fixtureRecord = {
