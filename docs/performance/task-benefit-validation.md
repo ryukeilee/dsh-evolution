@@ -143,4 +143,3 @@ line 的 candidate 少 5 model calls、5 tool calls、34,376 tokens（约 18.3%�
 - 合成 replay 的延迟、tokens 与调用数来自固定 fixture，真实 Provider latency/tokens 未在合成部分验证。
 - 首次 capped 的真实失败与第二次成功同时保留；重跑通过不消除模型桥接结果变化的风险。
 - 固定混合负载节省为 20.6667%，10× 目标未达成；不应把首批失败局部节省外推到所有任务或整个 Evolution 模块。
-
