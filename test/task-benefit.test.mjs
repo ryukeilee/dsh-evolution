@@ -906,3 +906,227 @@ test('E11 shipped legacy task-benefit artifacts cannot be resubmitted as new eff
     assert.equal(rangeMissing(result.artifact), true, `${file} must not grow new keys`);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Same-metric efficiency attribution
+// ---------------------------------------------------------------------------
+
+const FIVE_ROUND_BASELINE = Array.from({ length: 5 }, (_, index) => ({
+  round: index + 1, turns: 4, toolCalls: 6, correct: true,
+  failures: index === 0 ? 1 : 0, usedCandidate: false, exercised: false,
+}));
+
+function fiveRoundArtifact({
+  improvement = 'context-policy',
+  effective = { turns: 5, toolCalls: 5 },
+  unattended = { turns: 3, toolCalls: 7 },
+  overrides = {},
+} = {}) {
+  const contextPolicy = improvement === 'context-policy';
+  const candidateRounds = Array.from({ length: 5 }, (_, index) => {
+    const on = index < 2;
+    const values = on ? effective : unattended;
+    return {
+      round: index + 1, turns: values.turns, toolCalls: values.toolCalls,
+      correct: true, failures: index === 0 ? 1 : 0,
+      usedCandidate: !contextPolicy && on,
+      exercised: contextPolicy && on,
+    };
+  });
+  const total = (key) => candidateRounds.reduce((sum, row) => sum + row[key], 0);
+  return artifact({
+    baseline: { sessions: 5, correct: 5, failures: 1, turns: 20, toolCalls: 30, tokens: 100000, durationMs: 60000 },
+    candidate: {
+      sessions: 5, correct: 5, failures: 1,
+      turns: total('turns'), toolCalls: total('toolCalls'),
+      tokens: 100000, durationMs: 60000,
+    },
+    adoption: contextPolicy
+      ? { sessionsUsingCandidate: 0, sessionsExercised: 2 }
+      : { sessionsUsingCandidate: 2, sessionsExercised: 0 },
+    rounds: { baseline: FIVE_ROUND_BASELINE.map((row) => ({ ...row })), candidate: candidateRounds },
+    ...overrides,
+  });
+}
+
+test('five-round efficiency attribution requires same-metric aggregate and effective savings', () => {
+  const cases = [
+    {
+      name: 'A effective 5/5, unattended 3/7',
+      effective: { turns: 5, toolCalls: 5 }, unattended: { turns: 3, toolCalls: 7 },
+      benefit: false, outcome: 'unattributed', unattributed: true,
+      aggregateSavings: { turns: 1, toolCalls: -1 },
+      effectiveSavings: { turns: -2, toolCalls: 2 },
+      qualifyingMetrics: [], turnsSaved: 0, toolCallsSaved: 2,
+    },
+    {
+      name: 'B effective 3/7, unattended 5/5',
+      effective: { turns: 3, toolCalls: 7 }, unattended: { turns: 5, toolCalls: 5 },
+      benefit: false, outcome: 'unattributed', unattributed: true,
+      aggregateSavings: { turns: -1, toolCalls: 1 },
+      effectiveSavings: { turns: 2, toolCalls: -2 },
+      qualifyingMetrics: [], turnsSaved: 2, toolCallsSaved: 0,
+    },
+    {
+      name: 'C effective 3/5, unattended 4/6',
+      effective: { turns: 3, toolCalls: 5 }, unattended: { turns: 4, toolCalls: 6 },
+      benefit: true, outcome: 'attributed', unattributed: false,
+      aggregateSavings: { turns: 2, toolCalls: 2 },
+      effectiveSavings: { turns: 2, toolCalls: 2 },
+      qualifyingMetrics: ['turns', 'toolCalls'], turnsSaved: 2, toolCallsSaved: 2,
+    },
+    {
+      name: 'D effective 4/6, unattended 3/5',
+      effective: { turns: 4, toolCalls: 6 }, unattended: { turns: 3, toolCalls: 5 },
+      benefit: false, outcome: 'unattributed', unattributed: true,
+      aggregateSavings: { turns: 3, toolCalls: 3 },
+      effectiveSavings: { turns: 0, toolCalls: 0 },
+      qualifyingMetrics: [], turnsSaved: 0, toolCallsSaved: 0,
+    },
+    {
+      name: 'E no improvement',
+      effective: { turns: 4, toolCalls: 6 }, unattended: { turns: 4, toolCalls: 6 },
+      benefit: false, outcome: 'no-improvement', unattributed: false,
+      aggregateSavings: { turns: 0, toolCalls: 0 },
+      effectiveSavings: { turns: 0, toolCalls: 0 },
+      qualifyingMetrics: [], turnsSaved: 0, toolCallsSaved: 0,
+    },
+    {
+      name: 'F only unattended rounds improved, effective rounds regressed',
+      effective: { turns: 5, toolCalls: 7 }, unattended: { turns: 3, toolCalls: 5 },
+      benefit: false, outcome: 'unattributed', unattributed: true,
+      aggregateSavings: { turns: 1, toolCalls: 1 },
+      effectiveSavings: { turns: -2, toolCalls: -2 },
+      qualifyingMetrics: [], turnsSaved: 0, toolCallsSaved: 0,
+    },
+  ];
+  for (const improvement of ['context-policy', 'tool']) {
+    const binding = improvement === 'context-policy' ? contextPolicy : toolForm;
+    for (const item of cases) {
+      const result = validateTaskBenefit(fiveRoundArtifact({
+        improvement, effective: item.effective, unattended: item.unattended,
+      }), binding);
+      const label = `${improvement} ${item.name}`;
+      assert.equal(result.ok, true, `${label}: ${result.issues.join('; ')}`);
+      assert.equal(result.benefit, item.benefit, label);
+      const attribution = result.artifact.efficiencyAttribution;
+      assert.equal(attribution.outcome, item.outcome, label);
+      assert.equal(attribution.attributed, item.outcome === 'attributed', label);
+      assert.equal(attribution.unattributedSavings, item.unattributed, label);
+      assert.deepEqual(attribution.aggregateSavings, item.aggregateSavings, label);
+      assert.deepEqual(attribution.effectiveSavings, item.effectiveSavings, label);
+      assert.deepEqual(attribution.qualifyingMetrics, item.qualifyingMetrics, label);
+      assert.equal(attribution.turnsSaved, item.turnsSaved, label);
+      assert.equal(attribution.toolCallsSaved, item.toolCallsSaved, label);
+      assert.deepEqual(attribution.effectiveRounds, [1, 2], label);
+      if (item.outcome === 'no-improvement') {
+        assert.match(result.artifact.issues.join(' '), /did not reduce turns or tool calls/, label);
+      } else if (item.outcome === 'unattributed') {
+        assert.match(result.artifact.issues.join(' '), /not observed on rounds where it took effect; efficiency benefit is unattributed/, label);
+        assert.doesNotMatch(result.artifact.issues.join(' '), /did not reduce turns or tool calls/, label);
+      } else {
+        assert.doesNotMatch(result.artifact.issues.join(' '), /did not reduce turns|not observed on rounds/, label);
+      }
+    }
+  }
+});
+
+test('efficiency regression and wrong answers stay distinct for both improvement forms', () => {
+  for (const improvement of ['context-policy', 'tool']) {
+    const binding = improvement === 'context-policy' ? contextPolicy : toolForm;
+    const base = fiveRoundArtifact({
+      improvement,
+      effective: { turns: 3, toolCalls: 5 },
+      unattended: { turns: 4, toolCalls: 6 },
+    });
+    for (const [label, candidate] of [
+      ['tokens', { ...base.candidate, tokens: 200000 }],
+      ['duration', { ...base.candidate, durationMs: 130000 }],
+    ]) {
+      const regression = validateTaskBenefit({ ...base, candidate }, binding);
+      assert.equal(regression.ok, true, `${improvement} ${label} regression: ${regression.issues.join('; ')}`);
+      assert.equal(regression.benefit, false, `${improvement} ${label}`);
+      assert.equal(regression.artifact.regression, true, `${improvement} ${label}`);
+      assert.match(regression.artifact.issues.join(' '), /regressed failures, tokens or wall time/, `${improvement} ${label}`);
+    }
+    const wrong = JSON.parse(JSON.stringify(base));
+    wrong.candidate.correct = 4;
+    wrong.rounds.candidate[0].correct = false;
+    const wrongResult = validateTaskBenefit(wrong, binding);
+    assert.equal(wrongResult.ok, false, improvement);
+    assert.equal(wrongResult.benefit, false, improvement);
+    assert.match(wrongResult.issues.join(' '), /every session on both sides must answer the task correctly/, improvement);
+  }
+});
+
+test('missing rounds and inconsistent per-round evidence stay invalid for both improvement forms', () => {
+  for (const improvement of ['context-policy', 'tool']) {
+    const binding = improvement === 'context-policy' ? contextPolicy : toolForm;
+    const base = fiveRoundArtifact({
+      improvement,
+      effective: { turns: 3, toolCalls: 5 },
+      unattended: { turns: 4, toolCalls: 6 },
+    });
+    const missing = JSON.parse(JSON.stringify(base));
+    delete missing.rounds;
+    const missingResult = validateTaskBenefit(missing, binding);
+    assert.equal(missingResult.ok, false, improvement);
+    assert.equal(missingResult.benefit, false, improvement);
+    assert.match(missingResult.issues.join(' '), /taskBenefit\.rounds is required for efficiency evidence/, improvement);
+    assert.equal(Object.hasOwn(missingResult.artifact, 'efficiencyAttribution'), false, improvement);
+
+    const duplicate = JSON.parse(JSON.stringify(base));
+    duplicate.rounds.candidate[1].round = 1;
+    const duplicateResult = validateTaskBenefit(duplicate, binding);
+    assert.equal(duplicateResult.ok, false, improvement);
+    assert.equal(duplicateResult.benefit, false, improvement);
+    assert.match(duplicateResult.issues.join(' '), /duplicate round 1/, improvement);
+
+    const adoption = JSON.parse(JSON.stringify(base));
+    if (improvement === 'context-policy') adoption.adoption.sessionsExercised = 1;
+    else adoption.adoption.sessionsUsingCandidate = 1;
+    const adoptionResult = validateTaskBenefit(adoption, binding);
+    assert.equal(adoptionResult.ok, false, improvement);
+    assert.equal(adoptionResult.benefit, false, improvement);
+    assert.match(adoptionResult.issues.join(' '), /count must equal taskBenefit\.adoption/, improvement);
+
+    const sumMismatch = JSON.parse(JSON.stringify(base));
+    sumMismatch.rounds.candidate[0].turns += 1;
+    const sumResult = validateTaskBenefit(sumMismatch, binding);
+    assert.equal(sumResult.ok, false, improvement);
+    assert.equal(sumResult.benefit, false, improvement);
+    assert.match(sumResult.issues.join(' '), /rounds\.candidate turns must equal the aggregate/, improvement);
+  }
+});
+
+test('repair artifacts keep qualityBenefit independent of efficiency attribution', () => {
+  const repair = repairArtifact({
+    baseline: { sessions: 5, correct: 0, failures: 0, turns: 20, toolCalls: 30, tokens: 100000, durationMs: 60000 },
+    candidate: { sessions: 5, correct: 5, failures: 0, turns: 25, toolCalls: 35, tokens: 100000, durationMs: 60000 },
+    adoption: { sessionsUsingCandidate: 0, sessionsExercised: 5 },
+    rounds: {
+      baseline: Array.from({ length: 5 }, (_, index) => ({
+        round: index + 1, turns: 4, toolCalls: 6, correct: false, failures: 0,
+        usedCandidate: false, exercised: false,
+      })),
+      candidate: Array.from({ length: 5 }, (_, index) => ({
+        round: index + 1, turns: 5, toolCalls: 7, correct: true, failures: 0,
+        usedCandidate: false, exercised: true,
+      })),
+    },
+  });
+  const result = validateTaskBenefit(repair, contextPolicy);
+  assert.equal(result.ok, true, result.issues.join('; '));
+  assert.equal(result.benefit, true);
+  assert.equal(result.artifact.qualityBenefit, true);
+  assert.equal(result.artifact.improved, false, 'the repair saved no cost');
+  assert.equal(Object.hasOwn(result.artifact, 'efficiencyAttribution'), false);
+
+  const recovered = validateTaskBenefit(repairArtifact({
+    baseline: { ...repairArtifact().baseline, correct: 5 },
+  }), contextPolicy);
+  assert.equal(recovered.ok, true, recovered.issues.join('; '));
+  assert.equal(recovered.benefit, false);
+  assert.equal(recovered.artifact.qualityBenefit, false);
+  assert.match(recovered.artifact.issues.join(' '), /did not reproduce in the baseline/);
+});
