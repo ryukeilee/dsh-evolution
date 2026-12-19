@@ -387,6 +387,49 @@ test('evolution_promote(): a pre-canary cleanup refusal is published as a refusa
   assert.equal(result.reason, 'promotion-cleanup-failed');
 });
 
+test('evolution_promote(): a durable commit refusal is published as a proven-recovery receipt', async (t) => {
+  // The Trial is already disposed and its runtime recovery proved before the
+  // durable promotion write starts. A failure there is terminal
+  // `promotion-failed`, not an unproven cleanup: the registered adapter must
+  // hand Desktop that proved recovery so the task can fail and release the
+  // queue instead of retrying `evolution_revert` on a record that cannot revert.
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'promote-commit-adapter-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const definitions = new Map();
+  const ctx = {
+    dynamicCordisRunner: {
+      snapshot: () => [],
+      define: () => ({}),
+      run: async () => ({ ok: true }),
+      stop: async () => ({ ok: true }),
+      undefine: async () => ({ ok: true }),
+    },
+    tools: { register: (definition) => { definitions.set(definition.name, definition); return definition; } },
+    systemPrompt: { section() {} },
+    on() {},
+    logger: { warn() {} },
+  };
+  const core = apply(ctx, {
+    startupDrift: false,
+    presetDir: root,
+    eventBridgePath: path.join(root, 'events.jsonl'),
+    eventBridgeKey: 'k'.repeat(32),
+    driftStatePath: path.join(root, 'drift.json'),
+    memoryPath: path.join(root, 'memory.json'),
+  });
+  const boom = new Error('Promotion target changed after prepare; rollback unavailable');
+  boom.promotionCommitFailed = true;
+  boom.promotionPhase = 'promotion-failed';
+  boom.promotionRuntimeRecovered = true;
+  core.promote = async () => { throw boom; };
+
+  const result = await definitions.get('evolution_promote').execute({ experimentId: 'exp-adapter', confirmation: true }, {});
+  assert.equal(result.ok, false, 'the tool call is a refusal, not a thrown tool error');
+  assert.equal(result.phase, 'promotion-failed', 'the host sees the terminal kernel phase');
+  assert.equal(result.runtimeRecovered, true, 'the proved recovery lets the host terminalize the task without revert retry');
+  assert.equal(result.reason, 'promotion-commit-failed');
+});
+
 test('promote(): the promotion-cleanup branch keeps the target lock on purpose and releases only the claim', async (t) => {
   const h = await harness(t, 'promotion-cleanup-lock');
   const proposal = h.core.propose(PROPOSAL, h.exec);

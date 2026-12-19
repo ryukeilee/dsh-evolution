@@ -94,6 +94,9 @@ test('a CAS conflict that preserves the journal leaves the externally edited arc
   }
 
   assert.ok(error, 'the promotion was refused');
+  assert.equal(error.promotionCommitFailed, true, 'the refusal carries the terminal commit-failure marker');
+  assert.equal(error.promotionPhase, 'promotion-failed');
+  assert.equal(error.promotionRuntimeRecovered, true, 'the Trial was already disposed and recovery proved');
   assert.equal(injected, true, 'the concurrent edit happened inside the commit window');
   assert.match(error.message, /rollback failed/, 'the refusal still reports the preserved journal');
   assert.equal(await fs.readFile(archive, 'utf8'), external, 'the external edit is preserved byte for byte');
