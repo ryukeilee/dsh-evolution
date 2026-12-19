@@ -20,6 +20,7 @@ import {
   mintTaskId,
   taskChannelPaths,
   transitionTaskState,
+  writeJson,
 } from '../lib/desktop-task-protocol.js';
 
 const GATES = Object.freeze({
@@ -3150,4 +3151,277 @@ test('an ineligible measurement names qualityControl, not runtimeRecovered, and 
   assert.match(state.error.message, /qualityControl/);
   assert.equal(state.error.message.includes('runtimeRecovered'), false);
   assert.equal(kernel.calls.some((call) => call.name === 'evolution_promote'), false);
+});
+
+test('dispose during a paused ready publication leaves no ready document, watcher or interval', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  const ctx = fakeCtx(kernel, plan);
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 37, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const channel = taskChannelPaths(home);
+
+  let releaseRename;
+  const renameGate = new Promise((resolve) => { releaseRename = resolve; });
+  let markEntered;
+  const renameEntered = new Promise((resolve) => { markEntered = resolve; });
+  const originalRename = fsp.rename;
+  const originalWatch = fs.watch;
+  const originalSetInterval = globalThis.setInterval;
+  let paused = false;
+  let watchCalls = 0;
+  let intervalCalls = 0;
+  fsp.rename = async function observedRename(from, to) {
+    if (!paused && to === channel.ready) {
+      paused = true;
+      markEntered();
+      await renameGate;
+    }
+    return originalRename.call(fsp, from, to);
+  };
+  fs.watch = (...args) => {
+    watchCalls += 1;
+    return originalWatch(...args);
+  };
+  globalThis.setInterval = (fn, ms, ...rest) => {
+    if (ms === 37) intervalCalls += 1;
+    return originalSetInterval(fn, ms, ...rest);
+  };
+  try {
+    const starting = host.start();
+    await renameEntered;
+    await host.dispose();
+    releaseRename();
+    await starting;
+  } finally {
+    fsp.rename = originalRename;
+    fs.watch = originalWatch;
+    globalThis.setInterval = originalSetInterval;
+    if (!paused) releaseRename();
+  }
+
+  await assert.rejects(fsp.readFile(channel.ready), { code: 'ENOENT' });
+  assert.equal(watchCalls, 0, 'a stopped start must not create an inbox watcher');
+  assert.equal(intervalCalls, 0, 'a stopped start must not create a scan interval');
+
+  const taskId = await submit(home, plan);
+  const successorKernel = fakeKernel({ facts: factsWriter(home) });
+  const successorCtx = fakeCtx(successorKernel, plan);
+  const successor = createDesktopTaskHost(successorCtx, { dshHome: home, scanIntervalMs: 0, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, successor);
+  await successor.start();
+  await approveWhenWaiting(home, taskId);
+  const stable = await waitForState(home, taskId, (value) => value.phase === 'stable');
+  assert.equal(stable.phase, 'stable');
+});
+
+test('concurrent starts elect one ready owner and a non-owner dispose preserves that ready', async (t) => {
+  const home = temporary(t);
+  const channel = taskChannelPaths(home);
+  let entered = 0;
+  let markBoth;
+  const bothEntered = new Promise((resolve) => { markBoth = resolve; });
+  let releaseLoader;
+  const loaderGate = new Promise((resolve) => { releaseLoader = resolve; });
+  const loaderCtx = (plan) => {
+    const ctx = fakeCtx(fakeKernel(), plan);
+    ctx.get = (name) => name === 'loader' ? {
+      await: async () => {
+        entered += 1;
+        if (entered === 2) markBoth();
+        await loaderGate;
+      },
+    } : null;
+    return ctx;
+  };
+  const planA = planFor(mintTaskId());
+  const planB = planFor(mintTaskId());
+  const hostA = createDesktopTaskHost(loaderCtx(planA), { dshHome: home, scanIntervalMs: 37, settlePollMs: 1 });
+  const hostB = createDesktopTaskHost(loaderCtx(planB), { dshHome: home, scanIntervalMs: 37, settlePollMs: 1 });
+  stopHost(t, hostA);
+  stopHost(t, hostB);
+
+  const originalWatch = fs.watch;
+  const originalSetInterval = globalThis.setInterval;
+  let watchCalls = 0;
+  let intervalCalls = 0;
+  fs.watch = (...args) => {
+    watchCalls += 1;
+    return originalWatch(...args);
+  };
+  globalThis.setInterval = (fn, ms, ...rest) => {
+    if (ms === 37) intervalCalls += 1;
+    return originalSetInterval(fn, ms, ...rest);
+  };
+  try {
+    const startingA = hostA.start();
+    const startingB = hostB.start();
+    await bothEntered;
+    releaseLoader();
+    await Promise.all([startingA, startingB]);
+  } finally {
+    fs.watch = originalWatch;
+    globalThis.setInterval = originalSetInterval;
+  }
+
+  const ready = JSON.parse(await fsp.readFile(channel.ready, 'utf8'));
+  assert.equal([hostA, hostB].filter((host) => host.instanceId === ready.instanceId).length, 1,
+    'the ready document must belong to exactly one started instance');
+  assert.equal(watchCalls, 1, 'only the ready owner creates an inbox watcher');
+  assert.equal(intervalCalls, 1, 'only the ready owner creates a scan interval');
+  const owner = hostA.instanceId === ready.instanceId ? hostA : hostB;
+  const nonOwner = owner === hostA ? hostB : hostA;
+  assert.equal(nonOwner.foreignHost()?.instanceId, ready.instanceId);
+  assert.equal(owner.foreignHost(), null);
+
+  await nonOwner.dispose();
+  assert.deepEqual(JSON.parse(await fsp.readFile(channel.ready, 'utf8')), ready,
+    'disposing the non-owner must leave the live ready document untouched');
+  await owner.dispose();
+  await assert.rejects(fsp.readFile(channel.ready), { code: 'ENOENT' });
+});
+
+test('dispose removes only a ready document owned by the disposing instance', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const channel = taskChannelPaths(home);
+  const host = createDesktopTaskHost(fakeCtx(fakeKernel(), plan), { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, host);
+  await host.start();
+  const ready = JSON.parse(await fsp.readFile(channel.ready, 'utf8'));
+  assert.equal(ready.instanceId, host.instanceId);
+  const foreign = { ...ready, instanceId: 'another-live-owner', pid: process.pid };
+  await writeJson(channel.ready, foreign);
+  await host.dispose();
+  assert.deepEqual(JSON.parse(await fsp.readFile(channel.ready, 'utf8')), foreign,
+    'a stale ownsReady flag must not delete another live owner\'s ready');
+});
+
+test('a stop request before a queued task runs leaves it pending for the successor', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  const ctx = fakeCtx(kernel, plan);
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const originalWatch = fs.watch;
+  fs.watch = () => ({ on() {}, close() {} });
+  try { await host.start(); } finally { fs.watch = originalWatch; }
+  await host.kick();
+
+  const taskId = await submit(home, plan);
+  const channel = taskChannelPaths(home);
+  const queued = host.kick();
+  const disposing = host.dispose();
+  await Promise.all([queued, disposing]);
+
+  await assert.rejects(fsp.readFile(path.join(channel.state, `${taskId}.json`)), { code: 'ENOENT' });
+  await assert.rejects(fsp.readFile(path.join(channel.claims, `${taskId}.lock`)), { code: 'ENOENT' });
+  assert.equal(ctx.created.length, 0, 'a stopped host must not create an agent for a queued task');
+  assert.equal(kernel.calls.length, 0);
+
+  const successorKernel = fakeKernel({ facts: factsWriter(home) });
+  const successorCtx = fakeCtx(successorKernel, plan);
+  const successor = createDesktopTaskHost(successorCtx, { dshHome: home, scanIntervalMs: 0, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, successor);
+  await successor.start();
+  await approveWhenWaiting(home, taskId);
+  const stable = await waitForState(home, taskId, (value) => value.phase === 'stable');
+  assert.equal(stable.phase, 'stable');
+});
+
+test('a stop request during the pending scan does not claim the task', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  const ctx = fakeCtx(kernel, plan);
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const originalWatch = fs.watch;
+  fs.watch = () => ({ on() {}, close() {} });
+  try { await host.start(); } finally { fs.watch = originalWatch; }
+  await host.kick();
+
+  const taskId = await submit(home, plan);
+  const channel = taskChannelPaths(home);
+  const inboxFile = path.join(channel.inbox, `${taskId}.json`);
+  const originalReadFile = fsp.readFile;
+  let releaseRead;
+  const readGate = new Promise((resolve) => { releaseRead = resolve; });
+  let markReadEntered;
+  const readEntered = new Promise((resolve) => { markReadEntered = resolve; });
+  let paused = false;
+  fsp.readFile = async function observedReadFile(file, ...args) {
+    if (!paused && file === inboxFile) {
+      paused = true;
+      markReadEntered();
+      await readGate;
+    }
+    return originalReadFile.call(this, file, ...args);
+  };
+  try {
+    const pumping = host.kick();
+    await readEntered;
+    const disposing = host.dispose();
+    releaseRead();
+    await Promise.all([pumping, disposing]);
+  } finally {
+    fsp.readFile = originalReadFile;
+    if (!paused) releaseRead();
+  }
+
+  await assert.rejects(fsp.readFile(path.join(channel.state, `${taskId}.json`)), { code: 'ENOENT' });
+  await assert.rejects(fsp.readFile(path.join(channel.claims, `${taskId}.lock`)), { code: 'ENOENT' });
+  assert.equal(ctx.created.length, 0, 'a stopped scan must not create an agent for the pending task');
+  assert.equal(kernel.calls.length, 0);
+
+  const successorKernel = fakeKernel({ facts: factsWriter(home) });
+  const successorCtx = fakeCtx(successorKernel, plan);
+  const successor = createDesktopTaskHost(successorCtx, { dshHome: home, scanIntervalMs: 0, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, successor);
+  await successor.start();
+  await approveWhenWaiting(home, taskId);
+  const stable = await waitForState(home, taskId, (value) => value.phase === 'stable');
+  assert.equal(stable.phase, 'stable');
+});
+
+test('a stop request while the previous task finishes does not start the queued task', async (t) => {
+  const home = temporary(t);
+  const planA = planFor(mintTaskId());
+  const planB = planFor(mintTaskId());
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  const ctx = fakeCtx(kernel, planA);
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const originalWatch = fs.watch;
+  fs.watch = () => ({ on() {}, close() {} });
+  try { await host.start(); } finally { fs.watch = originalWatch; }
+
+  const taskA = await submit(home, planA);
+  void host.kick();
+  await waitForState(home, taskA, (value) => value.phase === 'awaiting-owner-confirmation');
+  const taskB = await submit(home, planB);
+  const channel = taskChannelPaths(home);
+  const queuedKick = host.kick();
+  const disposing = host.dispose();
+  await Promise.all([queuedKick, disposing]);
+
+  const interruptedA = await waitForState(home, taskA, (value) => value.phase === 'interrupted');
+  assert.equal(interruptedA.error.code, 'E_DESKTOP_HOST_STOPPED');
+  assert.equal(kernel.state.reverts, 1, 'the accepted task keeps its bounded shutdown revert cleanup');
+  assert.deepEqual(ctx.created.map((entry) => entry.sessionId), [`desktop-task-${taskA}`],
+    'only the accepted task gets an agent identity');
+  await assert.rejects(fsp.readFile(path.join(channel.claims, `${taskA}.lock`)), { code: 'ENOENT' });
+  await assert.rejects(fsp.readFile(path.join(channel.state, `${taskB}.json`)), { code: 'ENOENT' });
+  await assert.rejects(fsp.readFile(path.join(channel.claims, `${taskB}.lock`)), { code: 'ENOENT' });
+
+  const successorKernel = fakeKernel({ facts: factsWriter(home) });
+  const successorCtx = fakeCtx(successorKernel, planB);
+  const successor = createDesktopTaskHost(successorCtx, { dshHome: home, scanIntervalMs: 0, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, successor);
+  await successor.start();
+  await approveWhenWaiting(home, taskB);
+  const stableB = await waitForState(home, taskB, (value) => value.phase === 'stable');
+  assert.equal(stableB.phase, 'stable');
 });
