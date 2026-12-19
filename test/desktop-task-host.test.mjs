@@ -11,6 +11,7 @@ import { assertTaskEvidenceModeBinding, createDesktopTaskHost, losslessCanonical
 import { validateTaskBenefit } from '../lib/orchestrator.js';
 import { normalizeCanaryVerification } from '../lib/canary-verification.js';
 import { taskAnswersDigest } from '../lib/task-answer-contract.js';
+import { buildTaskBenefitArtifact, normalizeTask } from '../scripts/acceptance/task-benefit.mjs';
 import { isVerificationCall } from '../lib/verification-call.js';
 import {
   PROTOCOL_VERSION,
@@ -2923,6 +2924,96 @@ test('a multi-check context policy verifies every file after the Trial mount and
   assert.equal(confirmed.args.canaryVerification.checks.length, 3);
   assert.equal(confirmed.args.canaryVerification.observations, 2);
   assert.equal(readTool.reads.filter((file) => file === 'b.txt').length >= 3, true, 'b.txt is checked at baseline, Trial and canary');
+});
+
+function taskEvidenceArtifact({ taskId, candidateHost, task }) {
+  const baseline = [1, 2, 3].map((round) => ({
+    label: `baseline-${round}`, side: 'baseline', correct: true, exercised: true, usedCandidate: false,
+    turns: 9, toolCalls: 6, failures: 0, tokens: 1000, durationMs: 1000,
+  }));
+  const candidate = [1, 2, 3].map((round) => ({
+    label: `candidate-${round}`, side: 'candidate', correct: true, exercised: true, usedCandidate: false,
+    turns: 6, toolCalls: 3, failures: 0, tokens: 1000, durationMs: 1000,
+  }));
+  return buildTaskBenefitArtifact({
+    taskId,
+    task,
+    candidateHost,
+    model: 'test/model',
+    host: { dsh: '0.2.2-rc.3', cordis: '4.1.0' },
+    runs: 3,
+    baseline,
+    candidate,
+    adoption: { sessionsUsingCandidate: 0, sessionsExercised: 3 },
+  });
+}
+
+test('task evidence matches the plan after shared task text normalization', async (t) => {
+  for (const [label, prompt, expect] of [
+    ['plain', 'Count letters.', '3'],
+    ['trailing newline', 'Count letters.\n', '3'],
+    ['surrounding spaces', '  Count letters.  ', ' 3 '],
+    ['CRLF', '\r\nCount letters.\r\n', '\t3\r\n'],
+  ]) {
+    const home = temporary(t);
+    const fixture = contextPlanFor();
+    const declared = fixture.plan.verification.task;
+    declared.prompt = prompt;
+    declared.expect = expect;
+    const kernel = fakeKernel({ facts: factsWriter(home) });
+    const readTool = { execute: async () => ({
+      path: '/tmp/long.json', offset: 1,
+      lines: [{ number: 1, text: kernel.state.candidateVisible ? 'FULL-LINE' : 'truncated' }],
+      totalLines: 1,
+    }) };
+    const ctx = fakeCtx(kernel, fixture.plan, { read: readTool });
+    const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+    stopHost(t, host);
+    const taskId = await submit(home, fixture);
+    const task = normalizeTask({ id: declared.id, prompt, expect });
+    const artifact = taskEvidenceArtifact({ taskId, candidateHost: fixture.host, task });
+    const directory = taskChannelPaths(home).taskEvidence;
+    await fsp.mkdir(directory, { recursive: true });
+    await fsp.writeFile(path.join(directory, `${taskId}.json`), `${JSON.stringify(artifact)}\n`, { mode: 0o600 });
+    await host.start();
+    const state = await waitForState(home, taskId, (value) => value.phase === 'awaiting-owner-confirmation' || value.phase === 'failed' || value.phase === 'interrupted');
+    assert.equal(state.error ?? null, null, `${label}: ${state.error?.code ?? ''} ${state.error?.message ?? ''}`);
+    assert.equal(state.phase, 'awaiting-owner-confirmation', label);
+    assert.equal(kernel.calls.some((call) => call.name === 'evolution_measure'), true, `${label} must enter measurement`);
+  }
+});
+
+test('task evidence for a changed prompt or expect body is still rejected', async (t) => {
+  for (const [field, changedPrompt, changedExpect] of [
+    ['prompt', 'Count letters!', '3'],
+    ['expect', 'Count letters.', '4'],
+  ]) {
+    const home = temporary(t);
+    const fixture = contextPlanFor();
+    const declared = fixture.plan.verification.task;
+    declared.prompt = 'Count letters.\n';
+    declared.expect = '3';
+    const kernel = fakeKernel({ facts: factsWriter(home) });
+    const readTool = { execute: async () => ({
+      path: '/tmp/long.json', offset: 1,
+      lines: [{ number: 1, text: kernel.state.candidateVisible ? 'FULL-LINE' : 'truncated' }],
+      totalLines: 1,
+    }) };
+    const ctx = fakeCtx(kernel, fixture.plan, { read: readTool });
+    const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+    stopHost(t, host);
+    const taskId = await submit(home, fixture);
+    const task = normalizeTask({ id: declared.id, prompt: changedPrompt, expect: changedExpect });
+    const artifact = taskEvidenceArtifact({ taskId, candidateHost: fixture.host, task });
+    const directory = taskChannelPaths(home).taskEvidence;
+    await fsp.mkdir(directory, { recursive: true });
+    await fsp.writeFile(path.join(directory, `${taskId}.json`), `${JSON.stringify(artifact)}\n`, { mode: 0o600 });
+    await host.start();
+    const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
+    assert.equal(state.error.code, 'E_DESKTOP_TASK_EVIDENCE_MISMATCH', field);
+    assert.match(state.error.message, new RegExp(field), field);
+    assert.equal(kernel.calls.some((call) => call.name === 'evolution_measure'), false);
+  }
 });
 
 test('task evidence must carry the structured answer contract digest the plan declared', async (t) => {

@@ -414,3 +414,45 @@ test('E8: repair mode is declared on the plan and only relaxes context-policy wo
     assert.ok(result.issues.some((i) => i.includes('candidateName must match verification.targetTool')));
   }
 });
+
+test('task prompt and expect are validated after trimming surrounding whitespace', () => {
+  const host = 'return { name: "ctx", inject: ["tools"], apply() {} };';
+  const requestFor = (prompt, expect) => ({
+    schemaVersion: SCHEMA_VERSION,
+    protocol: PROTOCOL_VERSION,
+    taskId: mintTaskId(),
+    createdAt: new Date().toISOString(),
+    requester: { profile: 'acp' },
+    plan: {
+      proposal: {
+        why: 'w', target: 'plugin:ctx', impactScope: ['s'], successMetrics: ['m'],
+        improvement: 'context-policy', benefitModel: { kind: 'workflow' },
+      },
+      composition: { name: 'ctx', purpose: 'p', code: { host } },
+      verification: {
+        observations: 2,
+        task: { id: 'count-letters', prompt, expect, runs: 3 },
+        functionalCheck: { tool: 'read', arguments: { path: '/tmp/x' }, expected: 'ok' },
+      },
+      requestedTargetProfiles: ['acp'],
+    },
+  });
+  for (const [prompt, expect] of [
+    ['Count letters.', '3'],
+    ['Count letters.\n', '3'],
+    ['  Count letters.  ', ' 3 '],
+    ['\r\nCount letters.\r\n', '\t3\r\n'],
+  ]) {
+    const result = validateTaskRequest(requestFor(prompt, expect));
+    assert.equal(result.ok, true, `${JSON.stringify(prompt)} / ${JSON.stringify(expect)}: ${(result.issues ?? []).join('; ')}`);
+  }
+  for (const [field, prompt, expect] of [
+    ['prompt', ' \n\t\r ', '3'],
+    ['expect', 'Count letters.', ' \r\n\t '],
+  ]) {
+    const result = validateTaskRequest(requestFor(prompt, expect));
+    assert.equal(result.ok, false, `whitespace-only ${field} must be rejected`);
+    assert.ok(result.issues.some((issue) => issue.includes(`task.${field}`) && issue.includes('must not be empty')),
+      `expected an empty-${field} issue, got ${result.issues.join('; ')}`);
+  }
+});

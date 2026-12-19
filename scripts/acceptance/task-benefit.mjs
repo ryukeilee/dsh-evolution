@@ -51,6 +51,7 @@ import { DEFAULT_BRIDGE_MODEL, runPilotIsolationPreflight, startModelBridge, usa
 import {
   answerMatches as contractAnswerMatches,
   normalizeTaskAnswers,
+  normalizeTaskText,
   parseExpectTokens,
   taskAnswersDigest,
 } from '../../lib/task-answer-contract.js';
@@ -72,9 +73,9 @@ export function normalizeTask(task) {
   if (!task || typeof task !== 'object' || Array.isArray(task)) throw new Error('task must be an object');
   const id = typeof task.id === 'string' ? task.id.trim() : '';
   if (!SCENARIO_ID.test(id)) throw new Error('task.id must match ^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$');
-  const prompt = typeof task.prompt === 'string' ? task.prompt.trim() : '';
+  const prompt = normalizeTaskText(task.prompt);
   if (!prompt || prompt.length > MAX_PROMPT) throw new Error(`task.prompt must be 1-${MAX_PROMPT} characters`);
-  const expect = typeof task.expect === 'string' ? task.expect.trim() : '';
+  const expect = normalizeTaskText(task.expect);
   if (!expect || expect.length > MAX_EXPECT) throw new Error(`task.expect must be 1-${MAX_EXPECT} characters`);
   const tokens = parseExpectTokens(expect);
   if (tokens.length === 0) throw new Error('task.expect declares no expected value');
@@ -1085,8 +1086,8 @@ export function buildTaskBenefitArtifact({ taskId, task, candidateHost, model, h
     taskId,
     task: {
       id: task.id,
-      promptSha256: sha256(task.prompt),
-      expectSha256: sha256(task.expect),
+      promptSha256: sha256(normalizeTaskText(task.prompt)),
+      expectSha256: sha256(normalizeTaskText(task.expect)),
       ...(task.answers ? { answersSha256: taskAnswersDigest(task.answers) } : {}),
       mode: task.mode,
     },
@@ -1906,8 +1907,8 @@ export async function produceTaskBenefit(options = {}) {
     taskId,
     task: {
       id: task.id,
-      promptSha256: sha256(task.prompt),
-      expectSha256: sha256(task.expect),
+      promptSha256: sha256(normalizeTaskText(task.prompt)),
+      expectSha256: sha256(normalizeTaskText(task.expect)),
       ...(task.answers ? { answersSha256: taskAnswersDigest(task.answers) } : {}),
     },
     candidateHostSha256: sha256(candidateHost),

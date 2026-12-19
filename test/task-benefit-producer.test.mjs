@@ -3,6 +3,7 @@
 // (correctness, exercise, aggregation, binding) and the negative shapes that
 // must stay rejected; they do not call a real model.
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -76,6 +77,45 @@ test('the task definition and expected values are bounded before any session run
   assert.throws(() => normalizeTask({ id: 'ok', prompt: '', expect: 'e' }), /task\.prompt/);
   assert.equal(answerMatches('values: sentinel-a and sentinel-b', ['sentinel-a', 'sentinel-b']), true);
   assert.equal(answerMatches('values: sentinel-a', ['sentinel-a', 'sentinel-b']), false);
+});
+
+test('task prompt and expect bind the trimmed text across producer artifacts', () => {
+  const sha = (value) => crypto.createHash('sha256').update(value).digest('hex');
+  const host = 'return { name: "count-letters", inject: ["tools"], apply() {} };';
+  const baseline = [1, 2, 3].map((round) => ({
+    label: `baseline-${round}`, side: 'baseline', correct: true, exercised: true, usedCandidate: false,
+    turns: 9, toolCalls: 6, failures: 0, tokens: 1000, durationMs: 1000,
+  }));
+  const candidate = [1, 2, 3].map((round) => ({
+    label: `candidate-${round}`, side: 'candidate', correct: true, exercised: true, usedCandidate: false,
+    turns: 6, toolCalls: 3, failures: 0, tokens: 1000, durationMs: 1000,
+  }));
+  const artifactFor = (task) => buildTaskBenefitArtifact({
+    taskId: 'task-count-letters', task, candidateHost: host, model: 'test/model',
+    host: { dsh: '0.2.2-rc.3', cordis: '4.1.0' }, runs: 3, baseline, candidate,
+    adoption: { sessionsUsingCandidate: 0, sessionsExercised: 3 },
+  });
+  const plain = normalizeTask({ id: 'count-letters', prompt: 'Count letters.', expect: '3' });
+  const plainArtifact = artifactFor(plain);
+  assert.equal(plainArtifact.task.promptSha256, sha('Count letters.'));
+  assert.equal(plainArtifact.task.expectSha256, sha('3'));
+  for (const [prompt, expect] of [
+    ['Count letters.\n', '3'],
+    ['  Count letters.  ', ' 3 '],
+    ['\r\nCount letters.\r\n', '\t3\r\n'],
+  ]) {
+    const task = normalizeTask({ id: 'count-letters', prompt, expect });
+    assert.deepEqual(task, plain, `normalized task for ${JSON.stringify(prompt)}`);
+    assert.deepEqual(artifactFor(task).task, plainArtifact.task);
+    assert.deepEqual(artifactFor({ ...plain, prompt, expect }).task, plainArtifact.task,
+      'direct artifact construction applies the same normalization');
+  }
+  assert.throws(() => normalizeTask({ id: 'count-letters', prompt: ' \n\t\r ', expect: '3' }), /task\.prompt/);
+  assert.throws(() => normalizeTask({ id: 'count-letters', prompt: 'Count letters.', expect: ' \r\n\t ' }), /task\.expect/);
+  const changed = normalizeTask({ id: 'count-letters', prompt: 'Count letters!', expect: '3' });
+  assert.notEqual(artifactFor(changed).task.promptSha256, plainArtifact.task.promptSha256);
+  const changedExpect = normalizeTask({ id: 'count-letters', prompt: 'Count letters.', expect: '4' });
+  assert.notEqual(artifactFor(changedExpect).task.expectSha256, plainArtifact.task.expectSha256);
 });
 
 test('a structured answer contract matches the exact filename-to-value mapping only', () => {
