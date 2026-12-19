@@ -28,7 +28,10 @@
  *    `--real-capped`, or the default path
  *    `docs/performance/task-benefit-validation-real-20261220.json`). Missing
  *    or incomplete real evidence is marked `unverified`; it is never replaced
- *    by synthetic numbers.
+ *    by synthetic numbers. When `artifact.attempts.perSession` is present,
+ *    real-evidence usage totals include every attempt (including voided retry
+ *    attempts) and report `basis: "attempt-inclusive"`; otherwise retained
+ *    session rows are used and labeled accordingly.
  *
  * Synthetic vs real boundary
  * --------------------------
@@ -43,13 +46,18 @@
  *   node scripts/benchmarks/task-benefit-validation.mjs \
  *     --baseline 1e1f33d0486d18e6639ab46d4bedba059d7ee863 \
  *     --out docs/performance/task-benefit-validation-synthetic-20261220.json \
- *     [--rounds 5] [--baseline-tree <dir>] \
+ *     [--samples <path.jsonl>] [--rounds 5] [--baseline-tree <dir>] \
  *     [--real-line <path>] [--real-capped <path>]
+ *
+ * Optional `--samples <path.jsonl>` writes one JSON sample per line: every
+ * replay case/round/executor side, every accuracy case/form/side, plus one
+ * summary sample each for mixedWorkload, differential and real evidence.
+ * Omitting --samples leaves the --out behavior unchanged.
  *
  * The default baseline tree is extracted from git archive into os.tmpdir() and
  * removed on exit. The script does not touch the work tree, network or any
- * formal DSH_HOME; it only reads git/repo files and writes --out (plus its own
- * temporary baseline extraction).
+ * formal DSH_HOME; it only reads git/repo files and writes --out, optional
+ * --samples, plus its own temporary baseline extraction.
  *
  * Exit code: 0 only when replay, mixedWorkload, accuracy and differential
  * assertions all pass, and (when real evidence is provided) the real evidence
@@ -89,6 +97,7 @@ const options = {
   baselineTree: null,
   realLine: null,
   realCapped: null,
+  samples: null,
 };
 function takeValue(index, name) {
   const value = argv[index + 1];
@@ -124,6 +133,10 @@ for (let index = 0; index < argv.length; index += 1) {
     const [value, next] = takeValue(index, '--real-capped');
     if (value !== null) options.realCapped = value;
     index = next;
+  } else if (arg === '--samples') {
+    const [value, next] = takeValue(index, '--samples');
+    if (value !== null) options.samples = value;
+    index = next;
   } else {
     cliErrors.push(`unknown argument: ${arg}`);
   }
@@ -136,11 +149,12 @@ if (typeof options.baseline !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}
   cliErrors.push('--baseline must be a git revision');
 }
 if (cliErrors.length > 0) {
-  console.error('Usage: node scripts/benchmarks/task-benefit-validation.mjs --baseline <commit> --out <raw.json> [--rounds 5] [--baseline-tree <dir>] [--real-line <path>] [--real-capped <path>]');
+  console.error('Usage: node scripts/benchmarks/task-benefit-validation.mjs --baseline <commit> --out <raw.json> [--samples <path.jsonl>] [--rounds 5] [--baseline-tree <dir>] [--real-line <path>] [--real-capped <path>]');
   for (const error of cliErrors) console.error(`error: ${error}`);
   process.exit(1);
 }
 const outPath = path.resolve(options.out);
+const samplesPath = options.samples ? path.resolve(options.samples) : null;
 
 // ---------------------------------------------------------------------------
 // Small shared helpers
@@ -561,6 +575,7 @@ async function runReplay({ baselineTB, candidateTB, fixture, rounds }) {
   const roundOrders = Array.from({ length: rounds }, (_, round) => (round % 2 === 0 ? ['baseline', 'candidate'] : ['candidate', 'baseline']));
   const caseResults = [];
   const replayAssertions = [];
+  const replaySamples = [];
 
   for (const caseSpec of cases) {
     const perRound = [];
@@ -597,6 +612,35 @@ async function runReplay({ baselineTB, candidateTB, fixture, rounds }) {
           if (firstCandidate === null) firstCandidate = summary;
           wallSamples.candidate.push(rawResult.wallMs);
         }
+        const roundSideSummary = roundData[executorSide];
+        replaySamples.push({
+          kind: 'replay-sample',
+          caseId: caseSpec.id,
+          round: round + 1,
+          order,
+          orderLabel: order.join('->'),
+          side: executorSide,
+          mode: caseSpec.mode,
+          runs: caseSpec.runs,
+          concurrency: caseSpec.concurrency ?? 2,
+          serial: caseSpec.serial === true,
+          executedSessions: roundSideSummary.executedSessions,
+          skippedSessions: roundSideSummary.skippedSessions,
+          sessionAttempts: roundSideSummary.sessionAttempts,
+          retriedSessions: roundSideSummary.retriedSessions,
+          retryAttempts: roundSideSummary.retryAttempts,
+          modelCalls: roundSideSummary.modelCalls,
+          toolCalls: roundSideSummary.toolCalls,
+          tokens: roundSideSummary.tokens,
+          admission: clone(roundSideSummary.admission),
+          execution: clone(roundSideSummary.execution),
+          stopReason: roundSideSummary.execution.stopReason,
+          stopDetail: roundSideSummary.execution.stopDetail,
+          stopBatch: clone(roundSideSummary.execution.stopBatch),
+          schedulerHarnessWallMs: roundSideSummary.schedulerHarnessWallMs.medianMs,
+          durationMs: clone(roundSideSummary.durationMs),
+          voidReasons: clone(roundSideSummary.voidReasons),
+        });
       }
       const stripped = {};
       for (const side of ['baseline', 'candidate']) {
@@ -857,6 +901,7 @@ async function runReplay({ baselineTB, candidateTB, fixture, rounds }) {
       schedulerHarnessWallMs: 'non-model harness elapsed time across rounds',
     },
     unverified: ['real-provider-latency', 'real-model-token-usage'],
+    samples: replaySamples,
     pass,
   };
 }
@@ -1578,6 +1623,85 @@ function summarizeRealSideFromRows(rows) {
   };
 }
 
+function summarizeRealAttempts(raw, side) {
+  const perSession = raw?.artifact?.attempts?.perSession;
+  if (!Array.isArray(perSession)) return null;
+  const attempts = [];
+  let sessionEntries = 0;
+  for (const session of perSession) {
+    if (!session || session.side !== side) continue;
+    sessionEntries += 1;
+    const list = Array.isArray(session.attempts) ? session.attempts : [];
+    for (const attempt of list) {
+      if (attempt && typeof attempt === 'object') attempts.push(attempt);
+    }
+  }
+  const sum = (key) => attempts.reduce((total, attempt) => total + (Number.isFinite(attempt?.[key]) ? attempt[key] : 0), 0);
+  return {
+    sessionEntries,
+    attemptsCount: attempts.length,
+    voidedAttempts: attempts.filter((attempt) => attempt?.voided === true).length,
+    modelCalls: sum('turns'),
+    toolCalls: sum('toolCalls'),
+    tokens: sum('tokens'),
+    attemptDurationMs: percentileSummary(attempts.map((attempt) => attempt?.durationMs)),
+  };
+}
+
+function summarizeRealSide({ side, rows, raw }) {
+  let base = null;
+  let baseSource = 'retained-sessions-only';
+  if (rows !== null) {
+    base = summarizeRealSideFromRows(rows);
+  } else if (raw.totals?.[side] || raw.artifact?.[side]) {
+    base = (raw.totals?.[side] ? summarizeRealSideFromTotals(raw.totals[side]) : null)
+      ?? summarizeRealSideFromTotals(raw.artifact?.[side]);
+    baseSource = 'aggregate-fallback-no-session-rows';
+  } else {
+    base = {
+      sessions: null,
+      correct: null,
+      modelCalls: null,
+      toolCalls: null,
+      tokens: null,
+      durationMs: percentileSummary([]),
+    };
+    baseSource = 'unavailable';
+  }
+  const attemptSummary = summarizeRealAttempts(raw, side);
+  if (attemptSummary !== null) {
+    const retainedSessions = base.sessions ?? attemptSummary.sessionEntries;
+    return {
+      ...base,
+      sessions: retainedSessions,
+      correct: base.correct,
+      sessionAttempts: attemptSummary.attemptsCount,
+      retryAttempts: Math.max(0, attemptSummary.attemptsCount - (retainedSessions ?? 0)),
+      voidedAttempts: attemptSummary.voidedAttempts,
+      // Attempt-inclusive actual usage: voided retry attempts also consumed real
+      // model turns, tool calls and tokens, so they must stay in the totals.
+      modelCalls: attemptSummary.modelCalls,
+      toolCalls: attemptSummary.toolCalls,
+      tokens: attemptSummary.tokens,
+      // Retained session duration stays on executed session rows; voided
+      // attempts have their own distribution below.
+      durationMs: base.durationMs,
+      attemptDurationMs: attemptSummary.attemptDurationMs,
+      basis: 'attempt-inclusive',
+      attemptLogPresent: true,
+    };
+  }
+  return {
+    ...base,
+    sessionAttempts: null,
+    retryAttempts: null,
+    voidedAttempts: null,
+    attemptDurationMs: null,
+    basis: baseSource,
+    attemptLogPresent: false,
+  };
+}
+
 function summarizeRealSideFromTotals(side) {
   if (!side || typeof side !== 'object') return null;
   const duration = side.durationMs;
@@ -1618,6 +1742,8 @@ function summarizeRealScenario(name, raw, source) {
       available: false,
       missing: [`scenarios.${name}`],
       unverifiedItems: [`real-model ${name} scenario missing (sessions, modelCalls, toolCalls, tokens, median/p95 duration, assertions)`],
+      basis: 'unavailable',
+      attemptLogPresent: false,
       failedAssertions: [],
       assertions: { total: 0, passed: 0, failed: 0 },
       ok: false,
@@ -1645,6 +1771,8 @@ function summarizeRealScenario(name, raw, source) {
       unverifiedItems: missing.map((item) => (item === 'sessions.baseline/candidate'
         ? `real-model ${name}: missing sessions/modelCalls/toolCalls/tokens/median+p95 duration`
         : `real-model ${name}: missing ${item}`)),
+      basis: 'unavailable',
+      attemptLogPresent: false,
       failedAssertions: [],
       assertions: {
         total: assertionsList?.length ?? 0,
@@ -1654,12 +1782,14 @@ function summarizeRealScenario(name, raw, source) {
       ok: false,
     };
   }
-  const baseline = baselineRows !== null
-    ? summarizeRealSideFromRows(baselineRows)
-    : (summarizeRealSideFromTotals(raw.totals?.baseline) ?? summarizeRealSideFromTotals(raw.artifact?.baseline));
-  const candidate = candidateRows !== null
-    ? summarizeRealSideFromRows(candidateRows)
-    : (summarizeRealSideFromTotals(raw.totals?.candidate) ?? summarizeRealSideFromTotals(raw.artifact?.candidate));
+  const baseline = summarizeRealSide({ side: 'baseline', rows: baselineRows, raw });
+  const candidate = summarizeRealSide({ side: 'candidate', rows: candidateRows, raw });
+  const attemptLogPresent = baseline.attemptLogPresent === true || candidate.attemptLogPresent === true;
+  const scenarioBasis = attemptLogPresent
+    ? 'attempt-inclusive'
+    : (baseline.basis === 'retained-sessions-only' && candidate.basis === 'retained-sessions-only'
+      ? 'retained-sessions-only'
+      : 'aggregate-fallback-no-session-rows');
   const failed = assertionsList ? assertionsList.filter((entry) => entry?.ok !== true) : [];
   const failedAssertions = failed.map((entry) => ({
     scenario: name,
@@ -1691,6 +1821,8 @@ function summarizeRealScenario(name, raw, source) {
     ok: raw.ok === true,
     missing: [],
     unverifiedItems: [],
+    basis: scenarioBasis,
+    attemptLogPresent,
     fixtureName: raw.fixture?.name ?? null,
     run: raw.run ? {
       reportOk: raw.run.reportOk ?? null,
@@ -1865,6 +1997,7 @@ const output = {
     rounds: options.rounds,
     realLine: options.realLine ? displayPath(options.realLine) : null,
     realCapped: options.realCapped ? displayPath(options.realCapped) : null,
+    ...(options.samples ? { samples: displayPath(options.samples) } : {}),
   },
   syntheticFixture: true,
   syntheticVsReal: {
@@ -1884,6 +2017,7 @@ let baselineModules = null;
 let candidateTB = null;
 let candidateOrch = null;
 let exitOk = false;
+const sampleObjects = [];
 try {
   const replayFixture = JSON.parse(await fsp.readFile(path.join(fixtureDir, 'task-benefit-validation.cases.json'), 'utf8'));
   const controlsFixture = JSON.parse(await fsp.readFile(path.join(fixtureDir, 'task-benefit-attribution-controls.json'), 'utf8'));
@@ -1917,6 +2051,10 @@ try {
     fixture: replayFixture,
     rounds: options.rounds,
   });
+  const replaySamples = Array.isArray(replay.samples) ? replay.samples : [];
+  const replayReport = { ...replay };
+  delete replayReport.samples;
+  sampleObjects.push(...replaySamples);
   const mixedWorkload = runMixedWorkload({ replay, fixture: replayFixture });
   const accuracy = runAccuracy({
     baselineOrch: baselineModules.orch,
@@ -1930,7 +2068,99 @@ try {
   });
   const real = await collectRealEvidence({ options });
 
-  output.replay = replay;
+  for (const [formName, form] of Object.entries(accuracy.forms ?? {})) {
+    for (const caseEntry of form.cases ?? []) {
+      for (const side of ['baseline', 'candidate']) {
+        const actual = caseEntry[side];
+        sampleObjects.push({
+          kind: 'accuracy-sample',
+          form: formName,
+          improvement: form.improvement,
+          caseId: caseEntry.id,
+          side,
+          expectedBenefit: caseEntry.expected.benefit === true,
+          expectedOk: caseEntry.expected.ok === true,
+          actualBenefit: actual?.benefit === true,
+          actualOk: actual?.ok === true,
+          actualOutcome: actual?.outcome ?? null,
+          crossMetric: caseEntry.expected.crossMetric === true,
+          legalPositive: caseEntry.expected.legalPositive === true,
+          invalid: caseEntry.expected.invalid === true,
+          expectedMismatches: side === 'candidate'
+            ? caseEntry.candidateExpectedMismatches
+            : caseEntry.baselineExpectedMismatches,
+        });
+      }
+    }
+  }
+  sampleObjects.push({
+    kind: 'mixed-workload-summary',
+    weightsTotal: mixedWorkload.weightsTotal,
+    scenarioShares: mixedWorkload.scenarioShares,
+    scenarioCategoryShares: mixedWorkload.scenarioCategoryShares,
+    weightedSavingsPercent: mixedWorkload.weightedSavingsPercent,
+    theoreticalDualConcurrencyCeiling: mixedWorkload.theoreticalDualConcurrencyCeiling,
+    tenFoldTarget90: mixedWorkload.tenFoldTarget90,
+    pass: mixedWorkload.pass,
+  });
+  sampleObjects.push({
+    kind: 'differential-summary',
+    runs: differential.runs,
+    checkedSequences: differential.checkedSequences,
+    checkedByMode: differential.checkedByMode,
+    earlyStoppedSequences: differential.earlyStoppedSequences,
+    earlyStoppedByMode: differential.earlyStoppedByMode,
+    completeExecutions: differential.completeExecutions,
+    fullAdmissibleSequences: differential.fullAdmissibleSequences,
+    fullAdmissibleByMode: differential.fullAdmissibleByMode,
+    earlyStopOnFullAdmissible: differential.earlyStopOnFullAdmissible,
+    incompleteArtifactsChecked: differential.incompleteArtifactsChecked,
+    incompleteArtifactsRejected: differential.incompleteArtifactsRejected,
+    repairBaselineRecoveredAdmissibleSequences: differential.repairBaselineRecoveredAdmissibleSequences,
+    repairBaselineRecoveredEarlyStopped: differential.repairBaselineRecoveredEarlyStopped,
+    violations: differential.violations,
+    violationSamples: differential.violationSamples,
+    pass: differential.pass,
+  });
+  const realScenarioSample = (scenario) => ({
+    scenario: scenario.scenario,
+    source: scenario.source,
+    measurement: scenario.measurement,
+    status: scenario.status,
+    ok: scenario.ok,
+    available: scenario.available,
+    basis: scenario.basis ?? null,
+    attemptLogPresent: scenario.attemptLogPresent ?? false,
+    missing: scenario.missing ?? [],
+    unverifiedItems: scenario.unverifiedItems ?? [],
+    fixtureName: scenario.fixtureName ?? null,
+    run: scenario.run ?? null,
+    baseline: scenario.baseline ?? null,
+    candidate: scenario.candidate ?? null,
+    deltas: scenario.deltas ?? null,
+    assertions: scenario.assertions,
+    failedAssertions: scenario.failedAssertions,
+    negativeControls: scenario.negativeControls ?? null,
+  });
+  sampleObjects.push({
+    kind: 'real-summary',
+    measurement: real.measurement,
+    evidenceProvided: real.evidenceProvided,
+    sourceDefaultFile: real.sourceDefaultFile,
+    sourcePaths: real.sourcePaths,
+    status: real.status,
+    ok: real.ok,
+    scenarios: {
+      line: realScenarioSample(real.scenarios.line),
+      capped: realScenarioSample(real.scenarios.capped),
+    },
+    assertions: real.assertions,
+    failedAssertions: real.failedAssertions,
+    unverifiedItems: real.unverifiedItems,
+    conclusion: real.conclusion,
+  });
+
+  output.replay = replayReport;
   output.mixedWorkload = mixedWorkload;
   output.accuracy = accuracy;
   output.differential = differential;
@@ -1959,6 +2189,10 @@ try {
     message: sanitizeSummary(error?.message ?? String(error), 500),
     stackDigest: sha256(error?.stack ?? String(error)),
   };
+  sampleObjects.push({
+    kind: 'benchmark-error',
+    message: output.error.message,
+  });
   output.exit = {
     ok: false,
     syntheticPass: false,
@@ -1977,6 +2211,31 @@ try {
     await fsp.rm(baselineTempRoot, { recursive: true, force: true }).catch(() => {});
   }
   output.finishedAt = new Date().toISOString();
+  if (samplesPath !== null) {
+    try {
+      if (sampleObjects.length === 0) {
+        sampleObjects.push({ kind: 'benchmark-error', message: output.error?.message ?? 'no samples produced' });
+      }
+      const lines = sampleObjects.map((sample) => JSON.stringify(sample));
+      await fsp.mkdir(path.dirname(samplesPath), { recursive: true });
+      await fsp.writeFile(samplesPath, lines.join('\n') + '\n', { mode: 0o600 });
+      output.sampleTracking = {
+        requested: true,
+        path: displayPath(samplesPath),
+        lineCount: lines.length,
+        kinds: [...new Set(sampleObjects.map((sample) => sample.kind))],
+      };
+    } catch (error) {
+      output.sampleTracking = {
+        requested: true,
+        path: displayPath(samplesPath),
+        lineCount: 0,
+        error: sanitizeSummary(error?.message ?? String(error)),
+      };
+      exitOk = false;
+      if (output.exit) output.exit.ok = false;
+    }
+  }
   await fsp.mkdir(path.dirname(outPath), { recursive: true });
   await fsp.writeFile(outPath, JSON.stringify(output, null, 2) + '\n', { mode: 0o600 });
 }
@@ -1987,6 +2246,7 @@ if (output.replay) {
   console.log(`accuracy: pass=${output.accuracy.pass} baselineCrossMetricFp=${output.accuracy.baselineCrossMetricFp} candidateCrossMetricFp=${output.accuracy.candidateCrossMetricFp} candidatePrecision=${JSON.stringify(output.accuracy.summary.candidate.precision)} candidateRecall=${JSON.stringify(output.accuracy.summary.candidate.recall)}`);
   console.log(`differential: pass=${output.differential.pass} checked=${output.differential.checkedSequences} earlyStopped=${output.differential.earlyStoppedSequences} fullAdmissible=${output.differential.fullAdmissibleSequences} violations=${output.differential.violations}`);
   console.log(`real: status=${output.real.status} provided=${output.real.evidenceProvided} ok=${output.real.ok} failedAssertions=${output.real.failedAssertions.length}`);
+  if (output.sampleTracking) console.log(`samples: path=${output.sampleTracking.path} lines=${output.sampleTracking.lineCount} kinds=${JSON.stringify(output.sampleTracking.kinds ?? [])}`);
 } else if (output.error) {
   console.error(`error: ${output.error.message}`);
 }
