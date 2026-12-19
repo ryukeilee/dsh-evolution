@@ -13,18 +13,21 @@
  *
  * Usage:
  *   node scripts/acceptance/run-task-benefit-fixtures.mjs --out <evidence.json>
- *     [--scenario line|capped|all] [--runs 3] [--serial] [--concurrency 1-5]
- *     [--model <slug>] [--binary <path>] [--cli <path>] [--keep]
+ *     [--samples <path.jsonl>] [--scenario line|capped|all] [--runs 3] [--serial]
+ *     [--concurrency 1-5] [--model <slug>] [--binary <path>] [--cli <path>] [--keep]
  *
- * Redaction boundary: the evidence JSON never stores raw assistant text,
- * sentinel plaintext, the full prompt, or temporary home/repository/user paths;
- * only hashes, counts, fixed field names and allowlisted per-session metadata
- * are written. Deterministic negative controls are labelled as controls and do
- * not masquerade as real session measurements.
+ * Redaction boundary: the evidence JSON and the optional --samples JSONL never
+ * store raw assistant text, sentinel plaintext, the full prompt, or temporary
+ * home/repository/user paths; only hashes, counts, fixed field names and
+ * allowlisted per-session metadata are written. Each --samples line is one
+ * actually-run scenario (`kind: 'real-fixture-scenario'`) including failed
+ * scenarios and all assertions/evidence fields. Deterministic negative controls
+ * are labelled as controls and do not masquerade as real session measurements.
  *
  * Exit code: 0 only when every selected scenario passes all assertions; 1
  * otherwise. The --out file is always written (even after a failure) unless
- * --out itself was missing.
+ * --out itself was missing; --samples is likewise written for every recorded
+ * scenario, or a redacted CLI-error record when no scenario ran.
  */
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -61,6 +64,7 @@ const isIntegerIn = (value, min, max) => Number.isInteger(value) && value >= min
 // ---------------------------------------------------------------------------
 const argv = process.argv.slice(2);
 let outArg = null;
+let samplesArg = null;
 let scenarioArg = 'all';
 let runs = 3;
 let serial = false;
@@ -81,6 +85,7 @@ function takeValue(index, name) {
 for (let index = 0; index < argv.length; index += 1) {
   const arg = argv[index];
   if (arg === '--out') { const [value, next] = takeValue(index, '--out'); outArg = value; index = next; }
+  else if (arg === '--samples') { const [value, next] = takeValue(index, '--samples'); samplesArg = value; index = next; }
   else if (arg === '--scenario') { const [value, next] = takeValue(index, '--scenario'); if (value !== null) scenarioArg = value; index = next; }
   else if (arg === '--runs') { const [value, next] = takeValue(index, '--runs'); if (value !== null) runs = Number(value); index = next; }
   else if (arg === '--concurrency') { const [value, next] = takeValue(index, '--concurrency'); if (value !== null) concurrency = Number(value); index = next; }
@@ -91,11 +96,9 @@ for (let index = 0; index < argv.length; index += 1) {
   else if (arg === '--keep') keep = true;
   else cliErrors.push(`unknown argument: ${arg}`);
 }
-if (!outArg) {
-  console.error('Usage: node scripts/acceptance/run-task-benefit-fixtures.mjs --out <evidence.json> [--scenario line|capped|all] [--runs 3] [--serial] [--concurrency 1-5] [--model <slug>] [--binary <path>] [--cli <path>] [--keep]');
-  process.exit(1);
-}
-const out = path.resolve(outArg);
+if (!outArg) cliErrors.push('--out is required');
+const out = outArg ? path.resolve(outArg) : null;
+const samples = samplesArg ? path.resolve(samplesArg) : null;
 if (!['line', 'capped', 'all'].includes(scenarioArg)) cliErrors.push('--scenario must be "line", "capped", or "all"');
 if (!isIntegerIn(runs, 3, 5)) cliErrors.push('--runs must be 3 through 5');
 if (concurrency !== null && !isIntegerIn(concurrency, 1, 5)) cliErrors.push('--concurrency must be 1 through 5');
@@ -159,17 +162,42 @@ function projectError(error, extraPaths = []) {
   };
 }
 
-async function writeOut() {
-  evidence.finishedAt = new Date().toISOString();
-  let text = JSON.stringify(evidence, null, 2);
+function redactJsonText(text) {
+  let redacted = String(text);
   const paths = [...isolatedPathSecrets].filter((entry) => typeof entry === 'string' && entry.length > 1)
     .sort((left, right) => right.length - left.length);
-  for (const entry of paths) text = text.split(entry).join('<isolated-home>');
-  if (repo) text = text.split(repo).join('<repo>');
-  try { text = text.split(os.homedir()).join('<user-home>'); } catch { /* ignore */ }
-  for (const sentinel of sentinelSecrets) text = text.split(sentinel).join('<redacted-sentinel>');
+  for (const entry of paths) redacted = redacted.split(entry).join('<isolated-home>');
+  if (repo) redacted = redacted.split(repo).join('<repo>');
+  try { redacted = redacted.split(os.homedir()).join('<user-home>'); } catch { /* ignore */ }
+  for (const sentinel of sentinelSecrets) redacted = redacted.split(sentinel).join('<redacted-sentinel>');
+  return redacted;
+}
+
+async function writeOut() {
+  if (!out) return;
+  evidence.finishedAt = new Date().toISOString();
+  const text = redactJsonText(JSON.stringify(evidence, null, 2));
   await fs.mkdir(path.dirname(out), { recursive: true });
   await fs.writeFile(out, text + '\n', { mode: 0o600 });
+}
+
+async function writeSamples(errorRecord = null) {
+  if (!samples) return;
+  const lines = [];
+  for (const [scenario, result] of Object.entries(evidence.scenarios)) {
+    const record = { kind: 'real-fixture-scenario', scenario, ...result };
+    lines.push(redactJsonText(JSON.stringify(record)));
+  }
+  if (lines.length === 0 && errorRecord !== null) {
+    lines.push(redactJsonText(JSON.stringify({
+      kind: 'real-fixture-scenario-cli-error',
+      ok: false,
+      error: errorRecord,
+      ...(cliErrors.length > 0 ? { cliErrors } : {}),
+    })));
+  }
+  await fs.mkdir(path.dirname(samples), { recursive: true });
+  await fs.writeFile(samples, lines.length > 0 ? lines.join('\n') + '\n' : '', { mode: 0o600 });
 }
 
 const assertion = (name, ok, detail) => ({ name, ok: ok === true, ...(detail === undefined ? {} : { detail }) });
@@ -924,8 +952,6 @@ async function runScenario(scenario) {
       assertions.push(assertion('binding.taskFields', false, 'artifact unavailable'));
       assertions.push(assertion('binding.taskModeConsistent', false, 'artifact unavailable'));
       assertions.push(assertion('negativeControls.available', false, 'artifact unavailable'));
-      assertions.push(assertion('privacy.artifactHasNoSentinelText', true, { skipped: 'artifact unavailable' }));
-      assertions.push(assertion('privacy.artifactHasNoIsolatedPath', true, { skipped: 'artifact unavailable' }));
       negativeControls = {
         provenance: 'deterministic',
         sharesRealBindingFields: false,
@@ -1140,19 +1166,54 @@ async function runScenario(scenario) {
 if (cliErrors.length > 0) {
   evidence.cliErrors = cliErrors;
   evidence.ok = false;
-  await writeOut();
+  await writeOut().catch((error) => console.error(`could not write evidence: ${sanitizeText(error?.message ?? error)}`));
+  const cliErrorRecord = {
+    code: null,
+    stage: 'cli',
+    summary: sanitizeText(cliErrors.join('; ')).slice(0, 240),
+    messageSha256: sha(cliErrors.join('; ')),
+  };
+  await writeSamples(cliErrorRecord).catch((error) => console.error(`could not write samples: ${sanitizeText(error?.message ?? error)}`));
+  console.error('Usage: node scripts/acceptance/run-task-benefit-fixtures.mjs --out <evidence.json> [--samples <path.jsonl>] [--scenario line|capped|all] [--runs 3] [--serial] [--concurrency 1-5] [--model <slug>] [--binary <path>] [--cli <path>] [--keep]');
   console.error(cliErrors.join('\n'));
-  console.error(`evidence written: ${out}`);
+  if (out) console.error(`evidence written: ${out}`);
+  if (samples) console.error(`samples written: ${samples}`);
   process.exit(1);
 }
 
 try {
   for (const scenario of selectedScenarios) {
     console.log(`[${scenario}] starting isolated fixture run (runs=${runs}, model=${model})`);
-    const { result } = await runScenario(scenario);
-    evidence.scenarios[scenario] = result;
-    const failed = result.assertions.filter((entry) => !entry.ok).map((entry) => entry.name);
-    console.log(`[${scenario}] finished ok=${result.ok}${failed.length > 0 ? ` failed=${failed.join(',')}` : ''}`);
+    try {
+      const { result } = await runScenario(scenario);
+      evidence.scenarios[scenario] = result;
+      const failed = result.assertions.filter((entry) => !entry.ok).map((entry) => entry.name);
+      console.log(`[${scenario}] finished ok=${result.ok}${failed.length > 0 ? ` failed=${failed.join(',')}` : ''}`);
+    } catch (error) {
+      const errorRecord = projectError(error);
+      evidence.scenarios[scenario] = {
+        ok: false,
+        startedAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        assertions: [assertion('scenario.completed', false, errorRecord)],
+        fixture: null,
+        run: null,
+        artifact: null,
+        sessions: { baseline: [], candidate: [] },
+        retries: 0,
+        totals: null,
+        deltas: null,
+        validation: null,
+        negativeControls: {
+          provenance: 'deterministic',
+          sharesRealBindingFields: false,
+          available: false,
+          reason: 'scenario threw before evaluation',
+        },
+        error: errorRecord,
+      };
+      console.error(`[${scenario}] aborted: ${errorRecord.summary}`);
+    }
   }
   evidence.ok = selectedScenarios.length > 0
     && selectedScenarios.every((scenario) => evidence.scenarios[scenario]?.ok === true);
@@ -1161,8 +1222,10 @@ try {
   evidence.error = projectError(error);
   console.error(`fixture validation aborted: ${evidence.error.summary}`);
 } finally {
-  await writeOut();
+  await writeOut().catch((error) => console.error(`could not write evidence: ${sanitizeText(error?.message ?? error)}`));
+  await writeSamples(evidence.error ?? null).catch((error) => console.error(`could not write samples: ${sanitizeText(error?.message ?? error)}`));
 }
 if (keptRoots.length > 0) console.log(`kept isolated directories: ${keptRoots.join(', ')}`);
-console.log(`evidence written: ${out}`);
+if (out) console.log(`evidence written: ${out}`);
+if (samples) console.log(`samples written: ${samples}`);
 process.exitCode = evidence.ok ? 0 : 1;
