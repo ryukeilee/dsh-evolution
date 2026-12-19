@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { produceTaskBenefit, extractSessionEvidence } from './task-benefit.mjs';
 import { createDesktopTaskHost } from '../../lib/desktop-task-host.js';
 import { normalizeCanaryVerification } from '../../lib/canary-verification.js';
-import { answerMatches, taskAnswersDigest } from '../../lib/task-answer-contract.js';
+import { answerMatches, normalizeTaskText, taskAnswersDigest } from '../../lib/task-answer-contract.js';
 import { validateTaskBenefit } from '../../lib/orchestrator.js';
 import {
   PROTOCOL_VERSION,
@@ -191,7 +191,7 @@ try {
   });
   evidence.answerMismatch = {
     taskId,
-    task: { id: task.id, promptSha256: sha(task.prompt), expectSha256: sha(task.expect), answersSha256: taskAnswersDigest(answers) },
+    task: { id: task.id, promptSha256: sha(normalizeTaskText(task.prompt)), expectSha256: sha(normalizeTaskText(task.expect)), answersSha256: taskAnswersDigest(answers) },
     producer: {
       ok: result.ok,
       complete: artifact.complete,
@@ -326,8 +326,8 @@ async function writeEvidence(homeDir, taskId, planValue) {
     schemaVersion: 1, kind: 'paired-real-session', complete: true, taskId,
     task: {
       id: planValue.verification.task.id,
-      promptSha256: sha(planValue.verification.task.prompt),
-      expectSha256: sha(planValue.verification.task.expect),
+      promptSha256: sha(normalizeTaskText(planValue.verification.task.prompt)),
+      expectSha256: sha(normalizeTaskText(planValue.verification.task.expect)),
       answersSha256: taskAnswersDigest(planValue.verification.task.answers),
     },
     candidateHostSha256: candidateSourceDigest(planValue.composition.code.host),

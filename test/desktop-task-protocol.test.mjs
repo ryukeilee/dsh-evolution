@@ -414,3 +414,64 @@ test('E8: repair mode is declared on the plan and only relaxes context-policy wo
     assert.ok(result.issues.some((i) => i.includes('candidateName must match verification.targetTool')));
   }
 });
+
+test('task prompt and expect are validated after trimming surrounding whitespace', () => {
+  const host = 'return { name: "ctx", inject: ["tools"], apply() {} };';
+  const requestFor = (prompt, expect) => ({
+    schemaVersion: SCHEMA_VERSION,
+    protocol: PROTOCOL_VERSION,
+    taskId: mintTaskId(),
+    createdAt: new Date().toISOString(),
+    requester: { profile: 'acp' },
+    plan: {
+      proposal: {
+        why: 'w', target: 'plugin:ctx', impactScope: ['s'], successMetrics: ['m'],
+        improvement: 'context-policy', benefitModel: { kind: 'workflow' },
+      },
+      composition: { name: 'ctx', purpose: 'p', code: { host } },
+      verification: {
+        observations: 2,
+        task: { id: 'count-letters', prompt, expect, runs: 3 },
+        functionalCheck: { tool: 'read', arguments: { path: '/tmp/x' }, expected: 'ok' },
+      },
+      requestedTargetProfiles: ['acp'],
+    },
+  });
+  for (const [prompt, expect] of [
+    ['Count letters.', '3'],
+    ['Count letters.\n', '3'],
+    ['  Count letters.  ', ' 3 '],
+    ['\r\nCount letters.\r\n', '\t3\r\n'],
+  ]) {
+    const result = validateTaskRequest(requestFor(prompt, expect));
+    assert.equal(result.ok, true, `${JSON.stringify(prompt)} / ${JSON.stringify(expect)}: ${(result.issues ?? []).join('; ')}`);
+  }
+  const promptAtLimit = ` ${'a'.repeat(1998)} `;
+  const expectAtLimit = ` ${'e'.repeat(498)} `;
+  assert.equal(promptAtLimit.length, 2000);
+  assert.equal(expectAtLimit.length, 500);
+  const atLimit = validateTaskRequest(requestFor(promptAtLimit, expectAtLimit));
+  assert.equal(atLimit.ok, true, `raw limit must stay accepted: ${(atLimit.issues ?? []).join('; ')}`);
+  const promptOverLimit = ` ${'a'.repeat(1999)} `;
+  const expectOverLimit = ` ${'e'.repeat(499)} `;
+  assert.equal(promptOverLimit.length, 2001);
+  assert.equal(expectOverLimit.length, 501);
+  for (const [field, prompt, expect, atMost] of [
+    ['prompt', promptOverLimit, '3', 2000],
+    ['expect', 'Count letters.', expectOverLimit, 500],
+  ]) {
+    const result = validateTaskRequest(requestFor(prompt, expect));
+    assert.equal(result.ok, false, `raw over-limit ${field} must be rejected even when trimmed text fits`);
+    assert.ok(result.issues.some((issue) => issue.includes(`task.${field}`) && issue.includes(`must be at most ${atMost} characters`)),
+      `expected an over-limit ${field} issue, got ${result.issues.join('; ')}`);
+  }
+  for (const [field, prompt, expect] of [
+    ['prompt', ' \n\t\r ', '3'],
+    ['expect', 'Count letters.', ' \r\n\t '],
+  ]) {
+    const result = validateTaskRequest(requestFor(prompt, expect));
+    assert.equal(result.ok, false, `whitespace-only ${field} must be rejected`);
+    assert.ok(result.issues.some((issue) => issue.includes(`task.${field}`) && issue.includes('must not be empty')),
+      `expected an empty-${field} issue, got ${result.issues.join('; ')}`);
+  }
+});
