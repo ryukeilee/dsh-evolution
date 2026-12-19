@@ -3425,3 +3425,126 @@ test('a stop request while the previous task finishes does not start the queued 
   const stableB = await waitForState(home, taskB, (value) => value.phase === 'stable');
   assert.equal(stableB.phase, 'stable');
 });
+
+test('a successor starting during the previous owner ready cleanup becomes the sole owner', async (t) => {
+  const home = temporary(t);
+  const channel = taskChannelPaths(home);
+  const publishLockPath = path.join(channel.root, '.host-publish.lock');
+  const oldPlan = planFor(mintTaskId());
+  const successorPlan = planFor(mintTaskId());
+  const oldCtx = fakeCtx(fakeKernel(), oldPlan);
+  const oldHost = createDesktopTaskHost(oldCtx, { dshHome: home, scanIntervalMs: 37, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, oldHost);
+
+  let releaseRename;
+  const renameGate = new Promise((resolve) => { releaseRename = resolve; });
+  let markRenameEntered;
+  const renameEntered = new Promise((resolve) => { markRenameEntered = resolve; });
+  let releaseOldRead;
+  const oldReadGate = new Promise((resolve) => { releaseOldRead = resolve; });
+  let markOldReadEntered;
+  const oldReadEntered = new Promise((resolve) => { markOldReadEntered = resolve; });
+  let markSuccessorRead;
+  const successorRead = new Promise((resolve) => { markSuccessorRead = resolve; });
+  let markSuccessorLockAttempt;
+  const successorLockAttempt = new Promise((resolve) => { markSuccessorLockAttempt = resolve; });
+
+  const originalRename = fsp.rename;
+  const originalReadFile = fsp.readFile;
+  const originalLink = fsp.link;
+  const originalWatch = fs.watch;
+  const originalSetInterval = globalThis.setInterval;
+  let renamed = false;
+  let armed = false;
+  let oldReadPaused = false;
+  let watchCalls = 0;
+  let intervalCalls = 0;
+
+  const restore = () => {
+    releaseRename();
+    releaseOldRead();
+    fsp.rename = originalRename;
+    fsp.readFile = originalReadFile;
+    fsp.link = originalLink;
+    fs.watch = originalWatch;
+    globalThis.setInterval = originalSetInterval;
+  };
+  onTeardown(t, restore);
+
+  fsp.rename = async function observedRename(from, to) {
+    if (!renamed && to === channel.ready) {
+      renamed = true;
+      markRenameEntered();
+      await renameGate;
+    }
+    return originalRename.call(fsp, from, to);
+  };
+  fsp.readFile = async function observedReadyRead(file, ...args) {
+    if (file === channel.ready && armed) {
+      if (!oldReadPaused) {
+        oldReadPaused = true;
+        markOldReadEntered();
+        await oldReadGate;
+      } else {
+        markSuccessorRead();
+      }
+    }
+    return originalReadFile.call(this, file, ...args);
+  };
+  fsp.link = async function observedLink(from, to) {
+    if (armed && to === publishLockPath) markSuccessorLockAttempt();
+    return originalLink.call(fsp, from, to);
+  };
+  fs.watch = (...args) => {
+    watchCalls += 1;
+    return originalWatch(...args);
+  };
+  globalThis.setInterval = (fn, ms, ...rest) => {
+    if (ms === 37) intervalCalls += 1;
+    return originalSetInterval(fn, ms, ...rest);
+  };
+
+  let successor;
+  let successorKernel;
+  try {
+    const startingOld = oldHost.start();
+    await renameEntered;
+    await oldHost.dispose();
+    armed = true;
+    releaseRename();
+    await oldReadEntered;
+    assert.equal(fs.existsSync(channel.ready), true, 'the old ready exists while its cleanup read is paused');
+
+    successorKernel = fakeKernel({ facts: factsWriter(home) });
+    const successorCtx = fakeCtx(successorKernel, successorPlan);
+    successor = createDesktopTaskHost(successorCtx, { dshHome: home, scanIntervalMs: 37, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+    stopHost(t, successor);
+    const startingSuccessor = successor.start();
+    await Promise.race([successorRead, successorLockAttempt, startingSuccessor]);
+    releaseOldRead();
+    await startingOld;
+    await startingSuccessor;
+  } finally {
+    restore();
+  }
+
+  const ready = JSON.parse(await fsp.readFile(channel.ready, 'utf8'));
+  assert.equal(ready.instanceId, successor.instanceId, 'the successor must become the sole ready owner after old cleanup');
+  assert.equal(successor.foreignHost(), null);
+  assert.equal(oldHost.foreignHost(), null);
+  assert.equal(watchCalls, 1, 'only the successor creates an inbox watcher');
+  assert.equal(intervalCalls, 1, 'only the successor creates a scan interval');
+
+  const bystander = createDesktopTaskHost(fakeCtx(fakeKernel(), planFor(mintTaskId())), { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, bystander);
+  await bystander.start();
+  assert.equal(bystander.foreignHost()?.instanceId, successor.instanceId);
+  await bystander.dispose();
+  assert.deepEqual(JSON.parse(await fsp.readFile(channel.ready, 'utf8')), ready,
+    'a non-owner dispose must preserve the successor ready');
+
+  const taskId = await submit(home, successorPlan);
+  await approveWhenWaiting(home, taskId);
+  const stable = await waitForState(home, taskId, (value) => value.phase === 'stable');
+  assert.equal(stable.phase, 'stable');
+});
