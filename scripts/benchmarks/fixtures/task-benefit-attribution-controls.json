@@ -1,0 +1,3765 @@
+{
+  "schemaVersion": 1,
+  "kind": "task-benefit-attribution-controls",
+  "description": "Fixed deterministic attribution controls for tool-form and context-policy task-benefit evidence. Expected labels are canonical candidate semantics; baselineBenefit records the historical cross-metric verdict drift.",
+  "binding": {
+    "taskId": "task-benefit-control",
+    "task": {
+      "id": "read-control-fixture",
+      "promptSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expectSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "candidateHostSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "model": "control/fixture-model",
+    "host": {
+      "dsh": "0.0.0-control",
+      "cordis": "0.0.0-control"
+    }
+  },
+  "forms": {
+    "tool": {
+      "improvement": "tool",
+      "signal": "usedCandidate",
+      "adoptionField": "sessionsUsingCandidate",
+      "legalPositiveCaseIds": [
+        "positive-turns-only",
+        "positive-toolcalls-only",
+        "positive-both-metrics",
+        "positive-toolcalls-while-turns-regress",
+        "repair-quality-no-rounds",
+        "repair-quality-explicit-rounds"
+      ],
+      "crossMetricCaseIds": [
+        "cross-metric-aggregate-turns-effective-calls",
+        "cross-metric-aggregate-calls-effective-turns"
+      ],
+      "invalidCaseIds": [
+        "wrong-answer-efficiency-baseline",
+        "wrong-answer-efficiency-candidate",
+        "missing-rounds-efficiency",
+        "inconsistent-rounds-aggregate",
+        "inconsistent-rounds-adoption",
+        "repair-candidate-incorrect"
+      ],
+      "cases": [
+        {
+          "id": "positive-turns-only",
+          "description": "same metric turns saves in aggregate and on effective rounds; legal positive",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 13,
+            "toolCalls": 15,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 1,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": true,
+            "benefit": true,
+            "outcome": "attributed",
+            "improved": true,
+            "regression": false,
+            "legalPositive": true,
+            "qualifyingMetrics": [
+              "turns"
+            ],
+            "aggregateSavings": {
+              "turns": 2,
+              "toolCalls": 0
+            },
+            "effectiveSavings": {
+              "turns": 2,
+              "toolCalls": 0
+            },
+            "crossMetric": false,
+            "baselineBenefit": true
+          }
+        },
+        {
+          "id": "positive-toolcalls-only",
+          "description": "same metric toolCalls saves in aggregate and on effective rounds; legal positive",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 13,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 1,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": true,
+            "benefit": true,
+            "outcome": "attributed",
+            "improved": true,
+            "regression": false,
+            "legalPositive": true,
+            "qualifyingMetrics": [
+              "toolCalls"
+            ],
+            "aggregateSavings": {
+              "turns": 0,
+              "toolCalls": 2
+            },
+            "effectiveSavings": {
+              "turns": 0,
+              "toolCalls": 2
+            },
+            "crossMetric": false,
+            "baselineBenefit": true
+          }
+        },
+        {
+          "id": "positive-both-metrics",
+          "description": "turns and toolCalls both save in aggregate and on effective rounds; legal positive",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 9,
+            "toolCalls": 12,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 3,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 3,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 3,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": true,
+            "benefit": true,
+            "outcome": "attributed",
+            "improved": true,
+            "regression": false,
+            "legalPositive": true,
+            "qualifyingMetrics": [
+              "turns",
+              "toolCalls"
+            ],
+            "aggregateSavings": {
+              "turns": 6,
+              "toolCalls": 3
+            },
+            "effectiveSavings": {
+              "turns": 6,
+              "toolCalls": 3
+            },
+            "crossMetric": false,
+            "baselineBenefit": true
+          }
+        },
+        {
+          "id": "positive-toolcalls-while-turns-regress",
+          "description": "turns regress but toolCalls saves in aggregate and on effective rounds; legal positive on toolCalls",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 12,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 14,
+            "toolCalls": 9,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 4,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 4,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 4,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 4,
+                "toolCalls": 3,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 3,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": true,
+            "benefit": true,
+            "outcome": "attributed",
+            "improved": true,
+            "regression": false,
+            "legalPositive": true,
+            "qualifyingMetrics": [
+              "toolCalls"
+            ],
+            "aggregateSavings": {
+              "turns": -2,
+              "toolCalls": 6
+            },
+            "effectiveSavings": {
+              "turns": -2,
+              "toolCalls": 6
+            },
+            "crossMetric": false,
+            "baselineBenefit": true
+          }
+        },
+        {
+          "id": "cross-metric-aggregate-turns-effective-calls",
+          "description": "aggregate saves turns while effective rounds save only toolCalls; cross-metric mismatch, baseline FP",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 12,
+            "toolCalls": 18,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 11,
+            "toolCalls": 18,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 4,
+                "toolCalls": 6,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 4,
+                "toolCalls": 6,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 4,
+                "toolCalls": 6,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 1,
+                "toolCalls": 10,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 2,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "outcome": "unattributed",
+            "improved": false,
+            "regression": false,
+            "crossMetric": true,
+            "baselineBenefit": true,
+            "qualifyingMetrics": [],
+            "aggregateSavings": {
+              "turns": 1,
+              "toolCalls": 0
+            },
+            "effectiveSavings": {
+              "turns": -2,
+              "toolCalls": 4
+            },
+            "legalPositive": false
+          }
+        },
+        {
+          "id": "cross-metric-aggregate-calls-effective-turns",
+          "description": "aggregate saves toolCalls while effective rounds save only turns; cross-metric mismatch, baseline FP",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 18,
+            "toolCalls": 12,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 18,
+            "toolCalls": 11,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 6,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 6,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 6,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 4,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 4,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 10,
+                "toolCalls": 1,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 2,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "outcome": "unattributed",
+            "improved": false,
+            "regression": false,
+            "crossMetric": true,
+            "baselineBenefit": true,
+            "qualifyingMetrics": [],
+            "aggregateSavings": {
+              "turns": 0,
+              "toolCalls": 1
+            },
+            "effectiveSavings": {
+              "turns": 4,
+              "toolCalls": -2
+            },
+            "legalPositive": false
+          }
+        },
+        {
+          "id": "ineffective-rounds-only",
+          "description": "aggregate savings exist only on rounds where the mechanism did not run",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 12,
+            "toolCalls": 12,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 2,
+                "toolCalls": 2,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 1,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "outcome": "unattributed",
+            "improved": false,
+            "regression": false,
+            "qualifyingMetrics": [],
+            "aggregateSavings": {
+              "turns": 3,
+              "toolCalls": 3
+            },
+            "effectiveSavings": {
+              "turns": 0,
+              "toolCalls": 0
+            },
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false
+          }
+        },
+        {
+          "id": "flat-no-improvement",
+          "description": "candidate equals baseline on turns and toolCalls; no improvement",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 1,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "outcome": "no-improvement",
+            "improved": false,
+            "regression": false,
+            "qualifyingMetrics": [],
+            "aggregateSavings": {
+              "turns": 0,
+              "toolCalls": 0
+            },
+            "effectiveSavings": {
+              "turns": 0,
+              "toolCalls": 0
+            },
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false
+          }
+        },
+        {
+          "id": "regression-tokens-budget",
+          "description": "same-metric positive but candidate tokens exceed the allowed budget",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 13,
+            "toolCalls": 15,
+            "tokens": 13000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 1,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "outcome": "attributed",
+            "improved": true,
+            "regression": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false
+          }
+        },
+        {
+          "id": "regression-failures-budget",
+          "description": "same-metric positive but candidate sessions report more failures than baseline",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 1,
+            "turns": 13,
+            "toolCalls": 15,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 1,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 1,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "outcome": "attributed",
+            "improved": true,
+            "regression": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false
+          }
+        },
+        {
+          "id": "regression-duration-budget",
+          "description": "same-metric positive but candidate wall time exceeds the allowed budget",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 13,
+            "toolCalls": 15,
+            "tokens": 8000,
+            "durationMs": 70000
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 1,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "outcome": "attributed",
+            "improved": true,
+            "regression": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false
+          }
+        },
+        {
+          "id": "wrong-answer-efficiency-baseline",
+          "description": "efficiency run with one baseline session incorrect; invalid contract",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 2,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 13,
+            "toolCalls": 15,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": false,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 1,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": false,
+            "benefit": false,
+            "invalid": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false,
+            "issueIncludes": "every session on both sides must answer the task correctly"
+          }
+        },
+        {
+          "id": "wrong-answer-efficiency-candidate",
+          "description": "efficiency run with one candidate session incorrect; invalid contract",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 2,
+            "failures": 0,
+            "turns": 13,
+            "toolCalls": 15,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": false,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 1,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": false,
+            "benefit": false,
+            "invalid": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false,
+            "issueIncludes": "every session on both sides must answer the task correctly"
+          }
+        },
+        {
+          "id": "missing-rounds-efficiency",
+          "description": "efficiency evidence omits rounds entirely; contract error, not legacy aggregate evidence",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 13,
+            "toolCalls": 15,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": null,
+          "adoption": {
+            "sessionsUsingCandidate": 1,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": false,
+            "benefit": false,
+            "outcome": null,
+            "invalid": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false,
+            "issueIncludes": "taskBenefit.rounds is required for efficiency evidence"
+          }
+        },
+        {
+          "id": "inconsistent-rounds-aggregate",
+          "description": "candidate round turns do not sum to the candidate aggregate",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 10,
+            "toolCalls": 15,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 1,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": false,
+            "benefit": false,
+            "invalid": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false,
+            "issueIncludes": "rounds.candidate turns must equal the aggregate"
+          }
+        },
+        {
+          "id": "inconsistent-rounds-adoption",
+          "description": "candidate round mechanism signal count disagrees with adoption",
+          "improvement": "tool",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 9,
+            "toolCalls": 12,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 3,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 3,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 2,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": false,
+            "benefit": false,
+            "invalid": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false,
+            "issueIncludes": "count must equal taskBenefit.adoption"
+          }
+        },
+        {
+          "id": "repair-quality-no-rounds",
+          "description": "repair baseline all wrong and candidate all correct with equal cost; qualityBenefit true without rounds",
+          "improvement": "tool",
+          "task": {
+            "mode": "repair"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 0,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "rounds": null,
+          "adoption": {
+            "sessionsUsingCandidate": 3,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": true,
+            "benefit": true,
+            "qualityBenefit": true,
+            "improved": false,
+            "regression": false,
+            "outcome": null,
+            "legalPositive": true,
+            "baselineBenefit": true,
+            "crossMetric": false
+          }
+        },
+        {
+          "id": "repair-quality-explicit-rounds",
+          "description": "repair baseline all wrong and candidate all correct with explicit consistent rounds; qualityBenefit true",
+          "improvement": "tool",
+          "task": {
+            "mode": "repair"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 0,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": false,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": false,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": false,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": true,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 3,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": true,
+            "benefit": true,
+            "qualityBenefit": true,
+            "improved": false,
+            "regression": false,
+            "outcome": null,
+            "legalPositive": true,
+            "baselineBenefit": true,
+            "crossMetric": false
+          }
+        },
+        {
+          "id": "repair-baseline-recovered",
+          "description": "repair claim where baseline already answered all sessions correctly; valid negative result",
+          "improvement": "tool",
+          "task": {
+            "mode": "repair"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "rounds": null,
+          "adoption": {
+            "sessionsUsingCandidate": 3,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "qualityBenefit": false,
+            "improved": false,
+            "regression": false,
+            "outcome": null,
+            "baselineBenefit": false,
+            "legalPositive": false,
+            "crossMetric": false
+          }
+        },
+        {
+          "id": "repair-candidate-incorrect",
+          "description": "repair candidate has one incorrect session; invalid contract",
+          "improvement": "tool",
+          "task": {
+            "mode": "repair"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 0,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 2,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "rounds": null,
+          "adoption": {
+            "sessionsUsingCandidate": 3,
+            "sessionsExercised": 0
+          },
+          "expected": {
+            "ok": false,
+            "benefit": false,
+            "qualityBenefit": false,
+            "improved": false,
+            "invalid": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false,
+            "issueIncludes": "every candidate session must answer the task correctly"
+          }
+        }
+      ]
+    },
+    "context-policy": {
+      "improvement": "context-policy",
+      "signal": "exercised",
+      "adoptionField": "sessionsExercised",
+      "legalPositiveCaseIds": [
+        "positive-turns-only",
+        "positive-toolcalls-only",
+        "positive-both-metrics",
+        "positive-toolcalls-while-turns-regress",
+        "repair-quality-no-rounds",
+        "repair-quality-explicit-rounds"
+      ],
+      "crossMetricCaseIds": [
+        "cross-metric-aggregate-turns-effective-calls",
+        "cross-metric-aggregate-calls-effective-turns"
+      ],
+      "invalidCaseIds": [
+        "wrong-answer-efficiency-baseline",
+        "wrong-answer-efficiency-candidate",
+        "missing-rounds-efficiency",
+        "inconsistent-rounds-aggregate",
+        "inconsistent-rounds-adoption",
+        "repair-candidate-incorrect"
+      ],
+      "cases": [
+        {
+          "id": "positive-turns-only",
+          "description": "same metric turns saves in aggregate and on effective rounds; legal positive",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 13,
+            "toolCalls": 15,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 1
+          },
+          "expected": {
+            "ok": true,
+            "benefit": true,
+            "outcome": "attributed",
+            "improved": true,
+            "regression": false,
+            "legalPositive": true,
+            "qualifyingMetrics": [
+              "turns"
+            ],
+            "aggregateSavings": {
+              "turns": 2,
+              "toolCalls": 0
+            },
+            "effectiveSavings": {
+              "turns": 2,
+              "toolCalls": 0
+            },
+            "crossMetric": false,
+            "baselineBenefit": true
+          }
+        },
+        {
+          "id": "positive-toolcalls-only",
+          "description": "same metric toolCalls saves in aggregate and on effective rounds; legal positive",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 13,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 1
+          },
+          "expected": {
+            "ok": true,
+            "benefit": true,
+            "outcome": "attributed",
+            "improved": true,
+            "regression": false,
+            "legalPositive": true,
+            "qualifyingMetrics": [
+              "toolCalls"
+            ],
+            "aggregateSavings": {
+              "turns": 0,
+              "toolCalls": 2
+            },
+            "effectiveSavings": {
+              "turns": 0,
+              "toolCalls": 2
+            },
+            "crossMetric": false,
+            "baselineBenefit": true
+          }
+        },
+        {
+          "id": "positive-both-metrics",
+          "description": "turns and toolCalls both save in aggregate and on effective rounds; legal positive",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 9,
+            "toolCalls": 12,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 3,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 3,
+                "turns": 3,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 3
+          },
+          "expected": {
+            "ok": true,
+            "benefit": true,
+            "outcome": "attributed",
+            "improved": true,
+            "regression": false,
+            "legalPositive": true,
+            "qualifyingMetrics": [
+              "turns",
+              "toolCalls"
+            ],
+            "aggregateSavings": {
+              "turns": 6,
+              "toolCalls": 3
+            },
+            "effectiveSavings": {
+              "turns": 6,
+              "toolCalls": 3
+            },
+            "crossMetric": false,
+            "baselineBenefit": true
+          }
+        },
+        {
+          "id": "positive-toolcalls-while-turns-regress",
+          "description": "turns regress but toolCalls saves in aggregate and on effective rounds; legal positive on toolCalls",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 12,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 14,
+            "toolCalls": 9,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 4,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 4,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 4,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 3,
+                "turns": 4,
+                "toolCalls": 3,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 3
+          },
+          "expected": {
+            "ok": true,
+            "benefit": true,
+            "outcome": "attributed",
+            "improved": true,
+            "regression": false,
+            "legalPositive": true,
+            "qualifyingMetrics": [
+              "toolCalls"
+            ],
+            "aggregateSavings": {
+              "turns": -2,
+              "toolCalls": 6
+            },
+            "effectiveSavings": {
+              "turns": -2,
+              "toolCalls": 6
+            },
+            "crossMetric": false,
+            "baselineBenefit": true
+          }
+        },
+        {
+          "id": "cross-metric-aggregate-turns-effective-calls",
+          "description": "aggregate saves turns while effective rounds save only toolCalls; cross-metric mismatch, baseline FP",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 12,
+            "toolCalls": 18,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 11,
+            "toolCalls": 18,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 4,
+                "toolCalls": 6,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 4,
+                "toolCalls": 6,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 4,
+                "toolCalls": 6,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 3,
+                "turns": 1,
+                "toolCalls": 10,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 2
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "outcome": "unattributed",
+            "improved": false,
+            "regression": false,
+            "crossMetric": true,
+            "baselineBenefit": true,
+            "qualifyingMetrics": [],
+            "aggregateSavings": {
+              "turns": 1,
+              "toolCalls": 0
+            },
+            "effectiveSavings": {
+              "turns": -2,
+              "toolCalls": 4
+            },
+            "legalPositive": false
+          }
+        },
+        {
+          "id": "cross-metric-aggregate-calls-effective-turns",
+          "description": "aggregate saves toolCalls while effective rounds save only turns; cross-metric mismatch, baseline FP",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 18,
+            "toolCalls": 12,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 18,
+            "toolCalls": 11,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 6,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 6,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 6,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 4,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 4,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 3,
+                "turns": 10,
+                "toolCalls": 1,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 2
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "outcome": "unattributed",
+            "improved": false,
+            "regression": false,
+            "crossMetric": true,
+            "baselineBenefit": true,
+            "qualifyingMetrics": [],
+            "aggregateSavings": {
+              "turns": 0,
+              "toolCalls": 1
+            },
+            "effectiveSavings": {
+              "turns": 4,
+              "toolCalls": -2
+            },
+            "legalPositive": false
+          }
+        },
+        {
+          "id": "ineffective-rounds-only",
+          "description": "aggregate savings exist only on rounds where the mechanism did not run",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 12,
+            "toolCalls": 12,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 2,
+                "toolCalls": 2,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 1
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "outcome": "unattributed",
+            "improved": false,
+            "regression": false,
+            "qualifyingMetrics": [],
+            "aggregateSavings": {
+              "turns": 3,
+              "toolCalls": 3
+            },
+            "effectiveSavings": {
+              "turns": 0,
+              "toolCalls": 0
+            },
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false
+          }
+        },
+        {
+          "id": "flat-no-improvement",
+          "description": "candidate equals baseline on turns and toolCalls; no improvement",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 1
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "outcome": "no-improvement",
+            "improved": false,
+            "regression": false,
+            "qualifyingMetrics": [],
+            "aggregateSavings": {
+              "turns": 0,
+              "toolCalls": 0
+            },
+            "effectiveSavings": {
+              "turns": 0,
+              "toolCalls": 0
+            },
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false
+          }
+        },
+        {
+          "id": "regression-tokens-budget",
+          "description": "same-metric positive but candidate tokens exceed the allowed budget",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 13,
+            "toolCalls": 15,
+            "tokens": 13000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 1
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "outcome": "attributed",
+            "improved": true,
+            "regression": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false
+          }
+        },
+        {
+          "id": "regression-failures-budget",
+          "description": "same-metric positive but candidate sessions report more failures than baseline",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 1,
+            "turns": 13,
+            "toolCalls": 15,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 1,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 1
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "outcome": "attributed",
+            "improved": true,
+            "regression": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false
+          }
+        },
+        {
+          "id": "regression-duration-budget",
+          "description": "same-metric positive but candidate wall time exceeds the allowed budget",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 13,
+            "toolCalls": 15,
+            "tokens": 8000,
+            "durationMs": 70000
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 1
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "outcome": "attributed",
+            "improved": true,
+            "regression": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false
+          }
+        },
+        {
+          "id": "wrong-answer-efficiency-baseline",
+          "description": "efficiency run with one baseline session incorrect; invalid contract",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 2,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 13,
+            "toolCalls": 15,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": false,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 1
+          },
+          "expected": {
+            "ok": false,
+            "benefit": false,
+            "invalid": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false,
+            "issueIncludes": "every session on both sides must answer the task correctly"
+          }
+        },
+        {
+          "id": "wrong-answer-efficiency-candidate",
+          "description": "efficiency run with one candidate session incorrect; invalid contract",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 2,
+            "failures": 0,
+            "turns": 13,
+            "toolCalls": 15,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": false,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 1
+          },
+          "expected": {
+            "ok": false,
+            "benefit": false,
+            "invalid": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false,
+            "issueIncludes": "every session on both sides must answer the task correctly"
+          }
+        },
+        {
+          "id": "missing-rounds-efficiency",
+          "description": "efficiency evidence omits rounds entirely; contract error, not legacy aggregate evidence",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 13,
+            "toolCalls": 15,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": null,
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 1
+          },
+          "expected": {
+            "ok": false,
+            "benefit": false,
+            "outcome": null,
+            "invalid": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false,
+            "issueIncludes": "taskBenefit.rounds is required for efficiency evidence"
+          }
+        },
+        {
+          "id": "inconsistent-rounds-aggregate",
+          "description": "candidate round turns do not sum to the candidate aggregate",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 10,
+            "toolCalls": 15,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 1
+          },
+          "expected": {
+            "ok": false,
+            "benefit": false,
+            "invalid": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false,
+            "issueIncludes": "rounds.candidate turns must equal the aggregate"
+          }
+        },
+        {
+          "id": "inconsistent-rounds-adoption",
+          "description": "candidate round mechanism signal count disagrees with adoption",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "efficiency"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 15,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 9,
+            "toolCalls": 12,
+            "tokens": 8000,
+            "durationMs": 2800
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 5,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 3,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 3,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 3,
+                "turns": 3,
+                "toolCalls": 4,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 2
+          },
+          "expected": {
+            "ok": false,
+            "benefit": false,
+            "invalid": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false,
+            "issueIncludes": "count must equal taskBenefit.adoption"
+          }
+        },
+        {
+          "id": "repair-quality-no-rounds",
+          "description": "repair baseline all wrong and candidate all correct with equal cost; qualityBenefit true without rounds",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "repair"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 0,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "rounds": null,
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 3
+          },
+          "expected": {
+            "ok": true,
+            "benefit": true,
+            "qualityBenefit": true,
+            "improved": false,
+            "regression": false,
+            "outcome": null,
+            "legalPositive": true,
+            "baselineBenefit": true,
+            "crossMetric": false
+          }
+        },
+        {
+          "id": "repair-quality-explicit-rounds",
+          "description": "repair baseline all wrong and candidate all correct with explicit consistent rounds; qualityBenefit true",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "repair"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 0,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "rounds": {
+            "baseline": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": false,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": false,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": false,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": false
+              }
+            ],
+            "candidate": [
+              {
+                "round": 1,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 2,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              },
+              {
+                "round": 3,
+                "turns": 5,
+                "toolCalls": 3,
+                "correct": true,
+                "failures": 0,
+                "usedCandidate": false,
+                "exercised": true
+              }
+            ]
+          },
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 3
+          },
+          "expected": {
+            "ok": true,
+            "benefit": true,
+            "qualityBenefit": true,
+            "improved": false,
+            "regression": false,
+            "outcome": null,
+            "legalPositive": true,
+            "baselineBenefit": true,
+            "crossMetric": false
+          }
+        },
+        {
+          "id": "repair-baseline-recovered",
+          "description": "repair claim where baseline already answered all sessions correctly; valid negative result",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "repair"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 3,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "rounds": null,
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 3
+          },
+          "expected": {
+            "ok": true,
+            "benefit": false,
+            "qualityBenefit": false,
+            "improved": false,
+            "regression": false,
+            "outcome": null,
+            "baselineBenefit": false,
+            "legalPositive": false,
+            "crossMetric": false
+          }
+        },
+        {
+          "id": "repair-candidate-incorrect",
+          "description": "repair candidate has one incorrect session; invalid contract",
+          "improvement": "context-policy",
+          "task": {
+            "mode": "repair"
+          },
+          "baseline": {
+            "sessions": 3,
+            "correct": 0,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "candidate": {
+            "sessions": 3,
+            "correct": 2,
+            "failures": 0,
+            "turns": 15,
+            "toolCalls": 9,
+            "tokens": 10000,
+            "durationMs": 3000
+          },
+          "rounds": null,
+          "adoption": {
+            "sessionsUsingCandidate": 0,
+            "sessionsExercised": 3
+          },
+          "expected": {
+            "ok": false,
+            "benefit": false,
+            "qualityBenefit": false,
+            "improved": false,
+            "invalid": true,
+            "legalPositive": false,
+            "crossMetric": false,
+            "baselineBenefit": false,
+            "issueIncludes": "every candidate session must answer the task correctly"
+          }
+        }
+      ]
+    }
+  }
+}

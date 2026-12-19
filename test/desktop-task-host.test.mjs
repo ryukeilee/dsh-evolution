@@ -3039,6 +3039,30 @@ test('task evidence must carry the structured answer contract digest the plan de
   assert.ok(kernel.state.reverts >= 1);
 });
 
+test('an incomplete task benefit artifact is refused before measure or promote', async (t) => {
+  const readTool = { execute: async () => ({
+    path: '/tmp/long.json',
+    offset: 1,
+    lines: [{ number: 1, text: kernel.state.candidateVisible ? 'FULL-LINE' : 'truncated' }],
+    totalLines: 1,
+  }) };
+  const { home, kernel, host } = harness(t, { extraTools: { read: readTool } });
+  const plan = contextPlanFor();
+  const taskId = await submit(home, plan);
+  await writeTaskEvidence(home, taskId, plan.plan);
+  const file = path.join(taskChannelPaths(home).taskEvidence, `${taskId}.json`);
+  const artifact = JSON.parse(await fsp.readFile(file, 'utf8'));
+  artifact.complete = false;
+  await fsp.writeFile(file, `${JSON.stringify(artifact)}\n`, { mode: 0o600 });
+  await host.start();
+  const state = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(state.error.code, 'E_DESKTOP_TASK_EVIDENCE_INCOMPLETE');
+  assert.match(state.error.message, /incomplete/i);
+  assert.equal(kernel.calls.some((call) => call.name === 'evolution_measure'), false);
+  assert.equal(kernel.calls.some((call) => call.name === 'evolution_promote'), false);
+  assert.equal(kernel.state.confirmedPromotions, 0);
+});
+
 test('a Trial with one failing deterministic file check stops before the owner gate', async (t) => {
   const home = temporary(t);
   const fixture = multiCheckPlan();
