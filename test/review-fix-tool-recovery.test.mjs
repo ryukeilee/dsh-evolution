@@ -749,6 +749,59 @@ test('SPEC A: healthy calls and unrelated target changes stay bounded and write 
   }
 });
 
+test('SPEC A: a failure-path concurrent commit before the token read still recovers at the fifth success', async (t) => {
+  for (const variant of RECOVERY_STORE_VARIANTS) {
+    await withRecoveryPair(t, variant, async ({ a, b }) => {
+      const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+      mock.timers.enable({ apis: ['Date'], now: t0 });
+      const originalPrepare = DatabaseSync.prototype.prepare;
+      let pragmaCalls = 0;
+      let injectedFailureId = null;
+      DatabaseSync.prototype.prepare = function capturedPrepare(sql, ...args) {
+        const statement = originalPrepare.call(this, sql, ...args);
+        if (!String(sql).includes('PRAGMA data_version')) return statement;
+        return new Proxy(statement, {
+          get(target, property) {
+            const value = Reflect.get(target, property, target);
+            if (property === 'get') {
+              return (...callArgs) => {
+                pragmaCalls += 1;
+                // Failure path: call 1 captures the pre-commit token, call 2
+                // reads the post-commit token. Commit a newer failure between
+                // them, exactly like another connection beating the token read.
+                if (pragmaCalls === 2 && injectedFailureId === null) {
+                  injectedFailureId = experienceEventId('spec-a-race', 'concurrent-failure');
+                  b.store.recordFailure({
+                    id: injectedFailureId, type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:read',
+                  });
+                }
+                return value.apply(target, callArgs);
+              };
+            }
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      };
+      try {
+        const agentA = { id: `spec-a-race-a-${variant.label}` };
+        emitRun(a.app, agentA, 'spec-a-race-f1', 1, 0);
+        assert.ok(injectedFailureId, `${variant.label}: the concurrent failure must have been injected`);
+        mock.timers.setTime(t0 + 1000);
+        emitRun(a.app, agentA, 'spec-a-race-ok', 0, 5);
+        const records = a.store.discover().records;
+        const recoveries = recoveryRows(records);
+        assert.equal(recoveries.length, 1, `${variant.label}: five later successes recover the concurrent failure`);
+        assert.equal(recoveries[0].resolvedFailureId, injectedFailureId, `${variant.label}: recovery bound to the newer failure`);
+        assert.equal(a.store.latestToolFailure('tool:read'), null);
+        assert.equal(a.store.stats().events, 3, `${variant.label}: two failures plus one recovery`);
+      } finally {
+        DatabaseSync.prototype.prepare = originalPrepare;
+        mock.timers.reset();
+      }
+    });
+  }
+});
+
 test('healthy successes without any failure never write to the shared store', async (t) => {
   const root = temporary(t);
   const collector = await mountedAt(t, root);
