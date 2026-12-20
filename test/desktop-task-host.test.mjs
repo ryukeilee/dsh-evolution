@@ -1992,6 +1992,49 @@ test('a malformed request becomes a durable failed state without executing tools
   assert.equal(kernel.calls.length, 0);
 });
 
+test('a malformed state document is skipped without blocking other pending tasks or rewriting it', async (t) => {
+  const { home, plan, host, channel } = harness(t);
+  const malformedId = 'desktop-task-malformed-state-1';
+  await fsp.mkdir(channel.inbox, { recursive: true });
+  await fsp.mkdir(channel.state, { recursive: true });
+  const inbox = path.join(channel.inbox, `${malformedId}.json`);
+  const stateFile = path.join(channel.state, `${malformedId}.json`);
+  await fsp.writeFile(inbox, `${JSON.stringify(requestFor(malformedId, plan.plan), null, 2)}\n`, { mode: 0o600 });
+  await fsp.writeFile(stateFile, '{not json', { mode: 0o600 });
+  const validId = await submit(home, plan);
+  const pending = await host.internals.pendingRequests();
+  assert.deepEqual(pending.map((entry) => entry.taskId), [validId]);
+  assert.equal(await fsp.readFile(stateFile, 'utf8'), '{not json');
+});
+
+test('a state document with an unknown schema, protocol or identity is preserved and never re-run', async (t) => {
+  for (const [label, patch] of [
+    ['protocol', { protocol: PROTOCOL_VERSION + 1 }],
+    ['schema', { schemaVersion: SCHEMA_VERSION + 1 }],
+    ['identity', { taskId: 'desktop-task-someone-else' }],
+  ]) {
+    const { home, plan, host, channel } = harness(t);
+    const taskId = mintTaskId();
+    await fsp.mkdir(channel.inbox, { recursive: true });
+    await fsp.mkdir(channel.state, { recursive: true });
+    await fsp.writeFile(path.join(channel.inbox, `${taskId}.json`), `${JSON.stringify(requestFor(taskId, plan.plan), null, 2)}\n`, { mode: 0o600 });
+    const original = {
+      schemaVersion: SCHEMA_VERSION,
+      protocol: PROTOCOL_VERSION,
+      taskId,
+      phase: 'running',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      ...patch,
+    };
+    const stateFile = path.join(channel.state, `${taskId}.json`);
+    await fsp.writeFile(stateFile, `${JSON.stringify(original, null, 2)}\n`, { mode: 0o600 });
+    assert.deepEqual(await host.internals.pendingRequests(), [], `${label}: unknown state must not be pending`);
+    assert.deepEqual(await host.internals.recoverPreviousTasks(), [], `${label}: recovery must not touch unknown state`);
+    assert.deepEqual(JSON.parse(await fsp.readFile(stateFile, 'utf8')), original, `${label}: state must stay byte-identical`);
+  }
+});
+
 test('a samples-only tool canary binds its sample obligation and keeps the normal observation count', async (t) => {
   const home = temporary(t);
   const plan = planFor(mintTaskId());
