@@ -71,6 +71,48 @@ async function mountedAt(t, root) {
   return { app, store: app.get('evolutionExperience').store };
 }
 
+const RECOVERY_STORE_VARIANTS = Object.freeze([
+  Object.freeze({ label: 'schema2-indexed', schema: 2, indexed: true }),
+  Object.freeze({ label: 'schema2-unindexed', schema: 2, indexed: false }),
+  Object.freeze({ label: 'schema1-indexed', schema: 1, indexed: true }),
+  Object.freeze({ label: 'schema1-unindexed', schema: 1, indexed: false }),
+]);
+
+async function prepareRecoveryStore(root, variant) {
+  const experienceRoot = path.join(root, 'shared-experience');
+  if (variant.schema === 1) {
+    const { openSharedExperienceV1Baseline } = await import('./fixtures/shared-experience-v1.js');
+    const seed = openSharedExperienceV1Baseline(experienceRoot);
+    seed.close();
+  } else {
+    const store = openSharedExperience(experienceRoot);
+    store.close();
+  }
+  if (variant.indexed && variant.schema === 1) {
+    installToolScopeIndexes(experienceRoot);
+  } else if (!variant.indexed) {
+    const db = new DatabaseSync(path.join(experienceRoot, 'experience.sqlite'));
+    try {
+      db.exec(`DROP INDEX IF EXISTS ${TOOL_SCOPE_INDEX_NAME}; DROP INDEX IF EXISTS ${TOOL_SCOPE_IRREGULAR_INDEX_NAME};`);
+    } finally { db.close(); }
+  }
+}
+
+async function withRecoveryPair(t, variant, fn) {
+  const root = temporary(t);
+  await prepareRecoveryStore(root, variant);
+  const a = await openCollectorAt(root);
+  const b = await openCollectorAt(root);
+  try {
+    assert.equal(a.store.schemaVersion, variant.schema, `${variant.label}: schema mismatch`);
+    return await fn({ a, b });
+  } finally {
+    await a.fiber.dispose();
+    await b.fiber.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 // Insert one failure event through the same on-disk schema contract as
 // recordFailure(), so a test can commit a newer failure while another writer
 // is waiting for the SQLite write lock.
@@ -428,6 +470,39 @@ test('cross-instance: a stale episode neither inherits pre-failure successes nor
   }
 });
 
+test('cross-instance: a cold counter does not count pre-failure successes toward the recovery threshold', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const a = await mountedAt(t, root);
+    const b = await mountedAt(t, root);
+    const agentA = { id: 'cold-streak-a' };
+    const agentB = { id: 'cold-streak-b' };
+    // Three clean successes belong to the cold counter's pre-failure streak.
+    emitRun(a.app, agentA, 'cold-streak-a-before', 0, 3);
+    mock.timers.setTime(t0 + 1000);
+    // Another instance records a failure for the same target after those
+    // successes; A has not observed an in-process failure episode.
+    emitRun(b.app, agentB, 'cold-streak-b-fail', 1, 0);
+    mock.timers.setTime(t0 + 2000);
+    // Only two clean successes follow the failure: the combined cold streak is
+    // five, but the post-failure streak is not.
+    emitRun(a.app, agentA, 'cold-streak-a-after', 0, 2);
+    assert.equal(recoveryRows(a.store.discover().records).length, 0,
+      'pre-failure successes must not complete the recovery threshold');
+    assert.ok(a.store.latestToolFailure('tool:read')?.id, 'the newer failure must remain unresolved');
+    mock.timers.setTime(t0 + 3000);
+    // Three more make exactly five clean successes after the failure.
+    emitRun(a.app, agentA, 'cold-streak-a-complete', 0, 3);
+    const recoveries = recoveryRows(a.store.discover().records);
+    assert.equal(recoveries.length, 1, 'the fifth post-failure clean success writes the recovery');
+    assert.equal(a.store.latestToolFailure('tool:read'), null);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 test('cross-instance: two failures in the same millisecond stay distinguishable by event identity', async (t) => {
   const t0 = Date.parse('2026-11-01T00:00:00.000Z');
   mock.timers.enable({ apis: ['Date'], now: t0 });
@@ -532,6 +607,198 @@ test('cross-instance: a failure on another target does not block recovery of thi
     assert.ok(plan.candidates.some((row) => row.problemKey === 'tool bash'));
   } finally {
     mock.timers.reset();
+  }
+});
+
+test('SPEC A: 4 successes, external failure batch, 1 success stays unresolved; 4 more recover once', async (t) => {
+  for (const variant of RECOVERY_STORE_VARIANTS) {
+    await withRecoveryPair(t, variant, async ({ a, b }) => {
+      const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+      mock.timers.enable({ apis: ['Date'], now: t0 });
+      try {
+        const agentA = { id: `spec-a-s1-a-${variant.label}` };
+        const agentB = { id: `spec-a-s1-b-${variant.label}` };
+        emitRun(a.app, agentA, 'spec-a-s1-before', 0, 4);
+        mock.timers.setTime(t0 + 1000);
+        emitRun(b.app, agentB, 'spec-a-s1-fail', 5, 0);
+        mock.timers.setTime(t0 + 2000);
+        emitRun(a.app, agentA, 'spec-a-s1-after1', 0, 1);
+        const before = a.store.discover().records;
+        assert.equal(recoveryRows(before).length, 0, `${variant.label}: one post-failure success cannot recover`);
+        const open = planEvolutionCandidates({ knowledge: before, failureMemory: [] }, { now: PLANNER_NOW });
+        assert.ok(open.candidates.some((row) => row.problemKey === 'tool read'),
+          `${variant.label}: the failed target must stay a candidate: ${JSON.stringify(open)}`);
+
+        mock.timers.setTime(t0 + 3000);
+        emitRun(a.app, agentA, 'spec-a-s1-after4', 0, 4);
+        const recovered = a.store.discover().records;
+        assert.equal(recoveryRows(recovered).length, 1, `${variant.label}: five post-failure successes recover once`);
+        const settled = planEvolutionCandidates({ knowledge: recovered, failureMemory: [] }, { now: PLANNER_NOW });
+        assert.equal(settled.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved', variant.label);
+      } finally {
+        mock.timers.reset();
+      }
+    });
+  }
+});
+
+test('SPEC A: 5 healthy successes, external failure batch, 10 successes recover once', async (t) => {
+  for (const variant of RECOVERY_STORE_VARIANTS) {
+    await withRecoveryPair(t, variant, async ({ a, b }) => {
+      const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+      mock.timers.enable({ apis: ['Date'], now: t0 });
+      try {
+        const agentA = { id: `spec-a-s2-a-${variant.label}` };
+        const agentB = { id: `spec-a-s2-b-${variant.label}` };
+        emitRun(a.app, agentA, 'spec-a-s2-healthy', 0, 5);
+        assert.equal(recoveryRows(a.store.discover().records).length, 0);
+        mock.timers.setTime(t0 + 1000);
+        emitRun(b.app, agentB, 'spec-a-s2-fail', 5, 0);
+        mock.timers.setTime(t0 + 2000);
+        emitRun(a.app, agentA, 'spec-a-s2-after', 0, 10);
+        const records = a.store.discover().records;
+        assert.equal(recoveryRows(records).length, 1, `${variant.label}: one recovery fact`);
+        const events = a.store.stats().events;
+        assert.equal(events, 6, `${variant.label}: 5 external failures plus one recovery`);
+        const settled = planEvolutionCandidates({ knowledge: records, failureMemory: [] }, { now: PLANNER_NOW });
+        assert.equal(settled.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved', variant.label);
+      } finally {
+        mock.timers.reset();
+      }
+    });
+  }
+});
+
+test('SPEC A: a recovered target and a new external failure batch recover independently', async (t) => {
+  for (const variant of RECOVERY_STORE_VARIANTS) {
+    await withRecoveryPair(t, variant, async ({ a, b }) => {
+      const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+      mock.timers.enable({ apis: ['Date'], now: t0 });
+      try {
+        const agentA = { id: `spec-a-s3-a-${variant.label}` };
+        const agentB = { id: `spec-a-s3-b-${variant.label}` };
+        emitRun(b.app, agentB, 'spec-a-s3-f1', 5, 0);
+        mock.timers.setTime(t0 + 1000);
+        emitRun(a.app, agentA, 'spec-a-s3-ok1', 0, 5);
+        assert.equal(recoveryRows(a.store.discover().records).length, 1);
+        assert.equal(a.store.stats().events, 6, `${variant.label}: first failure batch + recovery`);
+        assert.equal(a.store.latestToolFailure('tool:read'), null);
+
+        mock.timers.setTime(t0 + 2000);
+        emitRun(b.app, agentB, 'spec-a-s3-f2', 5, 0);
+        assert.equal(a.store.stats().events, 11, `${variant.label}: second failure generation recorded`);
+        assert.ok(a.store.latestToolFailure('tool:read')?.id, `${variant.label}: new failure reopens the target`);
+
+        mock.timers.setTime(t0 + 3000);
+        emitRun(a.app, agentA, 'spec-a-s3-ok2', 0, 5);
+        const records = a.store.discover().records;
+        assert.equal(recoveryRows(records).length, 1, `${variant.label}: canonical recovery row`);
+        assert.equal(a.store.stats().events, 12, `${variant.label}: one independent second recovery event`);
+        assert.equal(a.store.latestToolFailure('tool:read'), null);
+        const settled = planEvolutionCandidates({ knowledge: records, failureMemory: [] }, { now: PLANNER_NOW });
+        assert.equal(settled.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved', variant.label);
+      } finally {
+        mock.timers.reset();
+      }
+    });
+  }
+});
+
+test('SPEC A: healthy calls and unrelated target changes stay bounded and write no recovery', async (t) => {
+  for (const variant of RECOVERY_STORE_VARIANTS) {
+    await withRecoveryPair(t, variant, async ({ a, b }) => {
+      const originalPrepare = DatabaseSync.prototype.prepare;
+      let knowledgeQueries = 0;
+      DatabaseSync.prototype.prepare = function countedPrepare(sql, ...args) {
+        const statement = originalPrepare.call(this, sql, ...args);
+        if (!String(sql).includes('FROM knowledge')) return statement;
+        return new Proxy(statement, {
+          get(target, property) {
+            const value = Reflect.get(target, property, target);
+            if (property === 'get' || property === 'all' || property === 'run') {
+              return (...callArgs) => {
+                knowledgeQueries += 1;
+                return value.apply(target, callArgs);
+              };
+            }
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      };
+      try {
+        const agentA = { id: `spec-a-bounded-a-${variant.label}` };
+        const agentB = { id: `spec-a-bounded-b-${variant.label}` };
+        emitRun(a.app, agentA, 'spec-a-bounded-healthy', 0, 40);
+        assert.ok(knowledgeQueries <= 4,
+          `${variant.label}: the cold healthy lookup must stay bounded (queries=${knowledgeQueries})`);
+        assert.equal(recoveryRows(a.store.discover().records).length, 0);
+
+        emitBashRun(b.app, agentB, 'spec-a-bounded-other', 3, 0);
+        const eventsBefore = a.store.stats().events;
+        assert.equal(eventsBefore, 3);
+        knowledgeQueries = 0;
+        emitRun(a.app, agentA, 'spec-a-bounded-after', 0, 40);
+        assert.ok(knowledgeQueries <= 4,
+          `${variant.label}: unrelated target changes must not cause a query per success (queries=${knowledgeQueries})`);
+        assert.equal(a.store.stats().events, eventsBefore, `${variant.label}: healthy successes write no recovery`);
+        assert.equal(recoveryRows(a.store.discover().records).length, 0);
+      } finally {
+        DatabaseSync.prototype.prepare = originalPrepare;
+      }
+    });
+  }
+});
+
+test('SPEC A: a failure-path concurrent commit before the token read still recovers at the fifth success', async (t) => {
+  for (const variant of RECOVERY_STORE_VARIANTS) {
+    await withRecoveryPair(t, variant, async ({ a, b }) => {
+      const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+      mock.timers.enable({ apis: ['Date'], now: t0 });
+      const originalPrepare = DatabaseSync.prototype.prepare;
+      let pragmaCalls = 0;
+      let injectedFailureId = null;
+      DatabaseSync.prototype.prepare = function capturedPrepare(sql, ...args) {
+        const statement = originalPrepare.call(this, sql, ...args);
+        if (!String(sql).includes('PRAGMA data_version')) return statement;
+        return new Proxy(statement, {
+          get(target, property) {
+            const value = Reflect.get(target, property, target);
+            if (property === 'get') {
+              return (...callArgs) => {
+                pragmaCalls += 1;
+                // Failure path: call 1 captures the pre-commit token, call 2
+                // reads the post-commit token. Commit a newer failure between
+                // them, exactly like another connection beating the token read.
+                if (pragmaCalls === 2 && injectedFailureId === null) {
+                  injectedFailureId = experienceEventId('spec-a-race', 'concurrent-failure');
+                  b.store.recordFailure({
+                    id: injectedFailureId, type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:read',
+                  });
+                }
+                return value.apply(target, callArgs);
+              };
+            }
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      };
+      try {
+        const agentA = { id: `spec-a-race-a-${variant.label}` };
+        emitRun(a.app, agentA, 'spec-a-race-f1', 1, 0);
+        assert.ok(injectedFailureId, `${variant.label}: the concurrent failure must have been injected`);
+        mock.timers.setTime(t0 + 1000);
+        emitRun(a.app, agentA, 'spec-a-race-ok', 0, 5);
+        const records = a.store.discover().records;
+        const recoveries = recoveryRows(records);
+        assert.equal(recoveries.length, 1, `${variant.label}: five later successes recover the concurrent failure`);
+        assert.equal(recoveries[0].resolvedFailureId, injectedFailureId, `${variant.label}: recovery bound to the newer failure`);
+        assert.equal(a.store.latestToolFailure('tool:read'), null);
+        assert.equal(a.store.stats().events, 3, `${variant.label}: two failures plus one recovery`);
+      } finally {
+        DatabaseSync.prototype.prepare = originalPrepare;
+        mock.timers.reset();
+      }
+    });
   }
 });
 
@@ -967,6 +1234,45 @@ test('real store: a legacy recovery without a failure identity still resolves a 
 });
 
 
+test('guarded recovery followed by a newer legacy recovery clears the old binding', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const store = openSharedExperience(path.join(root, 'shared-experience'));
+    t.after(() => { try { store.close(); } catch { /* closed */ } });
+    const firstFailure = experienceEventId('legacy-over-guarded', 'first');
+    store.recordFailure({ id: firstFailure, type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:read' });
+    mock.timers.setTime(t0 + 100);
+    const guarded = store.recordToolRecovery({
+      id: experienceEventId('legacy-over-guarded', 'guarded'),
+      target: 'tool:read',
+      expectedFailureId: firstFailure,
+    });
+    assert.equal(guarded.committed, true);
+    assert.equal(store.latestToolFailure('tool:read'), null);
+    let lastFailure = null;
+    mock.timers.setTime(t0 + 200);
+    for (let index = 0; index < 5; index += 1) {
+      lastFailure = experienceEventId('legacy-over-guarded', `new-failure-${index}`);
+      store.recordFailure({ id: lastFailure, type: 'tool/error', code: 'CODE_RUN_FAILED', target: 'tool:read' });
+    }
+    assert.equal(store.latestToolFailure('tool:read')?.id, lastFailure);
+    mock.timers.setTime(t0 + 1000);
+    const legacy = store.recordToolRecovery({
+      id: experienceEventId('legacy-over-guarded', 'legacy'),
+      target: 'tool:read',
+    });
+    assert.equal(legacy.committed, true, 'the newer legacy recovery commits');
+    assert.equal(store.latestToolFailure('tool:read'), null,
+      'the newer legacy recovery must resolve the newer failure instead of keeping the older guarded binding');
+    const plan = planEvolutionCandidates({ knowledge: store.discover().records, failureMemory: [] }, { now: PLANNER_NOW });
+    assert.equal(plan.rejected.find((row) => row.problemKey === 'tool read')?.reason, 'already-resolved');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 // --- Tool-scope index equivalence (cold recovery lookup) --------------------
 // The lookup indexes are additive: new stores create them, historical stores
 // keep the original full scan until the explicit offline installer adds them.
@@ -1268,6 +1574,28 @@ test('many same-scope failure rows keep selection and guarded recovery identical
 });
 
 
+test('a lone nested issueType marker without a top-level issueType still falls back', (t) => {
+  const root = temporary(t);
+  const store = openSharedExperience(root);
+  store.close();
+  const id = createHash('sha256').update('only-nested-issue-marker').digest('hex');
+  const db = new DatabaseSync(path.join(root, 'experience.sqlite'));
+  db.prepare('INSERT INTO knowledge VALUES (?,?,?)').run('knowledge:only-nested-issue-marker', JSON.stringify({
+    scope: 'tool read',
+    lastSeen: '2026-11-01T00:00:00.000Z',
+    eventIds: [id],
+    payload: { issueType: 'tool failure' },
+  }), 1);
+  db.close();
+  withStorePair(t, root, ({ indexed, plain }) => {
+    assert.deepEqual(outcomeOfCall(() => indexed.latestToolFailure('tool:read')),
+      outcomeOfCall(() => plain.latestToolFailure('tool:read')),
+      'indexed and unindexed stores must agree on the lone nested-marker row');
+    assert.equal(indexed.latestToolFailure('tool:read')?.id, id,
+      'the raw marker the legacy scan matches must remain visible through the indexed store');
+  });
+});
+
 test('nested, spaced, escaped, duplicate and aliased scope markers fall back and match unindexed', (t) => {
   const root = temporary(t);
   const store = openSharedExperience(root);
@@ -1311,13 +1639,20 @@ test('nested, spaced, escaped, duplicate and aliased scope markers fall back and
   insert('knowledge:escaped-scope-value', JSON.stringify({
     issueType: 'tool failure', scope: 'tool escaped', lastSeen: at(8), eventIds: [event('escaped-value')],
   }).replace('tool escaped', 'tool\\u0020escaped'), 8);
+  // No top-level issueType (its SQL comparison is NULL), top-level canonical
+  // scope, and a nested marker the original raw scan still matches. The SQL
+  // regular-row predicate must not let NULL look "not irregular".
+  insert('knowledge:nested-issue-marker-no-top', JSON.stringify({
+    scope: 'tool nested issue marker', lastSeen: at(9), eventIds: [event('nested-issue-marker')],
+    payload: { issueType: 'tool failure' },
+  }), 9);
   db.close();
 
   withStorePair(t, root, ({ indexed, plain }) => {
     const targets = [
       'tool:nested_scope', 'tool:nested_spaced', 'tool:nested_escaped', 'tool:first_scope',
       'tool:duplicate_scope', 'tool:alias_scope', 'tool:nested_recovered', 'tool:escaped',
-      'tool:missing',
+      'tool:nested_issue_marker', 'tool:missing',
     ];
     for (const target of targets) {
       const indexedOutcome = outcomeOfCall(() => indexed.latestToolFailure(target));
@@ -1325,7 +1660,7 @@ test('nested, spaced, escaped, duplicate and aliased scope markers fall back and
       assert.deepEqual(indexedOutcome, plainOutcome, `marker fallback mismatch for ${target}`);
     }
     for (const target of ['tool:nested_scope', 'tool:nested_spaced', 'tool:nested_escaped',
-      'tool:first_scope', 'tool:duplicate_scope', 'tool:alias_scope']) {
+      'tool:first_scope', 'tool:duplicate_scope', 'tool:alias_scope', 'tool:nested_issue_marker']) {
       const result = indexed.latestToolFailure(target);
       assert.ok(result?.id, `expected a failure for ${target}, got ${JSON.stringify(result)}`);
     }

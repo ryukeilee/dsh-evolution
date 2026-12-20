@@ -81,6 +81,28 @@ test('a successful tool call still fails when the durable flush fails', async ()
   assert.deepEqual(warnings, [], 'nothing is logged when the flush error is the reported error');
 });
 
+test('a structured promotion refusal receipt survives a durable flush failure', async () => {
+  for (const mode of ['commit', 'rollback']) {
+    const { core, tools, warnings } = registrationFixture({ domainStorage: flushFails() });
+    const boom = new Error(`PRIMARY promotion ${mode} failed`);
+    boom.promotionCommitFailed = true;
+    boom.promotionPhase = 'promotion-failed';
+    boom.promotionRuntimeRecovered = mode === 'commit';
+    if (mode === 'rollback') boom.promotionRollbackFailed = true;
+    core.promote = async () => { throw boom; };
+
+    const result = await tools.get('evolution_promote').execute({ experimentId: 'exp-1', confirmation: true }, {});
+    assert.equal(result.ok, false, `${mode}: the refusal receipt must not be replaced`);
+    assert.equal(result.phase, 'promotion-failed');
+    assert.equal(result.runtimeRecovered, mode === 'commit');
+    assert.equal(result.reason, mode === 'commit' ? 'promotion-commit-failed' : 'promotion-rollback-failed');
+    if (mode === 'rollback') assert.equal(result.rollbackFailed, true);
+    assert.equal(warnings.length, 1, `${mode}: the flush failure is still reported once`);
+    assert.match(warnings[0], /domain flush failed after a tool error/);
+    assert.equal(warnings[0].includes(SECRET), false, 'the flush diagnostic is redacted');
+  }
+});
+
 test('the flush diagnostic cannot itself become the failure', async () => {
   // The diagnostic is a foreign call (`ctx.logger.warn`) on the failure path: a
   // logger that throws, returns a rejected promise, or cannot be reached must

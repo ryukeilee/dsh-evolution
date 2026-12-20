@@ -45,6 +45,9 @@ import {
   writeReportFile,
 } from '../scripts/acceptance/task-benefit.mjs';
 import { validateTaskBenefit } from '../lib/orchestrator.js';
+import {
+  PROTOCOL_VERSION, SCHEMA_VERSION, mintTaskId, validateTaskRequest,
+} from '../lib/desktop-task-protocol.js';
 
 const TOKENS = ['sentinel-a', 'sentinel-b', 'sentinel-c'];
 
@@ -77,6 +80,52 @@ test('the task definition and expected values are bounded before any session run
   assert.throws(() => normalizeTask({ id: 'ok', prompt: '', expect: 'e' }), /task\.prompt/);
   assert.equal(answerMatches('values: sentinel-a and sentinel-b', ['sentinel-a', 'sentinel-b']), true);
   assert.equal(answerMatches('values: sentinel-a', ['sentinel-a', 'sentinel-b']), false);
+});
+
+test('task expect parsing accepts and rejects the same forms in the protocol and producer', () => {
+  const host = 'return { name: "ctx", inject: ["tools"], apply() {} };';
+  const requestFor = (expect, answers) => ({
+    schemaVersion: SCHEMA_VERSION,
+    protocol: PROTOCOL_VERSION,
+    taskId: mintTaskId(),
+    createdAt: new Date().toISOString(),
+    requester: { profile: 'acp' },
+    plan: {
+      proposal: {
+        why: 'w', target: 'plugin:ctx', impactScope: ['s'], successMetrics: ['m'],
+        improvement: 'context-policy', benefitModel: { kind: 'workflow' },
+      },
+      composition: { name: 'ctx', purpose: 'p', code: { host } },
+      verification: {
+        observations: 2,
+        task: {
+          id: 'count-letters', prompt: 'Count letters.', expect, runs: 3,
+          ...(answers === undefined ? {} : { answers }),
+        },
+        functionalCheck: { tool: 'read', arguments: { path: '/tmp/x' }, expected: 'ok' },
+      },
+      requestedTargetProfiles: ['acp'],
+    },
+  });
+  for (const [expect, answers, accepted] of [
+    ['Count letters.', undefined, true],
+    ['["alpha","beta"]', undefined, true],
+    ['["alpha","beta"]', { 'a.txt': 'alpha', 'b.txt': 'beta' }, true],
+    ['[]', undefined, false],
+    ['[123]', undefined, false],
+  ]) {
+    let producerAccepted = true;
+    let producerError = null;
+    try {
+      normalizeTask({ id: 'count-letters', prompt: 'Count letters.', expect, ...(answers === undefined ? {} : { answers }) });
+    } catch (error) {
+      producerAccepted = false;
+      producerError = error;
+    }
+    const protocol = validateTaskRequest(requestFor(expect, answers));
+    assert.equal(protocol.ok, accepted, `${expect}: protocol ${(protocol.issues ?? []).join('; ')}`);
+    assert.equal(producerAccepted, accepted, `${expect}: producer ${producerError?.message ?? ''}`);
+  }
 });
 
 test('task prompt and expect bind the trimmed text across producer artifacts', () => {

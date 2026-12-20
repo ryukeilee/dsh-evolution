@@ -204,6 +204,11 @@ function fakeKernel({ behavior = 'stable', facts = null } = {}) {
       // normal (non-isError) tool value with an explicit recovery proof.
       return { ok: false, experimentId: 'exp-desktop-task-1', phase: 'promotion-failed', reason: 'package-inspection-failed', runtimeRecovered: true };
     }
+    if (behavior === 'promotion-rollback-failed') {
+      // The journaled commit failed and its rollback failed too: the receipt is
+      // terminal but explicitly makes no runtime-recovery claim.
+      return { ok: false, experimentId: 'exp-desktop-task-1', phase: 'promotion-failed', reason: 'promotion-rollback-failed', runtimeRecovered: false, rollbackFailed: true };
+    }
     const obligation = args.canaryVerification ? normalizeCanaryVerification(args.canaryVerification) : null;
     if (obligation?.kind === 'candidate-workload') {
       state.workloadObligation = { bindingDigest: obligation.bindingDigest, requiredObservations: obligation.requiredObservations };
@@ -1100,6 +1105,28 @@ test('a proven-recovered promotion failure fails the task without wedging the qu
   const nextTaskId = await submit(home, plan, mintTaskId());
   const next = await waitForState(home, nextTaskId, (value) => value.phase !== undefined, 10_000);
   assert.notEqual(next.phase, 'promoting', 'the second task must actually start');
+});
+
+test('a failed promotion rollback terminalizes without claiming revert recovery or blocking the queue', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const kernel = fakeKernel({ behavior: 'promotion-rollback-failed' });
+  const ctx = fakeCtx(kernel, plan);
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId);
+  const failed = await waitForState(home, taskId, (value) => value.phase === 'failed', 10_000);
+  assert.equal(failed.error.code, 'E_DESKTOP_PROMOTION_ROLLBACK_FAILED');
+  assert.match(failed.error.message, /promotion-rollback-failed/);
+  assert.equal(failed.revert.ok, false, 'a failed rollback must not be recorded as a successful revert');
+  assert.equal(failed.revert.status, 'rollback-failed');
+  assert.equal(kernel.state.reverts, 0, 'revert cannot act on a terminal promotion-failed record');
+  assert.notEqual(failed.cleanupPending, true, 'no impossible pending cleanup may block the queue');
+  const nextTaskId = await submit(home, plan, mintTaskId());
+  const next = await waitForState(home, nextTaskId, (value) => value.phase !== undefined, 10_000);
+  assert.notEqual(next.phase, 'promoting', 'the next task must actually start');
 });
 
 test('a refused pre-canary cleanup reverts instead of replaying the canary', async (t) => {

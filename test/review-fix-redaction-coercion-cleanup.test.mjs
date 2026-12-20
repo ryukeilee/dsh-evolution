@@ -387,7 +387,7 @@ test('evolution_promote(): a pre-canary cleanup refusal is published as a refusa
   assert.equal(result.reason, 'promotion-cleanup-failed');
 });
 
-test('evolution_promote(): a durable commit refusal is published as a proven-recovery receipt', async (t) => {
+test('evolution_promote(): durable commit and rollback refusals are published as distinct receipts', async (t) => {
   // The Trial is already disposed and its runtime recovery proved before the
   // durable promotion write starts. A failure there is terminal
   // `promotion-failed`, not an unproven cleanup: the registered adapter must
@@ -428,6 +428,19 @@ test('evolution_promote(): a durable commit refusal is published as a proven-rec
   assert.equal(result.phase, 'promotion-failed', 'the host sees the terminal kernel phase');
   assert.equal(result.runtimeRecovered, true, 'the proved recovery lets the host terminalize the task without revert retry');
   assert.equal(result.reason, 'promotion-commit-failed');
+
+  const rollback = new Error('Evolution promotion rollback failed; journal preserved');
+  rollback.promotionCommitFailed = true;
+  rollback.promotionPhase = 'promotion-failed';
+  rollback.promotionRuntimeRecovered = false;
+  rollback.promotionRollbackFailed = true;
+  core.promote = async () => { throw rollback; };
+  const rollbackResult = await definitions.get('evolution_promote').execute({ experimentId: 'exp-adapter', confirmation: true }, {});
+  assert.equal(rollbackResult.ok, false, 'the rollback refusal is also an ordinary receipt');
+  assert.equal(rollbackResult.phase, 'promotion-failed');
+  assert.equal(rollbackResult.runtimeRecovered, false, 'a failed rollback makes no recovery claim');
+  assert.equal(rollbackResult.rollbackFailed, true);
+  assert.equal(rollbackResult.reason, 'promotion-rollback-failed');
 });
 
 test('promote(): the promotion-cleanup branch keeps the target lock on purpose and releases only the claim', async (t) => {

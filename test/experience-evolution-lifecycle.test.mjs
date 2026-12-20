@@ -931,6 +931,80 @@ test('unattributed per-round savings stay neutral, leave no failure memory, and 
   await h.orchestrator.revert({ experimentId: again.experimentId, reason: 'test complete' }, h.exec);
 });
 
+test('task evidence whose mechanism never ran stays unlearned on revert and promotion-gate rejection', async (t) => {
+  const events = [];
+  const h = await createHarness(t, 'task-mechanism-never-ran', { config: {
+    eventBridge: { emit: (type, record, payload) => { events.push({ type, learn: payload?.learn }); return { audit: { at: new Date().toISOString() } }; } },
+  } });
+  seedFailures(h.store, TARGET, 3);
+  const experimentId = await proposeExperiment(h, { benefitModel: { kind: 'workflow' } });
+  await startTrial(h, experimentId);
+  const artifact = perRoundTaskEvidenceFor(h, experimentId, 'attributed');
+  artifact.adoption = { sessionsUsingCandidate: 0, sessionsExercised: 0 };
+  artifact.rounds.candidate = artifact.rounds.baseline.map((row) => ({ ...row, usedCandidate: false }));
+  artifact.candidate = { ...artifact.candidate, turns: artifact.baseline.turns, toolCalls: artifact.baseline.toolCalls };
+  const measured = h.orchestrator.measure({
+    experimentId,
+    taskId: artifact.taskId,
+    observation: measuredObservation({ orphanResources: ['none'], taskBenefit: artifact }),
+  }, h.exec);
+  assert.equal(measured.ok, true);
+  assert.equal(measured.observation.taskBenefit.mechanismRan, false);
+  assert.equal(measured.decision.kind, 'insufficient-evidence');
+
+  const gate = await h.orchestrator.promote({ experimentId, confirmation: true }, h.exec);
+  assert.equal(gate.ok, false);
+  assert.equal(gate.reason, 'promotion-gate');
+  assert.equal(gate.decision.kind, 'insufficient-evidence');
+  assert.ok(!events.some((event) => event.type === 'failure-learned'),
+    'a task artifact whose mechanism never ran must not emit failure-learned');
+  assert.equal(h.orchestrator.memory.data.entries.length, 0,
+    'a task artifact whose mechanism never ran must not write failure memory');
+
+  const reverted = await h.orchestrator.revert({ experimentId, reason: 're-measure later' }, h.exec);
+  assert.equal(reverted.ok, true);
+  assert.equal(h.orchestrator.memory.data.entries.length, 0,
+    'revert must not turn unproven task evidence into failure memory');
+});
+
+test('a second terminal failure for the same experiment still writes its archive after a gate rejection', async (t) => {
+  const h = await createHarness(t, 'archive-second-failure');
+  seedFailures(h.store, TARGET, 3);
+  const experimentId = await proposeExperiment(h);
+  await startTrial(h, experimentId);
+  const measured = h.orchestrator.measure({
+    experimentId,
+    observation: measuredObservation({
+      cleanupEvidence: undefined,
+      performanceChange: 1,
+      errorChange: 0,
+      beforeMetrics: { turns: 10 },
+      afterMetrics: { turns: 5 },
+      observationWindow: 'w1',
+      sampleCount: 3,
+    }),
+  }, h.exec);
+  assert.equal(measured.gates.eligible, false);
+  const gate = await h.orchestrator.promote({ experimentId, confirmation: true }, h.exec);
+  assert.equal(gate.reason, 'promotion-gate');
+  const archiveFile = path.join(h.paths.archiveDir, `${experimentId}.md`);
+  assert.match(await fs.readFile(archiveFile, 'utf8'), /- terminal reason: promotion-gate/);
+
+  h.runner.stop = async () => ({ ok: false, error: 'stop refused' });
+  h.runner.undefine = async () => ({ ok: false, error: 'undefine refused' });
+  const reverted = await h.orchestrator.revert({ experimentId, reason: 'second failure' }, h.exec);
+  assert.equal(reverted.ok, false);
+  assert.equal(reverted.phase, 'revert-failed');
+  const record = h.orchestrator.requireOwned(experimentId, h.exec.agent);
+  assert.equal(record.archivePath, archiveFile,
+    'the second failure archive must keep the experiment Markdown path, not the memory path');
+  const archived = await fs.readFile(archiveFile, 'utf8');
+  assert.match(archived, /- state: revert-failed/);
+  assert.match(archived, /- terminal reason: revert/);
+  assert.equal(h.orchestrator.memory.data.entries.length, 2,
+    'the distinct second failure is learned under its own signature');
+});
+
 test('cross-metric per-round savings stay insufficient, fail the gate, leave no failure memory, and allow re-propose', async (t) => {
   const events = [];
   const h = await createHarness(t, 'task-rounds-cross-metric', { config: {
