@@ -1132,6 +1132,37 @@ test('a self-contained plugin with no workflow use becomes a reversible, owner-o
   assert.equal(composed.stable.retirementCandidates, 1);
 });
 
+test('a retirement command targets the reviewed home and data root, not the default installation', async (t) => {
+  const env = await fixture(t, 'value-retire-root');
+  await writeConsumers(env);
+  const usage = {
+    source: 'session-evidence', coverage: USAGE_COVERAGE,
+    capturedAt: '2026-11-18T00:00:00.000Z',
+    records: {
+      [RECORD_ID]: {
+        workflowInvocations: 0,
+        verificationInvocations: 0,
+        unattributedInvocations: 0,
+        capabilityAssessment: 'self-contained',
+      },
+    },
+  };
+  const home = path.join(env.root, 'custom-home');
+  const result = await readPublishedPluginReview({ paths: env.paths, host: CURRENT_HOST, usage, home });
+  const candidate = result.retirementCandidates[0];
+  assert.ok(candidate, 'the fixture yields one retirement candidate');
+  for (const command of candidate.commands) {
+    assert.ok(command.includes(`--home '${home}'`), command);
+    assert.ok(command.includes(`--data-root '${env.paths.dataRoot}'`), command);
+  }
+  const action = result.nextActions.find((row) => row.action === REVIEW_ACTIONS.RETIRE);
+  assert.ok(action);
+  for (const command of action.commands) {
+    assert.ok(command.includes(`--home '${home}'`), command);
+    assert.ok(command.includes(`--data-root '${env.paths.dataRoot}'`), command);
+  }
+});
+
 test('an incomplete or stale projection cannot produce a retirement recommendation', async (t) => {
   const env = await fixture(t, 'value-untrusted-zero');
   await writeConsumers(env);
