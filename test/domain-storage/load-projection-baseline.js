@@ -12,6 +12,7 @@ import { reverseStagedWindowDeferredRound } from "./staged-window-deferred-basel
 import { reverseSensitiveKeyMemoRound } from "./sensitive-key-memo-baseline.js";
 import { reverseLockIdentityCompletionRound } from "./lock-identity-completion-baseline.js";
 import { reverseReclaimPrefixEvidenceRound } from "./reclaim-prefix-evidence-baseline.js";
+import { reverseMalformedRecordRedactionRound } from "./domain-storage-baseline.js";
 import { STAGED_SAVE_CHECK_TEXT } from "./staged-save-check-text.js";
 
 // Revert the projection-free load round, so the whole pre-change tree can be
@@ -281,7 +282,7 @@ export async function loadProjectionBaseline() {
           reverseStagedWindowDeferredRound(file,
             reverseFloorGenerationRound(file, reverseSensitiveKeyMemoRound(file,
               reverseLockIdentityCompletionRound(file,
-                reverseReclaimPrefixEvidenceRound(file, source))))))))]));
+                reverseReclaimPrefixEvidenceRound(file, reverseMalformedRecordRedactionRound(file, source)))))))))]));
   for (const { file, post, pre } of HUNKS) {
     const source = reconstructed.get(file);
     assert.ok(source !== undefined, `${file} is not part of the projection-free load round`);

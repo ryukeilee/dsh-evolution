@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
@@ -153,4 +153,21 @@ test("带语义的 cycle compact 仍保留每轮身份", async () => {
   assert.equal(memory.history("cycles").length, 8);
   assert.equal(memory.knowledgeSnapshot().reduce((sum, entry) => sum + entry.count, 0), 8);
   assert.equal(report.consolidated >= 8, true);
+});
+
+test("event bridge replay rejects malformed JSON without echoing its bytes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dsh-memory-replay-"));
+  try {
+    const file = join(dir, "events.jsonl");
+    await writeFile(file, "hunter2-TOPSECRET trailing\n");
+    const memory = new EvolutionMemory({ mutationAuthority: authority() });
+    await assert.rejects(memory.replayExecutionEvents({ filePath: file }), (error) => {
+      assert.equal(String(error?.message).includes("hunter2"), false);
+      assert.equal(JSON.stringify(error?.details ?? {}).includes("hunter2"), false);
+      assert.match(String(error?.message), /Evolution execution event JSON is invalid/);
+      return true;
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

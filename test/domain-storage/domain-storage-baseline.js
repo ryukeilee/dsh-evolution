@@ -1375,8 +1375,27 @@ const reversals = [
    "  z.object({ evolution: z.object({ schema: z.number().int().min(4) }).catchall(json).optional() }).strict());"]
 ];
 
+export function reverseMalformedRecordRedactionRound(file, source) {
+  if (file !== "lib/domain-storage.js") return source;
+  const post = "    const absorb = (line, { witnessed }) => {\n" +
+    "      let envelope;\n" +
+    "      try { envelope = JSON.parse(line); } catch {\n" +
+    "        const error = new Error('E_DOMAIN_EVENT_LOG_INVALID: event bridge record is not valid JSON');\n" +
+    "        error.code = 'E_DOMAIN_EVENT_LOG_INVALID';\n" +
+    "        throw error;\n" +
+    "      }\n";
+  const pre = "    const absorb = (line, { witnessed }) => {\n" +
+    "      const envelope = JSON.parse(line);\n";
+  assert.equal(source.split(post).length - 1, 1,
+    "malformed event-bridge record redaction must occur exactly once before reconstruction");
+  return source.replace(post, pre);
+}
+
 /** Revert only the retained write-path variant; everything else stays as written. */
 export function reconstructPreMerge(source) {
+  // The malformed-record parse redaction is the newest change to the working
+  // file; restore the parser line the pinned rounds below were written against.
+  source = reverseMalformedRecordRedactionRound("lib/domain-storage.js", source);
   // The reclaim's single-pass prefix evidence round is the newest change to this
   // file, so it is reversed first and every older anchor below sees the text it
   // was written against.
