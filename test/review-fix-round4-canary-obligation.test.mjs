@@ -369,6 +369,50 @@ test('a context-policy promotion refuses to commit without a functional-check ob
   assert.equal(record.state, 'measured', 'the refusal happens before the promotion state machine starts');
 });
 
+test('a malformed canaryVerification is refused instead of silently becoming health-only', async (t) => {
+  const root = await scratchRoot('round4-invalid-obligation');
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const paths = { ...promotionPaths(root), startupDrift: false, promotionRuntime: unitPromotionRuntime() };
+  await fsp.writeFile(paths.compositionPath, '[]\n');
+  const ctx = orchestratorContext();
+  ctx.dynamicCordisRunner = {
+    snapshot: () => [],
+    inspectPackage: () => ({ code: { host: HOST_CODE } }),
+    stop: async () => ({ ok: true }),
+    undefine: async () => ({ ok: true }),
+  };
+  const core = new EvolutionOrchestrator(ctx, paths);
+  const exec = execFor('invalid-obligation-owner');
+  const proposal = core.propose({
+    why: 'tool experiment', target: 'plugin:invalid-obligation', impactScope: ['runtime'],
+    successMetrics: ['errors'],
+  }, exec);
+  const record = core.experiments.get(proposal.experimentId);
+  record.state = 'trial';
+  record.pluginId = 'plugin-invalid-obligation';
+  record.packageId = 'package-invalid-obligation';
+  record.targets = ['plugin:invalid-obligation'];
+  core.acquireTargets(record);
+  core.measure({
+    experimentId: record.id,
+    observation: {
+      solvesProblem: true, metrics: { errors: 0 }, beforeMetrics: { errors: 1 },
+      afterMetrics: { errors: 0 }, observationWindow: '5m', sampleCount: 5,
+      repeatable: true, regressionPassed: true, reversible: true, cleanupEvidence: 'disposed trial',
+      orphanResources: [],
+    },
+  }, exec);
+  for (const invalid of [{ tool: 'bash', observations: 2 }, { observations: 2 }, { tool: 'read', observations: 9 }]) {
+    await assert.rejects(
+      core.promote({ experimentId: record.id, confirmation: true, canaryVerification: invalid }, exec),
+      /canaryVerification/,
+      `a malformed obligation must not degrade to health-only: ${JSON.stringify(invalid)}`,
+    );
+    assert.equal(record.state, 'measured', 'the refusal happens before the promotion state machine starts');
+    assert.equal(await exists(path.join(paths.promotionStateDir, 'journal.json')), false, 'no durable promotion was written');
+  }
+});
+
 test('journals without an obligation keep the health-only canary behavior', async (t) => {
   const { core } = await scene(t, { observations: [] });
   await core.observeCanary({
