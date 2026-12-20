@@ -316,7 +316,7 @@ test('the discard boundary is found on bytes, so a torn or invalid tail is retai
     // *complete* line rather than skipping bytes (the released behaviour). What
     // matters here is that the truncation kept them byte for byte, so the evidence
     // of the damage is still on disk.
-    await assert.rejects(() => port.flush(), /Expected property name/);
+    await assert.rejects(() => port.flush(), /E_DOMAIN_EVENT_LOG_INVALID/);
   } finally { await port.close().catch(() => {}); }
 });
 
