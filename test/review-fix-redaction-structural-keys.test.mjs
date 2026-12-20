@@ -454,6 +454,46 @@ test('measure() stores projected evidence and the bridge carries no plaintext', 
   }).includes(SECRET), false, 'the rendered archive carries no plaintext');
 });
 
+test('propose() target claims cross the credential boundary before the promotion journal', async (t) => {
+  const h = await harness(t, 'targets');
+  const proposal = h.core.propose({
+    why: 'target projection',
+    target: `plugin:password=${SECRET}`,
+    targets: { plugins: [`plugin token: ${SECRET}`], components: ['safe-component'] },
+    impactScope: ['test'],
+    successMetrics: ['errors'],
+  }, h.exec);
+  const record = h.core.experiments.get(proposal.experimentId);
+  assert.equal(JSON.stringify(record.targets).includes(SECRET), false, 'the record targets carry no plaintext');
+  assert.equal(record.targets.some((target) => target.includes('[redacted]')), true, 'the credential-shaped target is redacted');
+  assert.equal(record.targets.includes('component:safe-component'), true, 'ordinary targets are unchanged');
+
+  const fallback = h.core.propose({
+    why: 'target fallback projection',
+    target: `plugin:password=${SECRET}`,
+    impactScope: ['test'],
+    successMetrics: ['errors'],
+  }, h.exec);
+  const fallbackRecord = h.core.experiments.get(fallback.experimentId);
+  assert.equal(JSON.stringify(fallbackRecord.targets).includes(SECRET), false,
+    'the target-derived fallback claim carries no plaintext');
+
+  await h.core.trial({ experimentId: proposal.experimentId, composition: COMPOSITION }, h.exec);
+  h.core.measure({
+    experimentId: proposal.experimentId,
+    observation: {
+      solvesProblem: true, performanceChange: 'decreased', metrics: { errors: 0 },
+      beforeMetrics: { errors: 1 }, afterMetrics: { errors: 0 }, observationWindow: '1h',
+      sampleCount: 2, benefitEvidence: 'measured', repeatable: true, regressionPassed: true,
+      reversible: true, cleanupEvidence: 'clean', orphanResources: [],
+    },
+  }, h.exec);
+  await h.core.promote({ experimentId: proposal.experimentId, confirmation: true }, h.exec);
+  const journal = await readText(path.join(h.paths.promotionStateDir, 'journal.json'));
+  assert.ok(journal.length > 0, 'the promotion journal was written');
+  assert.equal(journal.includes(SECRET), false, 'the promotion journal carries no plaintext target');
+});
+
 // ---------------------------------------------------------------------------
 // 5. The promotion lock token is not on the compactValue path.
 // ---------------------------------------------------------------------------
