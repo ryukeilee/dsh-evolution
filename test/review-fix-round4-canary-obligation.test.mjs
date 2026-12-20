@@ -174,6 +174,39 @@ test('the canary binding rejects malformed descriptors and distinguishes deep va
   })() }), null, 'over-deep input is rejected instead of colliding');
 });
 
+test('the canary binding rejects lossy values and detaches the stored descriptor', () => {
+  const base = { tool: 'read', arguments: { path: '/tmp/x' }, resultPath: ['value'], observations: 2 };
+  const sparse = [];
+  sparse[1] = 'x';
+  assert.equal(normalizeCanaryVerification({ ...base, expected: sparse }), null,
+    'a sparse array cannot be serialized losslessly');
+  assert.equal(normalizeCanaryVerification({ ...base, expected: new Date(0) }), null,
+    'a non-plain object must not serialize like an empty record');
+  const withExtra = ['x'];
+  withExtra.note = 'extra';
+  assert.equal(normalizeCanaryVerification({ ...base, expected: withExtra }), null,
+    'an array with non-index properties is not a dense JSON array');
+  const withGetter = {};
+  Object.defineProperty(withGetter, 'ok', { enumerable: true, get() { return true; } });
+  assert.equal(normalizeCanaryVerification({ ...base, expected: withGetter }), null,
+    'an accessor can answer differently on a second read');
+  const sparsePath = ['value'];
+  sparsePath[2] = 'tail';
+  assert.equal(normalizeCanaryVerification({ ...base, resultPath: sparsePath }), null,
+    'a sparse resultPath is not a lossless path');
+
+  const expected = { ok: true, nested: { value: 1 } };
+  const argumentsValue = { path: '/tmp/x' };
+  const normalized = normalizeCanaryVerification({ ...base, arguments: argumentsValue, expected });
+  assert.ok(normalized, 'a legal descriptor is accepted');
+  expected.ok = false;
+  argumentsValue.path = '/tmp/changed';
+  assert.deepEqual(normalized.descriptor.expected, { ok: true, nested: { value: 1 } },
+    'the stored descriptor is detached from caller mutation');
+  assert.deepEqual(normalized.descriptor.arguments, { path: '/tmp/x' },
+    'stored arguments are detached from caller mutation');
+});
+
 test('the canary binding validates the complete ordered workload obligation', () => {
   const workload = {
     targetTool: 'read_complete_line',
