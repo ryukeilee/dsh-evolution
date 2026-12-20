@@ -525,6 +525,11 @@ async function runNegativeControls({ artifact, planTarget, selection }) {
     { label: 'missing', artifact: null, code: 'E_DESKTOP_TASK_EVIDENCE_MISSING' },
     { label: 'mismatch', artifact: (copy) => { copy.candidateHostSha256 = 'd'.repeat(64); }, code: 'E_DESKTOP_TASK_EVIDENCE_MISMATCH' },
     { label: 'no-benefit', artifact: (copy) => {
+      if (copy.task?.mode === 'repair') {
+        copy.baseline.correct = copy.baseline.sessions;
+        for (const row of copy.rounds?.baseline ?? []) row.correct = true;
+        return;
+      }
       copy.candidate.turns = copy.baseline.turns;
       copy.candidate.toolCalls = copy.baseline.toolCalls;
       // Keep the per-round rows internally consistent with the aggregate.
