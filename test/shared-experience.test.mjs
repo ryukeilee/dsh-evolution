@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openSharedExperience, experienceEventId } from '../lib/shared-experience.js';
 import { normalizeKnowledgeEvent, mergeKnowledgeEntry } from '../lib/dockyard-domain/knowledge.js';
 import { managedPatch, setupPlan } from '../scripts/setup-experience.mjs';
@@ -369,6 +369,54 @@ test('setup CLI rejects missing option values without invoking the installer', (
   assert.equal(JSON.parse(dry.stdout).apply, false);
   assert.deepEqual(JSON.parse(dry.stdout).profiles.map((row) => row.profile), ['acp', 'web', 'desktop']);
   assert.equal(fs.existsSync(marker), false);
+});
+
+test('setup failure writing the package cache leaves no partial artifact behind', (t) => {
+  if (process.platform === 'win32') { t.skip('the stub CLI is a POSIX shell script'); return; }
+  const root = temporary(t);
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const tarball = path.join(root, 'candidate.tgz');
+  fs.writeFileSync(tarball, 'candidate bytes');
+  const hook = path.join(root, 'fail-cache-write.mjs');
+  fs.writeFileSync(hook, `import fs from 'node:fs';
+const openSync = fs.openSync;
+const writeFileSync = fs.writeFileSync;
+const closeSync = fs.closeSync;
+let cacheFd = null;
+fs.openSync = function (target, flags, ...rest) {
+  const fd = openSync.call(fs, target, flags, ...rest);
+  if (typeof target === 'string' && target.includes('evolution-package-cache')
+    && target.endsWith('.tgz') && flags === 'wx') cacheFd = fd;
+  return fd;
+};
+fs.writeFileSync = function (file, data, options) {
+  if (file === cacheFd) {
+    const bytes = Buffer.from(data);
+    writeFileSync.call(fs, file, bytes.subarray(0, Math.max(1, Math.floor(bytes.length / 2))), options);
+    const error = new Error('ENOSPC: no space left on device, write');
+    error.code = 'ENOSPC';
+    throw error;
+  }
+  return writeFileSync.call(fs, file, data, options);
+};
+fs.closeSync = function (fd) {
+  if (fd === cacheFd) cacheFd = null;
+  return closeSync.call(fs, fd);
+};
+`);
+  const stub = path.join(root, 'stub-dsh');
+  fs.writeFileSync(stub, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const run = spawnSync(process.execPath, [
+    '--max-old-space-size=4096', '--import', pathToFileURL(hook).href,
+    path.join(repoRoot, 'scripts', 'setup-experience.mjs'),
+    '--tarball', tarball, '--home', home, '--cli', stub, '--apply',
+  ], { encoding: 'utf8', env: { ...process.env, DSH_HOME: home } });
+  assert.equal(run.status, 1, `exit ${run.status}: ${run.stdout}\n${run.stderr}`);
+  assert.match(run.stderr, /ENOSPC/);
+  const cacheDir = path.join(home, 'storages', 'evolution-package-cache');
+  const leftovers = fs.existsSync(cacheDir) ? fs.readdirSync(cacheDir) : [];
+  assert.deepEqual(leftovers, [], 'a failed cache write must remove the entry this run created');
 });
 
 test('daily collector configuration leaves manual lifecycle and startup canary hooks intact', () => {
