@@ -537,6 +537,41 @@ test('trial composition text is projected before it can reach a rollback receipt
   assert.match(receipt.composition.name, /\[redacted\]/, 'the receipt keeps the redacted composition identity');
 });
 
+test('canary observation identifiers cross the credential boundary before the journal', async (t) => {
+  const h = await harness(t, 'canary-fields');
+  const proposal = h.core.propose({
+    why: 'canary field projection', target: 'plugin:canary-fields',
+    impactScope: ['test'], successMetrics: ['errors'],
+  }, h.exec);
+  await h.core.trial({ experimentId: proposal.experimentId, composition: COMPOSITION }, h.exec);
+  h.core.measure({
+    experimentId: proposal.experimentId,
+    observation: {
+      solvesProblem: true, performanceChange: 'decreased', metrics: { errors: 0 },
+      beforeMetrics: { errors: 1 }, afterMetrics: { errors: 0 }, observationWindow: '1h',
+      sampleCount: 2, benefitEvidence: 'measured', repeatable: true, regressionPassed: true,
+      reversible: true, cleanupEvidence: 'clean', orphanResources: [],
+    },
+  }, h.exec);
+  await h.core.promote({ experimentId: proposal.experimentId, confirmation: true }, h.exec);
+  const observation = await h.core.observeCanary({
+    experimentId: proposal.experimentId,
+    startupVerified: true,
+    componentHealth: 'active',
+    dependenciesPresent: true,
+    metricRegression: false,
+    barrier: { id: `window token: ${SECRET}`, reached: true },
+    evidence: { source: 'redaction-test' },
+  }, h.exec);
+  assert.equal(observation.ok, true, 'the observation advanced the canary');
+  assert.equal(JSON.stringify(observation.canary).includes(SECRET), false, 'the returned canary carries no plaintext');
+  const journal = await readText(path.join(h.paths.promotionStateDir, 'journal.json'));
+  assert.ok(journal.length > 0, 'the canary journal was written');
+  assert.equal(journal.includes(SECRET), false, 'the canary journal carries no plaintext identifier');
+  const stored = JSON.parse(journal);
+  assert.match(stored.canary.observations.at(-1).barrierId, /\[redacted\]/);
+});
+
 // ---------------------------------------------------------------------------
 // 5. The promotion lock token is not on the compactValue path.
 // ---------------------------------------------------------------------------
