@@ -246,4 +246,46 @@ await test('writeDurablePromotion: a configured path without a line break render
   assert(lines.includes(`- durable capability: ${path.basename(durable.pluginPath)} (${durable.pluginPath})`), 'the durable capability line is unchanged');
 });
 
+await test('writeDurablePromotion: replacing the pointer section removes every stale pointer line', async () => {
+  const root = path.join(scratch, 'pointer-existing-section');
+  fs.mkdirSync(root, { recursive: true });
+  const paths = promotionPaths(root);
+  paths.promotionRuntime = unitPromotionRuntime();
+  fs.writeFileSync(paths.compositionPath, '[]\n');
+  const oldPointer = [
+    '# Evolution',
+    '',
+    '## 实验指针',
+    '- last experiment: exp-previous (stable)',
+    '- durable capability: dsh-evolution-promoted-aaaaaaaaaaaa (/old/promoted/plugin)',
+    '- next session: preset evolution re-reads the composition and mounts the promoted Cordis Plugin',
+    '- rollback: remove composition row evolution-promoted-aaaaaaaaaaaa and the plugin directory /old/promoted/plugin, then start a new session',
+    '- archive: /old/archive/exp-previous.md',
+    '',
+    '## Notes',
+    'keep this section',
+    '',
+  ].join('\n');
+  fs.writeFileSync(paths.evolutionPath, oldPointer);
+  const durable = await mod.writeDurablePromotion({
+    experiment: promotionExperiment('exp-pointer-replace'),
+    paths,
+    packageInspection: { code: { host: HOST_CODE } },
+  });
+  const text = fs.readFileSync(paths.evolutionPath, 'utf8');
+  const lines = text.split('\n');
+  assert((lines.filter((line) => line === '## 实验指针').length) === 1, 'one pointer section remains');
+  assert(!(lines.includes('- last experiment: exp-previous (stable)')), 'the old last-experiment line is removed');
+  assert(!(lines.includes('- durable capability: dsh-evolution-promoted-aaaaaaaaaaaa (/old/promoted/plugin)')), 'the old capability line is removed');
+  assert(!(lines.some((line) => line.includes('/old/promoted/plugin') || line.includes('/old/archive/exp-previous.md'))), 'no stale pointer value survives');
+  assert((lines.filter((line) => line.startsWith('- last experiment: ')).length) === 1, 'only the new pointer bullet is present');
+  assert((lines.filter((line) => line.startsWith('- durable capability: ')).length) === 1, 'only the new capability bullet is present');
+  assert((lines.filter((line) => line.startsWith('- rollback: ')).length) === 1, 'only the new rollback bullet is present');
+  assert((lines.filter((line) => line.startsWith('- archive: ')).length) === 1, 'only the new archive bullet is present');
+  assert((lines.includes(`- archive: ${durable.archivePath}`)), 'the new archive pointer is present');
+  assert((lines.includes('## Notes')), 'content after the pointer section is preserved');
+  assert((lines.includes('keep this section')), 'the following section body is preserved');
+  assert(text.indexOf('## 实验指针') < text.indexOf('## Notes'), 'the pointer section stays before the following section');
+});
+
 summary();
