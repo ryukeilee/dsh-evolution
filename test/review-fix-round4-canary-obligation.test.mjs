@@ -119,6 +119,11 @@ test('a functional check that binds to a different plan is a canary regression',
   const result = await core.observeCanary(functional('task-forged', 'a'.repeat(64)), execFor(OWNER));
   assert.equal(result.stable, undefined);
   assert.match(result.phase, /rolled-back|revert/i, `a forged binding must roll back, got ${JSON.stringify(result)}`);
+  assert.equal(result.decision?.kind, 'regression');
+  assert.match(result.decision.reasons.join(' '), /functional check/i,
+    'the regression reason names the functional check that actually failed');
+  assert.doesNotMatch(result.decision.reasons.join(' '), /startup|component|dependency/i,
+    'a function mismatch is not mislabeled as a startup, component or dependency regression');
 });
 
 test('the canary binding rejects malformed descriptors and distinguishes deep values', () => {
