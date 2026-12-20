@@ -265,6 +265,18 @@ test('repair pilot: a recovered baseline is insufficient evidence, not an accept
   assert.match(source, /classifyRepairRun\(\{[^}]*sessions: producer\.report\.sessions/);
 });
 
+test('repair pilot: the fresh consumer proof only requires the declared task files', async () => {
+  const source = await fs.readFile(new URL('../scripts/acceptance/run-task-benefit-loop.mjs', import.meta.url), 'utf8');
+  // The repair scenario adds a control.json workload fixture beside the task
+  // files. The fresh consumer only answers the declared task, so requiring a
+  // start read of every fixture (including the control) would fail after a
+  // successful promotion.
+  assert.match(source, /let taskFiles = \[\];/);
+  assert.match(source, /taskFiles = files\.filter\(\(f\) => !f\.isControl\);/);
+  assert.match(source, /for \(const file of taskFiles\) \{/);
+  assert.doesNotMatch(source, /for \(const file of files\) \{/);
+});
+
 test('repair pilot: a control-less workload cannot satisfy the quality gate alone', () => {
   // `compareWorkflowProbeRuns` treats an empty control set as stable, so
   // `qualityControl` can be true on a probe the comparator calls insufficient.

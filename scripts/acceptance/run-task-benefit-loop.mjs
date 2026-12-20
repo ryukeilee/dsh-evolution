@@ -360,6 +360,7 @@ function toolUpdateText(update) {
   return parts.join('\n');
 }
 let files = [];
+let taskFiles = [];
 let task = null;
 let sentinels = [];
 async function prepareFixtures() {
@@ -396,7 +397,7 @@ async function prepareFixtures() {
     evidence.fixtures.push({ name: 'control.json', characters: controlLine.length, sentinelSha256: sha(controlSentinel) });
     files.push({ name: 'control.json', line: controlLine, sentinel: controlSentinel, isControl: true });
   }
-  const taskFiles = files.filter((f) => !f.isControl);
+  taskFiles = files.filter((f) => !f.isControl);
   const answers = Object.fromEntries(taskFiles.map((file) => [file.name, file.sentinel]));
   task = SCENARIO.name === 'capped'
     ? {
@@ -1016,7 +1017,7 @@ try {
     // later start read is the cost the policy exists to remove, not proof that
     // it ran. The value is bound to its path, so one file's content cannot
     // stand in for another's.
-    for (const file of files) {
+    for (const file of taskFiles) {
       const expectedPath = path.join(home, file.name);
       const request = consumerReadRequests.find((candidate) => readPathMatches(candidate.path, expectedPath, home));
       assert(request && request.offset === 1, 'the fresh consumer did not take a start read of ' + file.name);
