@@ -824,6 +824,74 @@ test('a scoped canary-passed promotion fact resolves only its verified loss kind
   assert.equal(other.loss.occurrences, 9);
 });
 
+test('an older unscoped success backfilled after a scoped success keeps the newer verification scope', (t) => {
+  const store = openSharedExperience(temporary(t));
+  t.after(() => store.close());
+  seedTwoLossKinds(store);
+  const newerAt = new Date(Date.now() + 30_000).toISOString();
+  store.recordConclusion({
+    experimentId: 'exp-backfill-newer-scoped',
+    target: 'tool:read',
+    strategy: 'complete the truncated line',
+    strategyFingerprint: 'abcdef0123456789',
+    rootCause: '',
+    failureMode: '',
+    decision: 'adopted',
+    applicability: SCOPED_VERSIONS,
+    verifiedLossKinds: ['line-truncated'],
+    occurredAt: newerAt,
+  }, 'backfill-origin');
+  assert.deepEqual(toolReadCandidate(planToolRead(store)).loss.kinds, ['output-capped']);
+
+  // A late-arriving older success for the same canonical consequence must not
+  // clear or widen the newer scoped verification.
+  store.recordConclusion({
+    experimentId: 'exp-backfill-older-unscoped',
+    target: 'tool:read',
+    strategy: 'complete the truncated line',
+    strategyFingerprint: 'abcdef0123456789',
+    rootCause: '',
+    failureMode: '',
+    decision: 'adopted',
+    applicability: SCOPED_VERSIONS,
+    occurredAt: new Date(Date.now() - 60_000).toISOString(),
+  }, 'backfill-origin');
+  const row = store.discover({ window: 500 }).records.find((record) => record.issueType === 'experiment-conclusion');
+  assert.deepEqual(row.verifiedLossKinds, ['line-truncated'], 'the newer scoped verification survives the older backfill');
+  assert.equal(row.verifiedLossScopes?.[0]?.at, newerAt);
+  const candidate = toolReadCandidate(planToolRead(store));
+  assert.ok(candidate, 'output-capped must remain open after the older unscoped backfill');
+  assert.deepEqual(candidate.loss.kinds, ['output-capped']);
+});
+
+test('an older scoped success backfilled after a newer one keeps the newer verification time', (t) => {
+  const store = openSharedExperience(temporary(t));
+  t.after(() => store.close());
+  seedTwoLossKinds(store);
+  const newerAt = new Date(Date.now() + 30_000).toISOString();
+  const olderAt = new Date(Date.now() - 60_000).toISOString();
+  const conclusion = (experimentId, occurredAt) => ({
+    experimentId,
+    target: 'tool:read',
+    strategy: 'complete the truncated line',
+    strategyFingerprint: 'abcdef0123456789',
+    rootCause: '',
+    failureMode: '',
+    decision: 'adopted',
+    applicability: SCOPED_VERSIONS,
+    verifiedLossKinds: ['line-truncated'],
+    occurredAt,
+  });
+  store.recordConclusion(conclusion('exp-backfill-newer', newerAt), 'backfill-origin');
+  store.recordConclusion(conclusion('exp-backfill-older', olderAt), 'backfill-origin');
+  const row = store.discover({ window: 500 }).records.find((record) => record.issueType === 'experiment-conclusion');
+  assert.equal(row.verifiedLossScopes?.length, 1, 'the same scope stays one canonical verification entry');
+  assert.equal(row.verifiedLossScopes[0].at, newerAt, 'the older backfill cannot downgrade the verification timestamp');
+  const candidate = toolReadCandidate(planToolRead(store));
+  assert.ok(candidate);
+  assert.deepEqual(candidate.loss.kinds, ['output-capped'], 'line-truncated stays resolved by the newer verification');
+});
+
 test('scoped success validation refuses invalid kinds and legacy rows keep no new fields', (t) => {
   const store = openSharedExperience(temporary(t));
   t.after(() => store.close());

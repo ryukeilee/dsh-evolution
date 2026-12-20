@@ -293,11 +293,21 @@ function main(argv) {
       if (createHash('sha256').update(bytes).digest('hex') !== plan[0].sha256) throw new Error('Package changed after planning; nothing installed');
       const artifact = plan[0].artifact;
       fs.mkdirSync(path.dirname(artifact), { recursive: true, mode: 0o700 });
+      let created = false;
       try {
         const descriptor = fs.openSync(artifact, 'wx', 0o600);
+        created = true;
         try { fs.writeFileSync(descriptor, bytes); fs.fsyncSync(descriptor); }
         finally { fs.closeSync(descriptor); }
-      } catch (error) { if (error.code !== 'EEXIST') throw error; }
+      } catch (error) {
+        if (error.code !== 'EEXIST') {
+          // This run created the entry and did not finish writing it; removing
+          // its own partial bytes keeps the next run from refusing the cache
+          // as a pre-existing digest mismatch. An existing entry is preserved.
+          if (created) { try { fs.unlinkSync(artifact); } catch { /* report the original failure */ } }
+          throw error;
+        }
+      }
       if (!fs.readFileSync(artifact).equals(bytes)) throw new Error('Cached package disagrees with its digest; preserving it for inspection');
       // Official plugin management owns dependency registration. Apply each
       // owned override only after success; report partial progress instead of

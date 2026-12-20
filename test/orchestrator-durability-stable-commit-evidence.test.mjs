@@ -203,6 +203,38 @@ test('a stable commit resumed from an R1-format journal projects the composition
   assert.doesNotMatch(JSON.stringify(sidecar), /synthetic-secret/);
 });
 
+test('a resumed canary keeps the full durable proposal when the journal projection is bounded', async (t) => {
+  const root = await scratchRoot('stable-proposal-identity');
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const paths = promotionPaths(root);
+  await fsp.writeFile(paths.compositionPath, '[]\n');
+  paths.promotionRuntime = unitPromotionRuntime();
+  const experimentId = 'exp-stable-proposal-identity';
+  const experiment = promotionExperiment(experimentId);
+  const longTarget = `plugin:${'t'.repeat(1600)}`;
+  const impactScope = Array.from({ length: 10 }, (_, index) => `scope-${index}-${'s'.repeat(120)}`);
+  experiment.proposal.target = longTarget;
+  experiment.proposal.impactScope = impactScope;
+  await writeDurablePromotion({
+    experiment, paths, packageInspection: { code: { host: HOST_CODE } }, canaryWindow: 1,
+  });
+
+  const core = new EvolutionOrchestrator(orchestratorContext(), {
+    ...paths, startupDrift: false, canaryWindow: 1, eventBridge: { emit: () => ({}) },
+  });
+  const result = await core.observeCanary({
+    experimentId,
+    barrier: { id: 'stable:proposal-identity', reached: true },
+    startupVerified: true,
+    componentHealth: 'active',
+    dependenciesPresent: true,
+  }, execFor());
+  assert.equal(result.stable, true);
+  const sidecar = JSON.parse(await fsp.readFile(path.join(paths.archiveDir, `${experimentId}.evidence.json`), 'utf8'));
+  assert.equal(sidecar.proposal.target, longTarget, 'the resumed record keeps the full target identity');
+  assert.deepEqual(sidecar.proposal.impactScope, impactScope, 'the resumed record keeps the full declared scope');
+});
+
 test('P3-18 sequential canary observations still accumulate every barrier', async t => {
   const { root, paths, observe } = await canaryOrchestrator('canary-sequential');
   t.after(() => fsp.rm(root, { recursive: true, force: true }));

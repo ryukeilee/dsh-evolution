@@ -130,6 +130,35 @@ test('a failed append does not publish a tombstone decision it did not write', a
     'the tombstoned row is subtracted from the published count, not from the archive');
 });
 
+test('a replacement of an archived row survives eviction when the cold metadata has no count', async (t) => {
+  const { home, openMemory, state } = await makeHome(t);
+  const first = await openMemory();
+  await first.recordObservation(signal('a'));
+  await first.recordObservation(signal('b'));
+  assert.deepEqual((await archiveLines(home, 'observations')).map((entry) => entry.id), ['a'],
+    'the first eviction archives the cold row');
+  delete state().evolution.coldArchives.observations.count;
+
+  const memory = await openMemory();
+  assert.equal(Object.hasOwn(memory.snapshot().coldArchives.observations, 'count'), false);
+  await memory.recordObservation({ ...signal('a'), message: 'replacement a' });
+  await memory.recordObservation(signal('c'));
+
+  const history = memory.history('observations');
+  assert.deepEqual(history.map((entry) => [entry.id, entry.message]), [
+    ['a', 'replacement a'], ['b', 'signal b'], ['c', 'signal c'],
+  ], 'the newer cold row must survive eviction');
+  const archived = await archiveLines(home, 'observations');
+  assert.equal(archived.filter((entry) => entry.id === 'a').at(-1)?.message, 'replacement a',
+    'the archive must carry the replacement before the hot copy is evicted');
+  assert.equal(archived.at(-1)?.id, 'b', 'the evicted hot row is archived after the replacement');
+
+  const reloaded = await openMemory();
+  assert.deepEqual(reloaded.history('observations').map((entry) => [entry.id, entry.message]), [
+    ['a', 'replacement a'], ['b', 'signal b'], ['c', 'signal c'],
+  ], 'a reload reads the same replacement from the archive');
+});
+
 test('a failed attempt that toggles one key twice restores the table it started from', async (t) => {
   // One attempt can carry two entries with the same archive key: a restored or
   // loaded snapshot may hold two versions of one durable id, and one of them is

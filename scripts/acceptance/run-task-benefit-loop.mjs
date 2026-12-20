@@ -360,6 +360,7 @@ function toolUpdateText(update) {
   return parts.join('\n');
 }
 let files = [];
+let taskFiles = [];
 let task = null;
 let sentinels = [];
 async function prepareFixtures() {
@@ -396,7 +397,7 @@ async function prepareFixtures() {
     evidence.fixtures.push({ name: 'control.json', characters: controlLine.length, sentinelSha256: sha(controlSentinel) });
     files.push({ name: 'control.json', line: controlLine, sentinel: controlSentinel, isControl: true });
   }
-  const taskFiles = files.filter((f) => !f.isControl);
+  taskFiles = files.filter((f) => !f.isControl);
   const answers = Object.fromEntries(taskFiles.map((file) => [file.name, file.sentinel]));
   task = SCENARIO.name === 'capped'
     ? {
@@ -524,6 +525,11 @@ async function runNegativeControls({ artifact, planTarget, selection }) {
     { label: 'missing', artifact: null, code: 'E_DESKTOP_TASK_EVIDENCE_MISSING' },
     { label: 'mismatch', artifact: (copy) => { copy.candidateHostSha256 = 'd'.repeat(64); }, code: 'E_DESKTOP_TASK_EVIDENCE_MISMATCH' },
     { label: 'no-benefit', artifact: (copy) => {
+      if (copy.task?.mode === 'repair') {
+        copy.baseline.correct = copy.baseline.sessions;
+        for (const row of copy.rounds?.baseline ?? []) row.correct = true;
+        return;
+      }
       copy.candidate.turns = copy.baseline.turns;
       copy.candidate.toolCalls = copy.baseline.toolCalls;
       // Keep the per-round rows internally consistent with the aggregate.
@@ -1016,7 +1022,7 @@ try {
     // later start read is the cost the policy exists to remove, not proof that
     // it ran. The value is bound to its path, so one file's content cannot
     // stand in for another's.
-    for (const file of files) {
+    for (const file of taskFiles) {
       const expectedPath = path.join(home, file.name);
       const request = consumerReadRequests.find((candidate) => readPathMatches(candidate.path, expectedPath, home));
       assert(request && request.offset === 1, 'the fresh consumer did not take a start read of ' + file.name);

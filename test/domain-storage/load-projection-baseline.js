@@ -12,7 +12,85 @@ import { reverseStagedWindowDeferredRound } from "./staged-window-deferred-basel
 import { reverseSensitiveKeyMemoRound } from "./sensitive-key-memo-baseline.js";
 import { reverseLockIdentityCompletionRound } from "./lock-identity-completion-baseline.js";
 import { reverseReclaimPrefixEvidenceRound } from "./reclaim-prefix-evidence-baseline.js";
+import { reverseMalformedRecordRedactionRound } from "./domain-storage-baseline.js";
 import { STAGED_SAVE_CHECK_TEXT } from "./staged-save-check-text.js";
+
+/**
+ * Revert this round's fixes in the working memory/storage sources to the text
+ * the older pinned rounds were written against: legacy cold-metadata
+ * replacement tracking and malformed event-bridge replay redaction.
+ */
+function reverseCurrentReviewRound(file, source) {
+  if (file === "lib/domain-storage.js") return reverseMalformedRecordRedactionRound(file, source);
+  if (file !== "lib/dockyard-domain/memory.js") return source;
+  const hunks = [
+    ["  #replayArchiveBatch = null;\n" +
+     "  // Collections whose durable cold metadata predates the published `count`\n" +
+     "  // field; a replacement of an already archived row must still look it up\n" +
+     "  // until a completed archive write publishes the count.\n" +
+     "  #archiveMetadataWithoutCount = new Set();\n",
+     "  #replayArchiveBatch = null;\n"],
+    ["          const path = this.#archivePath(collection);\n" +
+     "          const previous = metadata[collection];\n" +
+     "          if (previous && typeof previous === \"object\") {\n" +
+     "            if (Object.hasOwn(previous, \"count\")) this.#archiveMetadataWithoutCount.delete(collection);\n" +
+     "            else this.#archiveMetadataWithoutCount.add(collection);\n" +
+     "          } else this.#archiveMetadataWithoutCount.delete(collection);\n",
+     "          const path = this.#archivePath(collection);\n" +
+     "          const previous = metadata[collection];\n"],
+    ["    const count = Math.max(0, known.size - tombstones.size);\n" +
+     "    this.#archiveMetadataWithoutCount.delete(collection);\n",
+     "    const count = Math.max(0, known.size - tombstones.size);\n"],
+    ["      autonomous: source.autonomous && typeof source.autonomous === \"object\" ? compactAutonomousState(source.autonomous) : this.#data.autonomous,\n" +
+     "    };\n" +
+     "    const sourceColdArchives = source.coldArchives && typeof source.coldArchives === \"object\" ? source.coldArchives : null;\n" +
+     "    if (sourceColdArchives) {\n" +
+     "      this.#archiveMetadataWithoutCount = new Set();\n" +
+     "      for (const collection of collections) {\n" +
+     "        const entry = sourceColdArchives[collection];\n" +
+     "        if (entry && typeof entry === \"object\" && !Object.hasOwn(entry, \"count\")) this.#archiveMetadataWithoutCount.add(collection);\n" +
+     "      }\n" +
+     "    }\n",
+     "      autonomous: source.autonomous && typeof source.autonomous === \"object\" ? compactAutonomousState(source.autonomous) : this.#data.autonomous,\n" +
+     "    };\n"],
+    ["            count: archivedValues.length,\n" +
+     "            file: this.#archivePath(collection),\n" +
+     "          },\n" +
+     "        };\n" +
+     "        this.#archiveMetadataWithoutCount.delete(collection);\n" +
+     "      }\n",
+     "            count: archivedValues.length,\n" +
+     "            file: this.#archivePath(collection),\n" +
+     "          },\n" +
+     "        };\n" +
+     "      }\n"],
+    ["  async #adoptDurableProjection(source) {\n" +
+     "    this.#data = this.#normalizeDurableProjection(source);\n" +
+     "    this.#archiveMetadataWithoutCount = new Set();\n" +
+     "    if (source.coldArchives && typeof source.coldArchives === \"object\") {\n" +
+     "      for (const collection of this.#collections()) {\n" +
+     "        const entry = source.coldArchives[collection];\n" +
+     "        if (entry && typeof entry === \"object\" && !Object.hasOwn(entry, \"count\")) this.#archiveMetadataWithoutCount.add(collection);\n" +
+     "      }\n" +
+     "    }\n" +
+     "    if (this.archiveFile) {\n",
+     "  async #adoptDurableProjection(source) {\n" +
+     "    this.#data = this.#normalizeDurableProjection(source);\n" +
+     "    if (this.archiveFile) {\n"],
+    ["      const coldArchive = this.#data.coldArchives?.[collection];\n" +
+     "      if (this.archiveFile && next.id && coldArchive !== undefined && coldArchive !== null\n" +
+     "        && (Number(coldArchive.count) > 0 || this.#archiveMetadataWithoutCount.has(collection))) {\n",
+     "      if (this.archiveFile && next.id && Number(this.#data.coldArchives?.[collection]?.count) > 0) {\n"],
+    ["      try { event = JSON.parse(line); } catch { throw new ValidationError(\"Evolution execution event JSON is invalid\", { line: index + 1, reason: \"malformed-json\" }); }\n",
+     "      try { event = JSON.parse(line); } catch (error) { throw new ValidationError(\"Evolution execution event JSON is invalid\", { line: index + 1, cause: error?.message ?? String(error) }); }\n"],
+  ];
+  for (const [post, pre] of hunks) {
+    assert.equal(source.split(post).length - 1, 1,
+      "current review round memory shape must occur exactly once before reconstruction");
+    source = source.replace(post, pre);
+  }
+  return source;
+}
 
 // Revert the projection-free load round, so the whole pre-change tree can be
 // imported next to the working tree. Each hunk is [post-change text, pre-change
@@ -281,7 +359,7 @@ export async function loadProjectionBaseline() {
           reverseStagedWindowDeferredRound(file,
             reverseFloorGenerationRound(file, reverseSensitiveKeyMemoRound(file,
               reverseLockIdentityCompletionRound(file,
-                reverseReclaimPrefixEvidenceRound(file, source))))))))]));
+                reverseReclaimPrefixEvidenceRound(file, reverseCurrentReviewRound(file, source)))))))))]));
   for (const { file, post, pre } of HUNKS) {
     const source = reconstructed.get(file);
     assert.ok(source !== undefined, `${file} is not part of the projection-free load round`);

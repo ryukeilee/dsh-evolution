@@ -120,6 +120,20 @@ test('a burst of records is committed by one transaction, in file order', async 
   } finally { await port.close(); await teardown(f); }
 });
 
+test('a malformed event-bridge record is refused without echoing its bytes', async () => {
+  const f = await fixture();
+  const secret = 'hunter2-TOPSECRET';
+  fs.writeFileSync(f.config.eventBridgePath, `${secret} trailing\n`);
+  try {
+    await assert.rejects(openDomainStorage(f.ctx, f.config), (error) => {
+      assert.equal(String(error?.message).includes('hunter2'), false, 'the parse error must not carry the record bytes');
+      assert.equal(String(error?.stack ?? '').includes('hunter2'), false, 'the stack must not carry the record bytes');
+      assert.match(String(error?.message), /E_DOMAIN_EVENT_LOG_INVALID/);
+      return true;
+    });
+  } finally { await teardown(f); }
+});
+
 test('a repeated identity inside one burst is deduplicated or refused, never applied twice', async () => {
   const f = await fixture();
   const port = await openDomainStorage(f.ctx, f.config);

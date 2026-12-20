@@ -119,6 +119,11 @@ test('a functional check that binds to a different plan is a canary regression',
   const result = await core.observeCanary(functional('task-forged', 'a'.repeat(64)), execFor(OWNER));
   assert.equal(result.stable, undefined);
   assert.match(result.phase, /rolled-back|revert/i, `a forged binding must roll back, got ${JSON.stringify(result)}`);
+  assert.equal(result.decision?.kind, 'regression');
+  assert.match(result.decision.reasons.join(' '), /functional check/i,
+    'the regression reason names the functional check that actually failed');
+  assert.doesNotMatch(result.decision.reasons.join(' '), /startup|component|dependency/i,
+    'a function mismatch is not mislabeled as a startup, component or dependency regression');
 });
 
 test('the canary binding rejects malformed descriptors and distinguishes deep values', () => {
@@ -167,6 +172,39 @@ test('the canary binding rejects malformed descriptors and distinguishes deep va
     for (let i = 0; i < 30; i += 1) { cursor.next = {}; cursor = cursor.next; }
     return value;
   })() }), null, 'over-deep input is rejected instead of colliding');
+});
+
+test('the canary binding rejects lossy values and detaches the stored descriptor', () => {
+  const base = { tool: 'read', arguments: { path: '/tmp/x' }, resultPath: ['value'], observations: 2 };
+  const sparse = [];
+  sparse[1] = 'x';
+  assert.equal(normalizeCanaryVerification({ ...base, expected: sparse }), null,
+    'a sparse array cannot be serialized losslessly');
+  assert.equal(normalizeCanaryVerification({ ...base, expected: new Date(0) }), null,
+    'a non-plain object must not serialize like an empty record');
+  const withExtra = ['x'];
+  withExtra.note = 'extra';
+  assert.equal(normalizeCanaryVerification({ ...base, expected: withExtra }), null,
+    'an array with non-index properties is not a dense JSON array');
+  const withGetter = {};
+  Object.defineProperty(withGetter, 'ok', { enumerable: true, get() { return true; } });
+  assert.equal(normalizeCanaryVerification({ ...base, expected: withGetter }), null,
+    'an accessor can answer differently on a second read');
+  const sparsePath = ['value'];
+  sparsePath[2] = 'tail';
+  assert.equal(normalizeCanaryVerification({ ...base, resultPath: sparsePath }), null,
+    'a sparse resultPath is not a lossless path');
+
+  const expected = { ok: true, nested: { value: 1 } };
+  const argumentsValue = { path: '/tmp/x' };
+  const normalized = normalizeCanaryVerification({ ...base, arguments: argumentsValue, expected });
+  assert.ok(normalized, 'a legal descriptor is accepted');
+  expected.ok = false;
+  argumentsValue.path = '/tmp/changed';
+  assert.deepEqual(normalized.descriptor.expected, { ok: true, nested: { value: 1 } },
+    'the stored descriptor is detached from caller mutation');
+  assert.deepEqual(normalized.descriptor.arguments, { path: '/tmp/x' },
+    'stored arguments are detached from caller mutation');
 });
 
 test('the canary binding validates the complete ordered workload obligation', () => {
@@ -362,6 +400,50 @@ test('a context-policy promotion refuses to commit without a functional-check ob
     'a workload obligation cannot bypass the context-policy functional check',
   );
   assert.equal(record.state, 'measured', 'the refusal happens before the promotion state machine starts');
+});
+
+test('a malformed canaryVerification is refused instead of silently becoming health-only', async (t) => {
+  const root = await scratchRoot('round4-invalid-obligation');
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const paths = { ...promotionPaths(root), startupDrift: false, promotionRuntime: unitPromotionRuntime() };
+  await fsp.writeFile(paths.compositionPath, '[]\n');
+  const ctx = orchestratorContext();
+  ctx.dynamicCordisRunner = {
+    snapshot: () => [],
+    inspectPackage: () => ({ code: { host: HOST_CODE } }),
+    stop: async () => ({ ok: true }),
+    undefine: async () => ({ ok: true }),
+  };
+  const core = new EvolutionOrchestrator(ctx, paths);
+  const exec = execFor('invalid-obligation-owner');
+  const proposal = core.propose({
+    why: 'tool experiment', target: 'plugin:invalid-obligation', impactScope: ['runtime'],
+    successMetrics: ['errors'],
+  }, exec);
+  const record = core.experiments.get(proposal.experimentId);
+  record.state = 'trial';
+  record.pluginId = 'plugin-invalid-obligation';
+  record.packageId = 'package-invalid-obligation';
+  record.targets = ['plugin:invalid-obligation'];
+  core.acquireTargets(record);
+  core.measure({
+    experimentId: record.id,
+    observation: {
+      solvesProblem: true, metrics: { errors: 0 }, beforeMetrics: { errors: 1 },
+      afterMetrics: { errors: 0 }, observationWindow: '5m', sampleCount: 5,
+      repeatable: true, regressionPassed: true, reversible: true, cleanupEvidence: 'disposed trial',
+      orphanResources: [],
+    },
+  }, exec);
+  for (const invalid of [{ tool: 'bash', observations: 2 }, { observations: 2 }, { tool: 'read', observations: 9 }]) {
+    await assert.rejects(
+      core.promote({ experimentId: record.id, confirmation: true, canaryVerification: invalid }, exec),
+      /canaryVerification/,
+      `a malformed obligation must not degrade to health-only: ${JSON.stringify(invalid)}`,
+    );
+    assert.equal(record.state, 'measured', 'the refusal happens before the promotion state machine starts');
+    assert.equal(await exists(path.join(paths.promotionStateDir, 'journal.json')), false, 'no durable promotion was written');
+  }
 });
 
 test('journals without an obligation keep the health-only canary behavior', async (t) => {

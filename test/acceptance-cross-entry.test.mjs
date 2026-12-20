@@ -82,6 +82,32 @@ test('run-host-acceptance runs the rc.3 contract probe on rc.3 and rc.4, adding 
   assert.match(probe, /exitCode/);
 });
 
+test('the Desktop acceptance runs live, duplicate and restarted app on the same isolated Electron profile', () => {
+  const source = fs.readFileSync(path.join(acceptance, 'run-acp-desktop-control.mjs'), 'utf8');
+  // A duplicate launched with a different --user-data-dir never exercises
+  // Electron's single-instance lock; it only boots a second application whose
+  // host.json refusal looks like the same proof. All live/duplicate/restarted
+  // launches must share electron-live while the one-time profile initialization
+  // keeps electron-init.
+  assert.match(source, /async function startDesktop\(label, userDataDir\)/);
+  assert.match(source, /startDesktop\('desktop-init', electronInit\)/);
+  assert.match(source, /startDesktop\('desktop-live', electronLive\)/);
+  assert.match(source, /startDesktop\('desktop-duplicate', electronLive\)/);
+  assert.doesNotMatch(source, /startDesktop\('desktop-live'\)/);
+});
+
+test('ACP -> Desktop acceptance runners canonicalize work and home before writing', () => {
+  const control = fs.readFileSync(path.join(acceptance, 'run-acp-desktop-control.mjs'), 'utf8');
+  const loop = fs.readFileSync(path.join(acceptance, 'run-acp-desktop-loop.mjs'), 'utf8');
+  const desktopTask = fs.readFileSync(path.join(acceptance, 'run-desktop-task.mjs'), 'utf8');
+  // A temporary-looking lexical path can still be a symlink into the formal
+  // ~/.dsh; every runner must resolve it with the shared isolation guard before
+  // creating a home or a profile patch.
+  assert.match(control, /const home = assertIsolatedHome\(path\.join\(work, 'home'\)\);/);
+  assert.match(loop, /const home = assertIsolatedHome\(path\.join\(work, 'home'\)\);/);
+  assert.match(desktopTask, /const home = assertIsolatedHome\(path\.resolve\(homeArg\)\);/);
+});
+
 test('existing acceptance call sites keep the original bootProbe form', () => {
   const source = fs.readFileSync(runHost, 'utf8');
   // The flag must be opt-in: the pre-existing steps call bootProbe with exactly

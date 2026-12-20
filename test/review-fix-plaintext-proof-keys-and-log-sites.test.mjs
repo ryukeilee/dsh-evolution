@@ -307,6 +307,55 @@ test('the startup drift warning carries the safe DTO, not the raw message (behav
   assert.equal(line.includes('unlabelled'), true, 'the prose before the labelled assignment survives');
 });
 
+test('startup drift logger failures are contained without an unhandled rejection', async (t) => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'evo-round4-drift-logger-'));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason?.message ?? String(reason));
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const variants = [
+      { name: 'throwing', makeLogger: (onCall) => ({ warn() { onCall(); throw new Error('logger failed'); } }) },
+      { name: 'rejecting', makeLogger: (onCall) => ({ warn() { onCall(); return Promise.reject(new Error('logger rejected')); } }) },
+      { name: 'throwing-getter', makeLogger: (onCall) => ({
+        get warn() { onCall(); throw new Error('logger getter failed'); },
+      }) },
+    ];
+    const { apply } = await import('../lib/registration.js');
+    for (const variant of variants) {
+      const variantRoot = path.join(root, variant.name);
+      const engineDir = path.join(variantRoot, 'repo');
+      await fsp.mkdir(path.join(engineDir, 'scripts', 'shared'), { recursive: true });
+      await fsp.writeFile(path.join(engineDir, 'scripts', 'shared', 'drift-engine.js'), 'throw new Error("drift engine exploded");\n');
+      const driftStatePath = path.join(variantRoot, 'drift-state.json');
+      await fsp.writeFile(driftStatePath, JSON.stringify({ repoRoot: engineDir, liveRoot: variantRoot }));
+      let calls = 0;
+      let resolveCalled;
+      const called = new Promise((resolve) => { resolveCalled = resolve; });
+      const onCall = () => { calls += 1; resolveCalled(); };
+      const ctx = {
+        dynamicCordisRunner: {},
+        tools: { register: () => {} },
+        systemPrompt: { section: () => {} },
+        on: () => {},
+        logger: variant.makeLogger(onCall),
+      };
+      apply(ctx, {
+        ...promotionPaths(path.join(variantRoot, 'paths')),
+        driftStatePath,
+        memoryPath: path.join(variantRoot, 'memory.json'),
+        archiveDir: path.join(variantRoot, 'archive'),
+      });
+      await Promise.race([called, new Promise((resolve) => setTimeout(resolve, 2000))]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(calls > 0, true, `${variant.name}: the failure reached the logger edge`);
+      assert.deepEqual(unhandled, [], `${variant.name}: the logger failure must not escape as an unhandled rejection`);
+    }
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
 test('the agent error observer warning carries the safe DTO, not the raw message (behavioural)', async (t) => {
   const warnings = [];
   const listeners = new Map();

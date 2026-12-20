@@ -1477,6 +1477,46 @@ test('promotion repair is refused while a live process holds the promotion lock'
   assert.equal(fs.readFileSync(paths.compositionPath, 'utf8'), compositionBefore);
 });
 
+test('promotion repair is skipped when the promotion lock owner cannot be proven dead', async () => {
+  const cases = [
+    ['missing metadata', (paths) => { fs.mkdirSync(paths.promotionLockPath, { recursive: true }); }],
+    ['malformed metadata', (paths) => {
+      fs.mkdirSync(paths.promotionLockPath, { recursive: true });
+      fs.writeFileSync(path.join(paths.promotionLockPath, 'lock.json'), '{not json');
+    }],
+    ['foreign-host metadata', (paths) => {
+      fs.mkdirSync(paths.promotionLockPath, { recursive: true });
+      fs.writeFileSync(path.join(paths.promotionLockPath, 'lock.json'), JSON.stringify({
+        schema: 1, pid: process.pid, hostname: 'another-host.invalid',
+        operation: 'promotion', createdAt: new Date().toISOString(),
+      }));
+    }],
+  ];
+  for (const [name, createLock] of cases) {
+    const { home, paths } = freshHome(`promotion-lock-unknown-${name.replace(/\W+/g, '-')}`);
+    fileChangeJournal(paths, { phase: 'prepared' });
+    const compositionBefore = fs.readFileSync(paths.compositionPath, 'utf8');
+    createLock(paths);
+    const repaired = await runDiagnostics({ ...baseOptions(home), repair: true });
+    assert.deepEqual(repaired.repairsApplied.map((entry) => entry.status), ['skipped'], name);
+    assert.match(repaired.repairsApplied[0].detail, /lock/i, name);
+    assert.equal(fs.existsSync(path.join(paths.promotionStateDir, 'journal.json')), true, `${name}: journal preserved`);
+    assert.equal(fs.readFileSync(paths.compositionPath, 'utf8'), compositionBefore, `${name}: composition preserved`);
+  }
+
+  // Control: a readable same-host lock naming a proven-dead pid still allows
+  // the documented offline recovery.
+  const { home, paths } = freshHome('promotion-lock-proven-dead');
+  fileChangeJournal(paths, { phase: 'prepared' });
+  fs.mkdirSync(paths.promotionLockPath, { recursive: true });
+  fs.writeFileSync(path.join(paths.promotionLockPath, 'lock.json'), JSON.stringify({
+    schema: 1, pid: 2147483647, hostname: os.hostname(),
+    operation: 'promotion', createdAt: new Date().toISOString(),
+  }));
+  const repaired = await runDiagnostics({ ...baseOptions(home), repair: true });
+  assert.deepEqual(repaired.repairsApplied.map((entry) => entry.status), ['applied']);
+});
+
 test('a journal that escapes its configured roots is blocked and never applied', () => {
   const { paths } = freshHome('promotion-boundary');
   const outside = path.join(os.tmpdir(), 'not-managed');

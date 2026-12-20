@@ -5,13 +5,13 @@
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { assertIsolatedHome } from './task-benefit.mjs';
 const [homeArg, requestArg] = process.argv.slice(2);
 if (!homeArg || !requestArg) throw new Error('Usage: run-desktop-task.mjs <isolated-home> <task.json>');
-const home = path.resolve(homeArg), request = path.resolve(requestArg);
-if (home === path.join(os.homedir(), '.dsh') || !home.startsWith(`${os.tmpdir()}${path.sep}`)) throw new Error('Only a temporary isolated home is allowed');
+const home = assertIsolatedHome(path.resolve(homeArg));
+const request = path.resolve(requestArg);
 const patch = path.join(home, 'profiles', 'desktop', 'cordis.patch.yml');
 const previous = await fs.readFile(patch, 'utf8');
 const probe = new URL('./probes/acp-desktop-task-probe.mjs', import.meta.url).href;

@@ -265,6 +265,28 @@ test('repair pilot: a recovered baseline is insufficient evidence, not an accept
   assert.match(source, /classifyRepairRun\(\{[^}]*sessions: producer\.report\.sessions/);
 });
 
+test('repair pilot: the fresh consumer proof only requires the declared task files', async () => {
+  const source = await fs.readFile(new URL('../scripts/acceptance/run-task-benefit-loop.mjs', import.meta.url), 'utf8');
+  // The repair scenario adds a control.json workload fixture beside the task
+  // files. The fresh consumer only answers the declared task, so requiring a
+  // start read of every fixture (including the control) would fail after a
+  // successful promotion.
+  assert.match(source, /let taskFiles = \[\];/);
+  assert.match(source, /taskFiles = files\.filter\(\(f\) => !f\.isControl\);/);
+  assert.match(source, /for \(const file of taskFiles\) \{/);
+  assert.doesNotMatch(source, /for \(const file of files\) \{/);
+});
+
+test('repair pilot: the no-benefit negative control makes the repair unproven instead of only equalizing turns', async () => {
+  const source = await fs.readFile(new URL('../scripts/acceptance/run-task-benefit-loop.mjs', import.meta.url), 'utf8');
+  // A repair benefit is correctness, not a turn saving: equalizing turns on a
+  // repaired baseline still satisfies benefit=true and the runner's expected
+  // E_DESKTOP_BENEFIT_UNPROVEN code would never occur. The repair control must
+  // turn the baseline into the recovered (no-reproduction) negative result.
+  assert.match(source, /if \(copy\.task\?\.mode === 'repair'\) \{[\s\S]*?copy\.baseline\.correct = copy\.baseline\.sessions;[\s\S]*?for \(const row of copy\.rounds\?\.baseline \?\? \[\]\) row\.correct = true;[\s\S]*?return;[\s\S]*?\}/);
+  assert.match(source, /let repair = false;|const repair = copy\.task\?\.mode === 'repair';|copy\.task\?\.mode === 'repair'/);
+});
+
 test('repair pilot: a control-less workload cannot satisfy the quality gate alone', () => {
   // `compareWorkflowProbeRuns` treats an empty control set as stable, so
   // `qualityControl` can be true on a probe the comparator calls insufficient.

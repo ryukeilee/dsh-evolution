@@ -204,6 +204,35 @@ test('concurrent revocations keep every entry', async (t) => {
   assert.equal(new Set(state.entries.map((entry) => `${entry.pluginId}/${entry.profile}`)).size, ids.length);
 });
 
+test('a revocation table without its document kind is refused, not treated as an empty table', async (t) => {
+  const env = await fixture(t);
+  const record = await buildRecord(env);
+  await publishSharedRecord(env.paths, record);
+  const disablePath = sharingPaths(env.paths).disablePath;
+  await fs.writeFile(disablePath, `${JSON.stringify({
+    schemaVersion: 1,
+    updatedAt: '2026-01-02T00:00:00.000Z',
+    entries: [],
+  }, null, 2)}\n`);
+  const { readDisableState } = await import('../lib/promoted-sharing.js');
+  const state = await readDisableState(env.paths);
+  assert.equal(state.status, 'invalid', 'a same-version foreign document is not a revocation table');
+  assert.deepEqual(state.entries, []);
+  const decision = await evaluateSharedRecord({
+    paths: env.paths,
+    record,
+    profile: 'acp',
+    host: { ...HOST, profile: 'acp' },
+    capabilities: CAPABILITIES,
+    services: { has: () => true, memberPresent: () => true },
+    mountedModuleUrls: [],
+    disableState: state,
+    previousState: null,
+  });
+  assert.equal(decision.status, SHARED_STATUS.INVALID);
+  assert.equal(decision.reason, 'disable-state-invalid');
+});
+
 test('a write to a corrupt revocation table is refused and leaves it untouched', async (t) => {
   const env = await fixture(t);
   const record = await buildRecord(env);

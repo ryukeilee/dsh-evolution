@@ -46,6 +46,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startModelBridge, usageTotals } from './model-bridge.mjs';
+import { assertIsolatedHome } from './task-benefit.mjs';
 
 const argv = process.argv.slice(2);
 const positional = [];
@@ -68,7 +69,7 @@ const binary = '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harne
 const cli = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh';
 const work = workArg ?? await fs.mkdtemp(path.join(os.tmpdir(), 'acp-desktop-control-'));
 if (!work.startsWith(`${os.tmpdir()}${path.sep}`)) throw new Error('Acceptance work must be under the temporary directory');
-const home = path.join(work, 'home');
+const home = assertIsolatedHome(path.join(work, 'home'));
 const electronInit = path.join(work, 'electron-init');
 const electronLive = path.join(work, 'electron-live');
 await fs.mkdir(home, { recursive: true });
@@ -214,7 +215,7 @@ async function waitFor(predicate, { timeoutMs, intervalMs = 250, what }) {
     await sleep(intervalMs);
   }
 }
-async function startDesktop(label, userDataDir = electronInit) {
+async function startDesktop(label, userDataDir) {
   const log = await fs.open(path.join(work, `${label}.log`), 'w', 0o600);
   const child = launch(binary, [`--user-data-dir=${userDataDir}`], { stdio: ['ignore', log.fd, log.fd] });
   child.desktopLog = log;
@@ -450,7 +451,7 @@ try {
 
   // 1. official Desktop initialization creates the profile the installer needs.
   if (!await readJson(path.join(home, 'profiles', 'desktop', 'package.json'))) {
-    const init = await startDesktop('desktop-init');
+    const init = await startDesktop('desktop-init', electronInit);
     try {
       await waitFor(async () => await readJson(path.join(home, 'profiles', 'desktop', 'package.json')), { timeoutMs: 120_000, what: 'official Desktop profile initialization' });
     } finally {
@@ -495,7 +496,7 @@ try {
   }
 
   // 3. the real official Desktop app boots the configured profile.
-  desktop = await startDesktop('desktop-live');
+  desktop = await startDesktop('desktop-live', electronLive);
   const firstReady = await waitFor(liveHost, { timeoutMs: 180_000, what: 'Desktop task host readiness' });
   evidence.host.first = { instanceId: firstReady.instanceId, pid: firstReady.pid, protocol: firstReady.protocol, profile: firstReady.profile };
   assert(firstReady.profile === 'desktop', 'host readiness does not report the desktop profile');
@@ -946,7 +947,7 @@ try {
   // 10. restart Desktop: stable facts and terminal task state survive; nothing is re-run.
   await stopDesktop(desktop);
   desktop = null;
-  desktop = await startDesktop('desktop-live');
+  desktop = await startDesktop('desktop-live', electronLive);
   const secondReady = await waitFor(async () => {
     const ready = await liveHost();
     return ready !== null && ready.instanceId !== firstReady.instanceId ? ready : null;
