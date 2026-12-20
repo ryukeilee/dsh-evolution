@@ -99,6 +99,36 @@ test('a promotion is refused instead of recursively deleting an orphan state dir
   assert.equal((await fs.readdir(root)).includes('promotion.lock'), false, 'the promotion lock is released');
 });
 
+test('a failure before the journal is durable removes the state directory this call created', async (t) => {
+  const { root, paths, experiment } = await fixture(t, 'prejournal-failure');
+  const originalWriteFile = fs.writeFile;
+  fs.writeFile = async function failingBackupWrite(file, ...rest) {
+    if (String(file).startsWith(`${paths.promotionStateDir}${path.sep}`) && String(file).endsWith('.tmp')) {
+      throw new Error('synthetic backup write failure');
+    }
+    return originalWriteFile.call(this, file, ...rest);
+  };
+  let error;
+  try {
+    await writeDurablePromotion({ experiment, paths, packageInspection: { code: { host } } });
+  } catch (caught) {
+    error = caught;
+  } finally {
+    fs.writeFile = originalWriteFile;
+  }
+  assert.ok(error, 'the promotion reported the backup write failure');
+  assert.match(error.message, /synthetic backup write failure/);
+  assert.equal(await fs.readdir(root).then((names) => names.includes('promotion')), false,
+    'the incomplete state directory created by this call is removed');
+  assert.deepEqual(await recoverInterruptedPromotion(paths), { recovered: false, status: 'none' },
+    'recovery sees no orphan state directory and does not refuse');
+  assert.equal(await fs.readFile(paths.compositionPath, 'utf8'), '[]\n', 'the composition is untouched');
+  assert.equal((await fs.readdir(root)).includes('promotion.lock'), false, 'the promotion lock is released');
+  // A retry is not wedged by the failed preparation.
+  const durable = await writeDurablePromotion({ experiment, paths, packageInspection: { code: { host } } });
+  assert.match(durable.pluginName, /^dsh-evolution-promoted-/);
+});
+
 test('an absent state directory is still "no transaction", and a clean promotion still works', async (t) => {
   const { paths, experiment } = await fixture(t, 'clean');
   assert.deepEqual(await recoverInterruptedPromotion(paths), { recovered: false, status: 'none' });
