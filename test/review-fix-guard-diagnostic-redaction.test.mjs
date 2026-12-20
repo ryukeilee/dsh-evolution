@@ -65,3 +65,35 @@ test('a throwing getter cannot escape the diagnostic listener', () => {
   const hostile = { get file_path() { throw new Error('boom'); } };
   assert.doesNotThrow(() => c.listener({ arguments: hostile }, {}, () => {}));
 });
+
+test('a rejecting composition diagnostic logger leaves no unhandled rejection', async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason?.message ?? String(reason));
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    for (const [name, logger] of [
+      ['rejecting', { warn() { return Promise.reject(new Error('logger rejected')); } }],
+      ['throwing', { warn() { throw new Error('logger threw'); } }],
+      ['throwing-getter', { get warn() { throw new Error('logger getter threw'); } }],
+    ]) {
+      const listeners = new Map();
+      const c = {
+        on(event, listener) { listeners.set(event, listener); },
+        logger,
+      };
+      apply(c, {});
+      const post = listeners.get('tools/post-execute');
+      assert.equal(typeof post, 'function', `${name}: post-execute listener registered`);
+      assert.doesNotThrow(() => post({
+        arguments: {
+          file_path: `${process.cwd()}/.agent-presets/diagnostic/agent.cordis.yml`,
+          content: '- id: other\n',
+        },
+      }, {}, () => {}), `${name}: diagnostic never throws`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.deepEqual(unhandled, [], `${name}: a logger rejection stays contained`);
+    }
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
