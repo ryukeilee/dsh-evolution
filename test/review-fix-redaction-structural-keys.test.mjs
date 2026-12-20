@@ -494,6 +494,49 @@ test('propose() target claims cross the credential boundary before the promotion
   assert.equal(journal.includes(SECRET), false, 'the promotion journal carries no plaintext target');
 });
 
+test('trial composition text is projected before it can reach a rollback receipt', async (t) => {
+  const h = await harness(t, 'composition');
+  const proposal = h.core.propose({
+    why: 'composition projection', target: 'plugin:composition',
+    impactScope: ['test'], successMetrics: ['errors'],
+  }, h.exec);
+  await h.core.trial({
+    experimentId: proposal.experimentId,
+    composition: {
+      name: `composition token: ${SECRET}`,
+      purpose: `purpose password=${SECRET}`,
+      code: { host: HOST_CODE },
+    },
+  }, h.exec);
+  const record = h.core.experiments.get(proposal.experimentId);
+  assert.equal(JSON.stringify(record.composition).includes(SECRET), false, 'the trial composition carries no plaintext');
+  h.core.measure({
+    experimentId: proposal.experimentId,
+    observation: {
+      solvesProblem: true, performanceChange: 'decreased', metrics: { errors: 0 },
+      beforeMetrics: { errors: 1 }, afterMetrics: { errors: 0 }, observationWindow: '1h',
+      sampleCount: 2, benefitEvidence: 'measured', repeatable: true, regressionPassed: true,
+      reversible: true, cleanupEvidence: 'clean', orphanResources: [],
+    },
+  }, h.exec);
+  const promoted = await h.core.promote({ experimentId: proposal.experimentId, confirmation: true }, h.exec);
+  assert.equal(promoted.ok, true, 'the promotion committed');
+  const rolledBack = await h.core.observeCanary({
+    experimentId: proposal.experimentId,
+    startupVerified: true,
+    componentHealth: 'active',
+    dependenciesPresent: true,
+    metricRegression: true,
+    barrier: { id: 'rollback:composition', reached: true },
+  }, h.exec);
+  assert.equal(rolledBack.phase, 'rolled-back');
+  const sidecar = await readText(path.join(h.paths.archiveDir, `${proposal.experimentId}.evidence.json`));
+  assert.ok(sidecar.length > 0, 'the rollback receipt was written');
+  assert.equal(sidecar.includes(SECRET), false, 'the rollback receipt carries no plaintext composition text');
+  const receipt = JSON.parse(sidecar);
+  assert.match(receipt.composition.name, /\[redacted\]/, 'the receipt keeps the redacted composition identity');
+});
+
 // ---------------------------------------------------------------------------
 // 5. The promotion lock token is not on the compactValue path.
 // ---------------------------------------------------------------------------
