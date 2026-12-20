@@ -19,6 +19,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
+import { assertIsolatedHome } from './task-benefit.mjs';
 const [tarballArg, outArg, workArg] = process.argv.slice(2);
 const retryDesktopLaunch = process.argv.includes('--retry-desktop-launch');
 const consumeIndex = process.argv.indexOf('--consume-task');
@@ -30,7 +31,7 @@ const binary = '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harne
 const cli = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh';
 const work = workArg ? path.resolve(workArg) : await fs.mkdtemp(path.join(os.tmpdir(), 'acp-desktop-evolution-'));
 if (!work.startsWith(`${os.tmpdir()}${path.sep}`)) throw new Error('Acceptance work must be under the temporary directory');
-const home = path.join(work, 'home');
+const home = assertIsolatedHome(path.join(work, 'home'));
 await fs.mkdir(home, { recursive: true });
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('DSH_')));
 delete env.ELECTRON_RUN_AS_NODE;

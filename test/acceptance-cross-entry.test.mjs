@@ -96,6 +96,18 @@ test('the Desktop acceptance runs live, duplicate and restarted app on the same 
   assert.doesNotMatch(source, /startDesktop\('desktop-live'\)/);
 });
 
+test('ACP -> Desktop acceptance runners canonicalize work and home before writing', () => {
+  const control = fs.readFileSync(path.join(acceptance, 'run-acp-desktop-control.mjs'), 'utf8');
+  const loop = fs.readFileSync(path.join(acceptance, 'run-acp-desktop-loop.mjs'), 'utf8');
+  const desktopTask = fs.readFileSync(path.join(acceptance, 'run-desktop-task.mjs'), 'utf8');
+  // A temporary-looking lexical path can still be a symlink into the formal
+  // ~/.dsh; every runner must resolve it with the shared isolation guard before
+  // creating a home or a profile patch.
+  assert.match(control, /const home = assertIsolatedHome\(path\.join\(work, 'home'\)\);/);
+  assert.match(loop, /const home = assertIsolatedHome\(path\.join\(work, 'home'\)\);/);
+  assert.match(desktopTask, /const home = assertIsolatedHome\(path\.resolve\(homeArg\)\);/);
+});
+
 test('existing acceptance call sites keep the original bootProbe form', () => {
   const source = fs.readFileSync(runHost, 'utf8');
   // The flag must be opt-in: the pre-existing steps call bootProbe with exactly

@@ -46,6 +46,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startModelBridge, usageTotals } from './model-bridge.mjs';
+import { assertIsolatedHome } from './task-benefit.mjs';
 
 const argv = process.argv.slice(2);
 const positional = [];
@@ -68,7 +69,7 @@ const binary = '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harne
 const cli = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh';
 const work = workArg ?? await fs.mkdtemp(path.join(os.tmpdir(), 'acp-desktop-control-'));
 if (!work.startsWith(`${os.tmpdir()}${path.sep}`)) throw new Error('Acceptance work must be under the temporary directory');
-const home = path.join(work, 'home');
+const home = assertIsolatedHome(path.join(work, 'home'));
 const electronInit = path.join(work, 'electron-init');
 const electronLive = path.join(work, 'electron-live');
 await fs.mkdir(home, { recursive: true });
