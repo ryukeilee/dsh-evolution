@@ -934,6 +934,44 @@ test('a malformed host-owned state becomes a bounded error, never an exception',
   assert.equal(result.message.includes('\n'), false);
 });
 
+test('a state document whose taskId does not match its filename is rejected, not trusted', async (t) => {
+  const home = await tempHome(t);
+  const { tool } = mount(home);
+  const taskId = 'desktop-task-identity-1';
+  const otherId = 'desktop-task-someone-else';
+  const sourceSha256 = candidateSourceDigest('confirmed candidate');
+  const experimentId = 'experiment-identity-1';
+  await writeState(home, makeState(otherId, 'awaiting-owner-confirmation', {
+    experimentId,
+    candidateSourceSha256: sourceSha256,
+    requestedTargetProfiles: ['acp'],
+  }));
+  // The file was written under otherId; rename it to taskId to model a
+  // mismatched filename/body pair.
+  const stateDir = taskChannelPaths(home).state;
+  await fs.rename(path.join(stateDir, `${otherId}.json`), path.join(stateDir, `${taskId}.json`));
+
+  const status = await tool.execute({ action: 'status', taskId }, {});
+  assert.equal(status.ok, false);
+  assert.equal(status.code, 'E_DESKTOP_TASK_STATE_INVALID');
+
+  const latest = await tool.execute({ action: 'status' }, {});
+  assert.equal(latest.ok, false);
+  assert.equal(latest.code, 'E_DESKTOP_TASK_NOT_FOUND');
+
+  const confirmed = await tool.execute({
+    action: 'confirm',
+    taskId,
+    experimentId,
+    sourceSha256,
+    confirmation: true,
+    confirmationText: 'Owner approval for the mismatched document.',
+  }, {});
+  assert.equal(confirmed.ok, false);
+  assert.equal(confirmed.code, 'E_DESKTOP_TASK_STATE_INVALID');
+  assert.equal(await readJson(path.join(taskChannelPaths(home).approvals, `${taskId}.json`)), null);
+});
+
 test('audit without a publication index reports no-action and writes nothing', async (t) => {
   const home = await tempHome(t);
   let launched = false;
