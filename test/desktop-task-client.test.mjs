@@ -366,6 +366,7 @@ test('delegate writes a validated request and returns after the phase advances',
   assert.equal(status.action, 'status');
   assert.equal(status.taskId, taskId);
   assert.equal(status.phase, 'awaiting-owner-confirmation');
+  assert.equal(Object.hasOwn(status, 'discovery'), false, 'the session taskId path attaches no discovery');
 
   simulator.stop();
   await simulator.done;
@@ -581,7 +582,8 @@ test('status answers a cancelled wait with the phase it observed, never a termin
   assert.equal(corrupt.ok, false);
   assert.equal(corrupt.action, 'status');
   assert.equal(corrupt.code, 'E_DESKTOP_TASK_STATE_INVALID');
-  assert.match(corrupt.message, /unusable state file/);
+  assert.equal(corrupt.message,
+    `The state for Desktop task ${corruptTaskId} could not be read or validated. Its current phase is unknown. Call status again to check it.`);
 });
 
 test('delegate launches the official app and reports an actionable error when it never becomes ready', async (t) => {
@@ -957,7 +959,9 @@ test('a state document whose taskId does not match its filename is rejected, not
 
   const latest = await tool.execute({ action: 'status' }, {});
   assert.equal(latest.ok, false);
-  assert.equal(latest.code, 'E_DESKTOP_TASK_NOT_FOUND');
+  assert.equal(latest.code, 'E_DESKTOP_TASK_STATE_INVALID');
+  assert.equal(latest.message,
+    'No readable Desktop task state was found. Task state could not be validated. Retry status later or ask the Desktop operator to inspect the task state.');
 
   const confirmed = await tool.execute({
     action: 'confirm',
@@ -1456,6 +1460,474 @@ test('the public tool schema admits a multi-check context-policy plan with struc
   } finally {
     await fs.rm(home, { recursive: true, force: true });
   }
+});
+
+test('the registered prompt replaces the unconditional ACP auto-load claim with publication outcome branches', async (t) => {
+  const home = await tempHome(t);
+  const { sections } = mount(home);
+
+  assert.equal(sections.length, 1);
+  const prompt = sections[0].text;
+  assert.equal(prompt.includes('tell the user that a new ACP session'), false, 'the old unconditional auto-load sentence is gone');
+  assert.equal(prompt.includes('an already running session does not'), false, 'no session auto-load promise remains');
+  const paragraph = [
+    'After phase "stable", use publication.status to describe the verified publication outcome:',
+    '- "published": approvedProfiles is the approved publication scope; it does not prove that a consumer has loaded the plugin. Name the approved profiles. If consumer activation is not confirmed, tell the user to start a new session for the relevant consumer and run a read-only audit to check its status.',
+    '- "desktop-only": say the promotion is stable in Desktop only.',
+    '- "not-published": say the promotion is stable, but the approved shared publication was not found.',
+    '- "unknown": say the promotion is stable, but its publication scope could not be verified. Do not describe it as Desktop-only.',
+    'Do not claim a consumer is active without consumer activation evidence.',
+  ].join('\n');
+  assert.equal(prompt.includes(paragraph), true, 'the publication outcome paragraph is present verbatim');
+  assert.equal(prompt.includes('Do not describe it as Desktop-only.'), true);
+  assert.equal(prompt.includes('Do not claim a consumer is active without consumer activation evidence.'), true);
+  // The confirmation/authorization contract stays intact.
+  assert.match(prompt, /awaiting-owner-confirmation/);
+  assert.match(prompt, /confirmationText/);
+  assert.match(prompt, /never reuse an approval/);
+});
+
+test('a Web-only stable status retains publication facts for the prompt branches without an ACP promise', async (t) => {
+  const home = await tempHome(t);
+  const { tool, sections } = mount(home);
+  const prompt = sections[0].text;
+  const sourceSha256 = candidateSourceDigest('web-only candidate');
+  const webTaskId = 'desktop-task-web-only-1';
+  const webState = makeState(webTaskId, 'stable', {
+    experimentId: 'experiment-web-only-1',
+    candidateSourceSha256: sourceSha256,
+    approval: {
+      experimentId: 'experiment-web-only-1',
+      sourceSha256,
+      targetProfiles: ['web'],
+      confirmedAt: '2026-01-02T00:00:00.000Z',
+    },
+    requestedTargetProfiles: ['web'],
+    publication: {
+      id: 'evolution-promoted-webonly',
+      pluginName: 'dsh-evolution-promoted-webonly',
+      status: 'published',
+      sourceSha256,
+      approvedProfiles: ['web'],
+    },
+    result: {
+      summary: 'Desktop committed the promotion as stable and published it to Web.',
+      stable: true,
+      observations: 1,
+    },
+  });
+  await writeState(home, webState);
+
+  const result = await tool.execute({ action: 'status', taskId: webTaskId }, {});
+  assert.equal(result.ok, true);
+  assert.equal(result.phase, 'stable');
+  assert.equal(result.terminal, true);
+  assert.deepEqual(result.approval.targetProfiles, ['web']);
+  assert.equal(result.publication.status, 'published');
+  assert.deepEqual(result.publication.approvedProfiles, ['web']);
+  assert.equal(result.publication.pluginName, 'dsh-evolution-promoted-webonly');
+  assert.equal(result.result.summary, 'Desktop committed the promotion as stable and published it to Web.');
+  assert.match(result.result.summary, /published it to Web\./);
+  assert.equal(JSON.stringify(result).includes('ACP session'), false);
+  assert.ok(prompt.includes('- "published": approvedProfiles is the approved publication scope'));
+
+  const branches = [
+    { id: 'desktop-task-pub-acp', status: 'published', profiles: ['acp'] },
+    { id: 'desktop-task-pub-dual', status: 'published', profiles: ['acp', 'web'] },
+    { id: 'desktop-task-pub-desktop', status: 'desktop-only', profiles: [] },
+    { id: 'desktop-task-pub-not-published', status: 'not-published', profiles: [] },
+    { id: 'desktop-task-pub-unknown', status: 'unknown', profiles: [] },
+  ];
+  for (const branch of branches) {
+    await writeState(home, makeState(branch.id, 'stable', {
+      publication: { id: `published-${branch.id}`, pluginName: `plugin-${branch.id}`, status: branch.status, sourceSha256, approvedProfiles: branch.profiles },
+      result: { summary: `publication ${branch.status}`, stable: true, observations: 1 },
+    }));
+    const status = await tool.execute({ action: 'status', taskId: branch.id }, {});
+    assert.equal(status.ok, true, branch.id);
+    assert.equal(status.phase, 'stable', branch.id);
+    assert.equal(status.publication.status, branch.status, branch.id);
+    assert.deepEqual(status.publication.approvedProfiles, branch.profiles, branch.id);
+    assert.ok(prompt.includes(`- "${branch.status}":`), `prompt covers status ${branch.status}`);
+  }
+});
+
+test('status wait ends invalid when the last read is corrupt and an immediate re-query agrees', async (t) => {
+  const home = await tempHome(t);
+  const taskId = 'desktop-task-wait-corrupt-1';
+  await writeState(home, makeState(taskId, 'running'));
+  const stateFile = path.join(taskChannelPaths(home).state, `${taskId}.json`);
+  let sleeps = 0;
+  const { tool } = mount(home, {
+    statePollMs: 5,
+    sleep: async (ms) => {
+      sleeps += 1;
+      if (sleeps === 1) await fs.writeFile(stateFile, '{not json', 'utf8');
+      await delay(ms);
+    },
+  });
+
+  const expected = `The state for Desktop task ${taskId} could not be read or validated. Its current phase is unknown. Call status again to check it.`;
+  const result = await tool.execute({ action: 'status', taskId, waitMs: 60 }, {});
+
+  assert.equal(result.ok, false);
+  assert.equal(result.action, 'status');
+  assert.equal(result.code, 'E_DESKTOP_TASK_STATE_INVALID');
+  assert.equal(result.message, expected);
+  assert.equal(Object.hasOwn(result, 'phase'), false, 'the stale accepted/running snapshot is not returned as success');
+  assert.equal(Object.hasOwn(result, 'lastKnownState'), false, 'no new lastKnownState field is introduced');
+
+  const requery = await tool.execute({ action: 'status', taskId }, {});
+  assert.deepEqual(requery, result, 'waiting and an immediate re-query agree on the same corrupt file');
+});
+
+test('status wait recovers to a new valid state after an intermediate corrupt read', async (t) => {
+  const home = await tempHome(t);
+  const taskId = 'desktop-task-wait-recover-1';
+  const sourceSha256 = candidateSourceDigest('wait recovery candidate');
+  await writeState(home, makeState(taskId, 'running'));
+  const stateFile = path.join(taskChannelPaths(home).state, `${taskId}.json`);
+  const recovered = makeState(taskId, 'awaiting-owner-confirmation', {
+    experimentId: 'experiment-wait-recover-1',
+    candidateSourceSha256: sourceSha256,
+  });
+  let sleeps = 0;
+  const { tool } = mount(home, {
+    statePollMs: 5,
+    sleep: async (ms) => {
+      sleeps += 1;
+      if (sleeps === 1) await fs.writeFile(stateFile, '{not json', 'utf8');
+      if (sleeps === 2) await writeState(home, recovered);
+      await delay(ms);
+    },
+  });
+
+  const result = await tool.execute({ action: 'status', taskId, waitMs: 1000 }, {});
+
+  assert.ok(sleeps >= 2, 'the wait polled through the corrupt intermediate read');
+  assert.equal(result.ok, true);
+  assert.equal(result.action, 'status');
+  assert.equal(result.phase, 'awaiting-owner-confirmation');
+  assert.equal(result.experimentId, 'experiment-wait-recover-1');
+  assert.equal(result.candidateSourceSha256, sourceSha256);
+  assert.equal(result.code, undefined);
+  assert.equal(Object.hasOwn(result, 'issue'), false, 'the earlier issue is cleared by the recovered read');
+
+  const requery = await tool.execute({ action: 'status', taskId }, {});
+  assert.equal(requery.ok, true);
+  assert.equal(requery.phase, 'awaiting-owner-confirmation');
+});
+
+test('status wait reports not found when the state file disappears after a valid read', async (t) => {
+  const home = await tempHome(t);
+  const taskId = 'desktop-task-wait-missing-1';
+  await writeState(home, makeState(taskId, 'running'));
+  const stateFile = path.join(taskChannelPaths(home).state, `${taskId}.json`);
+  let sleeps = 0;
+  const { tool } = mount(home, {
+    statePollMs: 5,
+    sleep: async (ms) => {
+      sleeps += 1;
+      if (sleeps === 1) await fs.rm(stateFile, { force: true });
+      await delay(ms);
+    },
+  });
+
+  const result = await tool.execute({ action: 'status', taskId, waitMs: 60 }, {});
+
+  assert.equal(result.ok, false);
+  assert.equal(result.action, 'status');
+  assert.equal(result.code, 'E_DESKTOP_TASK_NOT_FOUND');
+  assert.equal(result.message, `No Desktop task state was found for ${taskId}. Delegate a task first or pass a taskId.`);
+  assert.equal(Object.hasOwn(result, 'phase'), false, 'the older valid state is not reused');
+
+  const requery = await tool.execute({ action: 'status', taskId }, {});
+  assert.deepEqual(requery, result);
+});
+
+test('a cancelled status wait reports invalid when its last read was corrupt', async (t) => {
+  const home = await tempHome(t);
+  const taskId = 'desktop-task-cancel-corrupt-1';
+  await writeState(home, makeState(taskId, 'running'));
+  const stateFile = path.join(taskChannelPaths(home).state, `${taskId}.json`);
+  const controller = new AbortController();
+  let sleeps = 0;
+  const { tool } = mount(home, {
+    statePollMs: 5,
+    sleep: async (ms) => {
+      sleeps += 1;
+      if (sleeps === 1) {
+        await fs.writeFile(stateFile, '{not json', 'utf8');
+        await delay(ms);
+        return;
+      }
+      if (sleeps === 2) {
+        controller.abort();
+        return;
+      }
+      await delay(ms);
+    },
+  });
+
+  const started = Date.now();
+  const result = await tool.execute(
+    { action: 'status', taskId, waitMs: 60_000 },
+    { signal: controller.signal },
+  );
+  const elapsed = Date.now() - started;
+
+  assert.equal(result.ok, false);
+  assert.equal(result.action, 'status');
+  assert.equal(result.code, 'E_DESKTOP_TASK_STATE_INVALID');
+  assert.equal(result.message,
+    `The state for Desktop task ${taskId} could not be read or validated. Its current phase is unknown. Call status again to check it.`);
+  assert.ok(elapsed < 1000, `the abort ends the wait at once (${elapsed}ms)`);
+});
+
+test('a cancelled status wait reports not found when a valid state was observed and later disappeared', async (t) => {
+  const home = await tempHome(t);
+  const taskId = 'desktop-task-cancel-missing-1';
+  await writeState(home, makeState(taskId, 'running'));
+  const stateFile = path.join(taskChannelPaths(home).state, `${taskId}.json`);
+  const controller = new AbortController();
+  let sleeps = 0;
+  const { tool } = mount(home, {
+    statePollMs: 5,
+    sleep: async (ms) => {
+      sleeps += 1;
+      if (sleeps === 1) {
+        await fs.rm(stateFile, { force: true });
+        await delay(ms);
+        return;
+      }
+      if (sleeps === 2) {
+        controller.abort();
+        return;
+      }
+      await delay(ms);
+    },
+  });
+
+  const started = Date.now();
+  const result = await tool.execute(
+    { action: 'status', taskId, waitMs: 60_000 },
+    { signal: controller.signal },
+  );
+  const elapsed = Date.now() - started;
+
+  assert.equal(result.ok, false);
+  assert.equal(result.action, 'status');
+  assert.equal(result.code, 'E_DESKTOP_TASK_NOT_FOUND');
+  assert.equal(result.message, `No Desktop task state was found for ${taskId}. Delegate a task first or pass a taskId.`);
+  assert.equal(Object.hasOwn(result, 'phase'), false, 'the earlier valid snapshot is not reused on cancellation');
+  assert.ok(elapsed < 1000, `the abort ends the wait at once (${elapsed}ms)`);
+
+  const requery = await tool.execute({ action: 'status', taskId }, {});
+  assert.deepEqual(requery, result);
+});
+
+test('default status discovery reports no task only for missing, empty, or invalid-filename directories', async (t) => {
+  const expected = 'No Desktop task was found. Delegate a task first, or pass a taskId to check a specific task.';
+
+  const missingHome = await tempHome(t);
+  const { tool: missingTool } = mount(missingHome);
+  const missing = await missingTool.execute({ action: 'status' }, {});
+  assert.equal(missing.ok, false);
+  assert.equal(missing.action, 'status');
+  assert.equal(missing.code, 'E_DESKTOP_TASK_NOT_FOUND');
+  assert.equal(missing.message, expected);
+
+  const emptyHome = await tempHome(t);
+  await fs.mkdir(taskChannelPaths(emptyHome).state, { recursive: true });
+  const { tool: emptyTool } = mount(emptyHome);
+  const empty = await emptyTool.execute({ action: 'status' }, {});
+  assert.equal(empty.ok, false);
+  assert.equal(empty.code, 'E_DESKTOP_TASK_NOT_FOUND');
+  assert.equal(empty.message, expected);
+
+  const invalidHome = await tempHome(t);
+  const invalidPaths = taskChannelPaths(invalidHome);
+  await fs.mkdir(invalidPaths.state, { recursive: true });
+  await writeJson(path.join(invalidPaths.state, 'not a task.json'), makeState('desktop-task-hidden-1', 'running'));
+  await writeJson(path.join(invalidPaths.state, '.hidden.json'), makeState('desktop-task-hidden-2', 'running'));
+  await fs.writeFile(path.join(invalidPaths.state, 'ignored.txt'), '{}');
+  const { tool: invalidTool } = mount(invalidHome);
+  const invalid = await invalidTool.execute({ action: 'status' }, {});
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.code, 'E_DESKTOP_TASK_NOT_FOUND');
+  assert.equal(invalid.message, expected);
+});
+
+test('default status discovery reports an unreadable state directory as invalid', async (t) => {
+  const home = await tempHome(t);
+  const paths = taskChannelPaths(home);
+  await fs.mkdir(path.dirname(paths.state), { recursive: true });
+  await fs.writeFile(paths.state, 'not a directory', 'utf8');
+  const { tool } = mount(home);
+
+  const result = await tool.execute({ action: 'status' }, {});
+  assert.equal(result.ok, false);
+  assert.equal(result.action, 'status');
+  assert.equal(result.code, 'E_DESKTOP_TASK_STATE_INVALID');
+  assert.equal(result.message,
+    'Desktop task states could not be read, so the latest task could not be verified. Retry status later or pass a taskId to check a specific task.');
+
+  const explicit = await tool.execute({ action: 'status', taskId: 'desktop-task-explicit-1' }, {});
+  assert.equal(explicit.ok, false);
+  assert.equal(explicit.code, 'E_DESKTOP_TASK_STATE_INVALID');
+  assert.equal(explicit.message,
+    'The state for Desktop task desktop-task-explicit-1 could not be read or validated. Its current phase is unknown. Call status again to check it.');
+});
+
+test('default status discovery reports invalid when every candidate state is unusable and recovers after repair', async (t) => {
+  const home = await tempHome(t);
+  const paths = taskChannelPaths(home);
+  await fs.mkdir(paths.state, { recursive: true });
+  const corruptId = 'desktop-task-corrupt-1';
+  const schemaId = 'desktop-task-schema-1';
+  const mismatchId = 'desktop-task-mismatch-1';
+  const hiddenId = 'desktop-task-hidden-newest';
+  await fs.writeFile(path.join(paths.state, `${corruptId}.json`), '{not json', 'utf8');
+  await writeJson(path.join(paths.state, `${schemaId}.json`), {
+    schemaVersion: 9,
+    protocol: PROTOCOL_VERSION,
+    taskId: schemaId,
+    phase: 'running',
+    updatedAt: '2030-01-01T00:00:00.000Z',
+  });
+  // A document that names another task, with a newer timestamp, must be
+  // rejected by its filename identity and must not select that other task.
+  await writeJson(path.join(paths.state, `${mismatchId}.json`),
+    makeState(hiddenId, 'stable', { updatedAt: '2030-01-01T00:00:00.000Z' }));
+
+  const { tool } = mount(home);
+  const expectedAll = 'No readable Desktop task state was found. Task state could not be validated. Retry status later or ask the Desktop operator to inspect the task state.';
+  const result = await tool.execute({ action: 'status' }, {});
+  assert.equal(result.ok, false);
+  assert.equal(result.action, 'status');
+  assert.equal(result.code, 'E_DESKTOP_TASK_STATE_INVALID');
+  assert.equal(result.message, expectedAll);
+  assert.equal(Object.hasOwn(result, 'taskId'), false, 'a corrupt document taskId is never surfaced');
+  assert.equal(Object.hasOwn(result, 'discovery'), false);
+
+  const explicitCorrupt = await tool.execute({ action: 'status', taskId: corruptId }, {});
+  assert.equal(explicitCorrupt.ok, false);
+  assert.equal(explicitCorrupt.code, 'E_DESKTOP_TASK_STATE_INVALID');
+  assert.equal(explicitCorrupt.message,
+    `The state for Desktop task ${corruptId} could not be read or validated. Its current phase is unknown. Call status again to check it.`);
+  assert.equal(Object.hasOwn(explicitCorrupt, 'discovery'), false);
+
+  const hidden = await tool.execute({ action: 'status', taskId: hiddenId }, {});
+  assert.equal(hidden.ok, false);
+  assert.equal(hidden.code, 'E_DESKTOP_TASK_NOT_FOUND', 'the mismatched document does not create a task named after its body');
+
+  // Recovery: repairing every unusable file makes the default query succeed
+  // cleanly again.
+  await writeState(home, makeState(corruptId, 'running', { updatedAt: '2026-03-01T00:00:00.000Z' }));
+  await writeJson(path.join(paths.state, `${schemaId}.json`), makeState(schemaId, 'running', { updatedAt: '2026-04-01T00:00:00.000Z' }));
+  await writeJson(path.join(paths.state, `${mismatchId}.json`), makeState(mismatchId, 'running', { updatedAt: '2026-05-01T00:00:00.000Z' }));
+  const recovered = await tool.execute({ action: 'status' }, {});
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.taskId, mismatchId);
+  assert.equal(recovered.phase, 'running');
+  assert.deepEqual(recovered.discovery, { incomplete: false, invalidCount: 0 });
+  assert.equal(Object.hasOwn(recovered.discovery, 'message'), false);
+});
+
+test('default status discovery picks the newest valid task and marks incomplete discovery through waits', async (t) => {
+  const home = await tempHome(t);
+  const paths = taskChannelPaths(home);
+  await fs.mkdir(paths.state, { recursive: true });
+  const oldId = 'desktop-task-mix-old';
+  const newId = 'desktop-task-mix-new';
+  const sourceSha256 = candidateSourceDigest('mix candidate');
+  await writeState(home, makeState(oldId, 'running', { updatedAt: '2026-01-01T00:00:00.000Z' }));
+  await writeState(home, makeState(newId, 'awaiting-owner-confirmation', {
+    updatedAt: '2026-02-01T00:00:00.000Z',
+    experimentId: 'experiment-mix-1',
+    candidateSourceSha256: sourceSha256,
+  }));
+  await fs.writeFile(path.join(paths.state, 'desktop-task-mix-corrupt.json'), '{not json', 'utf8');
+  await writeJson(path.join(paths.state, 'desktop-task-mix-schema.json'), {
+    schemaVersion: 9,
+    protocol: PROTOCOL_VERSION,
+    taskId: 'desktop-task-mix-schema',
+    phase: 'running',
+    updatedAt: '2030-01-01T00:00:00.000Z',
+  });
+  await writeJson(path.join(paths.state, 'desktop-task-mix-mismatch.json'),
+    makeState('desktop-task-mix-hidden', 'stable', { updatedAt: '2031-01-01T00:00:00.000Z' }));
+  await writeJson(path.join(paths.state, 'not valid.json'),
+    makeState('desktop-task-mix-ignored', 'running', { updatedAt: '2032-01-01T00:00:00.000Z' }));
+  const expectedDiscovery = {
+    incomplete: true,
+    invalidCount: 3,
+    message: 'Found the latest readable Desktop task, but discovery was incomplete: 3 task state(s) could not be read or validated.',
+  };
+  const { tool } = mount(home, { statePollMs: 10 });
+
+  const latest = await tool.execute({ action: 'status' }, {});
+  assert.equal(latest.ok, true);
+  assert.equal(latest.taskId, newId);
+  assert.equal(latest.phase, 'awaiting-owner-confirmation');
+  assert.deepEqual(latest.discovery, expectedDiscovery);
+
+  const explicit = await tool.execute({ action: 'status', taskId: oldId }, {});
+  assert.equal(explicit.ok, true);
+  assert.equal(explicit.taskId, oldId);
+  assert.equal(Object.hasOwn(explicit, 'discovery'), false, 'an explicit taskId attaches no discovery');
+
+  // Discovery warning persists when the default query waits for a phase change.
+  const waitHome = await tempHome(t);
+  const waitPaths = taskChannelPaths(waitHome);
+  await fs.mkdir(waitPaths.state, { recursive: true });
+  const waitId = 'desktop-task-mix-wait';
+  await writeState(waitHome, makeState(waitId, 'running', { updatedAt: '2026-02-01T00:00:00.000Z' }));
+  await fs.writeFile(path.join(waitPaths.state, 'desktop-task-mix-wait-corrupt.json'), '{not json', 'utf8');
+  let pendingWrite = null;
+  const timer = setTimeout(() => {
+    pendingWrite = writeState(waitHome, makeState(waitId, 'awaiting-owner-confirmation', {
+      updatedAt: '2026-02-02T00:00:00.000Z',
+      experimentId: 'experiment-mix-wait-1',
+      candidateSourceSha256: candidateSourceDigest('mix wait candidate'),
+    }));
+  }, 40);
+  t.after(() => clearTimeout(timer));
+  const { tool: waitTool } = mount(waitHome, { statePollMs: 10 });
+
+  const waited = await waitTool.execute({ action: 'status', waitMs: 2000 }, {});
+  await pendingWrite?.catch(() => {});
+  assert.equal(waited.ok, true);
+  assert.equal(waited.taskId, waitId);
+  assert.equal(waited.phase, 'awaiting-owner-confirmation');
+  assert.deepEqual(waited.discovery, {
+    incomplete: true,
+    invalidCount: 1,
+    message: 'Found the latest readable Desktop task, but discovery was incomplete: 1 task state(s) could not be read or validated.',
+  });
+
+  // Default discovery chooses a task whose state becomes corrupt during its
+  // wait: the invalid state wins over the earlier discovery success.
+  const corruptHome = await tempHome(t);
+  const corruptId = 'desktop-task-discover-corrupt';
+  await writeState(corruptHome, makeState(corruptId, 'running'));
+  const corruptFile = path.join(taskChannelPaths(corruptHome).state, `${corruptId}.json`);
+  let sleeps = 0;
+  const { tool: corruptTool } = mount(corruptHome, {
+    statePollMs: 5,
+    sleep: async (ms) => {
+      sleeps += 1;
+      if (sleeps === 1) await fs.writeFile(corruptFile, '{not json', 'utf8');
+      await delay(ms);
+    },
+  });
+  const corrupted = await corruptTool.execute({ action: 'status', waitMs: 60 }, {});
+  assert.equal(corrupted.ok, false);
+  assert.equal(corrupted.action, 'status');
+  assert.equal(corrupted.code, 'E_DESKTOP_TASK_STATE_INVALID');
+  assert.equal(corrupted.message,
+    `The state for Desktop task ${corruptId} could not be read or validated. Its current phase is unknown. Call status again to check it.`);
+  assert.equal(Object.hasOwn(corrupted, 'discovery'), false);
 });
 
 test('the public tool schema admits the declared repair plan the protocol accepts', async () => {
