@@ -350,7 +350,25 @@ function main(argv) {
   console.log(JSON.stringify({ installSummary: summary, ...(installError ? { installError } : {}) }, null, 2));
   if (installError || summary.skewed || summary.unfinished.length > 0) {
     if (installError) console.error(installError);
-    console.error(`${summary.skewed ? `Installed versions are skewed (reference ${summary.referenceVersion})` : 'Installation is incomplete'}; unfinished profiles: ${summary.unfinished.map((row) => `${row.profile}=${row.installedVersion ?? 'unknown'}`).join(', ')}`);
+    // Execution status and version consistency are separate facts: a profile
+    // can finish installing and still differ from the reference version.
+    const executionIncomplete = summary.profiles.filter((row) => row.status !== 'completed' || row.installedVersion === null);
+    const versionOutliers = summary.profiles.filter((row) =>
+      row.installedVersion !== null && row.installedVersion !== summary.referenceVersion);
+    console.error(`Profile execution status: ${summary.profiles.map((row) =>
+      `${row.profile}=${row.status} (${row.installedVersion ?? 'unknown'})`).join(', ')}`);
+    if (summary.skewed) {
+      console.error(`Installed versions are skewed (reference ${summary.referenceVersion}); differing profiles: ${versionOutliers.map((row) =>
+        `${row.profile}=${row.installedVersion}`).join(', ')}`);
+    } else if (summary.referenceVersion) {
+      console.error(`Installed versions are consistent (reference ${summary.referenceVersion})`);
+    } else {
+      console.error('Installed versions are unavailable');
+    }
+    if (executionIncomplete.length > 0) {
+      console.error(`unfinished profiles: ${executionIncomplete.map((row) =>
+        `${row.profile}=${row.installedVersion ?? 'unknown'}`).join(', ')}`);
+    }
     process.exitCode = 1;
   }
 }
