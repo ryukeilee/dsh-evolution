@@ -859,6 +859,113 @@ test('a blocking action is never dropped by the bounded action list', () => {
   assert.equal(composed.stable.nextActionsDropped, 1);
 });
 
+function stableRestartActions(count, prefix = 'restart') {
+  return Array.from({ length: count }, (_, index) => ({
+    action: REVIEW_ACTIONS.RESTART,
+    recordId: `evolution-promoted-${prefix}-${String(index).padStart(2, '0')}`,
+    why: 'stale consumer',
+  }));
+}
+
+test('a composed list within the action cap keeps the experience candidate and reports no truncation', () => {
+  const composed = composeSelfEvolutionReview({
+    stable: { status: 'restart-required', nextActions: stableRestartActions(11), nextActionsDropped: 0 },
+    experience: plannedExperience(),
+    versions: CURRENT_HOST,
+  });
+  assert.equal(composed.nextActions.length, SELF_EVOLUTION_REVIEW_LIMITS.maxActions);
+  assert.equal(composed.nextActions.some((row) => row.action === REVIEW_ACTIONS.EXPERIENCE), true);
+  assert.equal(composed.nextActionsDropped, 0);
+  assert.equal(composed.stable.nextActionsDropped, 0);
+  assert.equal(composed.incomplete, false);
+});
+
+test('a composed list that overflows the action cap reports the experience candidate as dropped', () => {
+  const composed = composeSelfEvolutionReview({
+    stable: { status: 'restart-required', nextActions: stableRestartActions(12), nextActionsDropped: 0 },
+    experience: plannedExperience(),
+    versions: CURRENT_HOST,
+  });
+  assert.equal(composed.nextActions.length, SELF_EVOLUTION_REVIEW_LIMITS.maxActions);
+  assert.equal(composed.nextActions.some((row) => row.action === REVIEW_ACTIONS.EXPERIENCE), false);
+  assert.equal(composed.nextActionsDropped, 1);
+  assert.equal(composed.stable.nextActionsDropped, 0, 'the upstream stable drop count is not rewritten');
+  assert.equal(composed.incomplete, true);
+});
+
+test('an upstream stable truncation stays incomplete without being counted as a composed drop', () => {
+  const composed = composeSelfEvolutionReview({
+    stable: { status: 'blocked', nextActions: stableRestartActions(2), nextActionsDropped: 3 },
+    experience: plannedExperience(),
+    versions: CURRENT_HOST,
+  });
+  assert.equal(composed.nextActions.length, 3);
+  assert.equal(composed.nextActionsDropped, 0);
+  assert.equal(composed.stable.nextActionsDropped, 3);
+  assert.equal(composed.incomplete, true);
+
+  // Both layers can truncate; the top-level count names only this layer's drops.
+  const both = composeSelfEvolutionReview({
+    stable: { status: 'restart-required', nextActions: stableRestartActions(12), nextActionsDropped: 2 },
+    experience: plannedExperience(),
+    versions: CURRENT_HOST,
+  });
+  assert.equal(both.nextActionsDropped, 1);
+  assert.equal(both.stable.nextActionsDropped, 2);
+  assert.equal(both.incomplete, true);
+});
+
+test('duplicate actions are deduplicated before counting composed drops', () => {
+  const withinBase = stableRestartActions(11);
+  const within = composeSelfEvolutionReview({
+    stable: {
+      status: 'restart-required',
+      nextActions: [...withinBase, { ...withinBase[0] }],
+      nextActionsDropped: 0,
+    },
+    experience: plannedExperience(),
+    versions: CURRENT_HOST,
+  });
+  assert.equal(within.nextActions.filter((row) => row.recordId === withinBase[0].recordId).length, 1);
+  assert.equal(within.nextActions.some((row) => row.action === REVIEW_ACTIONS.EXPERIENCE), true);
+  assert.equal(within.nextActionsDropped, 0, 'a duplicate is not a dropped action');
+  assert.equal(within.incomplete, false);
+
+  const twelve = stableRestartActions(12);
+  const overflowing = composeSelfEvolutionReview({
+    stable: {
+      status: 'restart-required',
+      nextActions: [...twelve, { ...twelve[0] }],
+      nextActionsDropped: 0,
+    },
+    experience: plannedExperience(),
+    versions: CURRENT_HOST,
+  });
+  assert.equal(overflowing.nextActions.length, SELF_EVOLUTION_REVIEW_LIMITS.maxActions);
+  assert.equal(overflowing.nextActionsDropped, 1);
+  assert.equal(overflowing.incomplete, true);
+});
+
+test('composed truncation drops the lowest-priority action and keeps blockers first', () => {
+  const blocker = { action: REVIEW_ACTIONS.OPERATOR, recordId: 'evolution-promoted-ffffffffffff', why: 'damaged source' };
+  const composed = composeSelfEvolutionReview({
+    stable: { status: 'blocked', nextActions: [blocker, ...stableRestartActions(12)], nextActionsDropped: 0 },
+    experience: plannedExperience(),
+    versions: CURRENT_HOST,
+  });
+  assert.equal(composed.nextActions.length, SELF_EVOLUTION_REVIEW_LIMITS.maxActions);
+  assert.equal(composed.nextActions[0].action, REVIEW_ACTIONS.OPERATOR);
+  assert.equal(composed.nextActions[0].recordId, blocker.recordId);
+  assert.equal(composed.primary, REVIEW_ACTIONS.OPERATOR);
+  assert.equal(composed.hasBlockingStableIssue, true);
+  assert.equal(composed.nextActions.some((row) => row.action === REVIEW_ACTIONS.EXPERIENCE), false,
+    'the new-work candidate is the lowest priority');
+  assert.equal(composed.nextActions.filter((row) => row.action === REVIEW_ACTIONS.RESTART).length,
+    SELF_EVOLUTION_REVIEW_LIMITS.maxActions - 1);
+  assert.equal(composed.nextActionsDropped, 2, 'one restart and the experience candidate are dropped');
+  assert.equal(composed.incomplete, true);
+});
+
 test('experience discovery truncation marks the composed review incomplete', () => {
   const composed = composeSelfEvolutionReview({
     stable: { status: 'ok', nextActions: [] },

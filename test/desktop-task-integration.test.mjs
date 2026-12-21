@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { onTeardown, tempDir } from './fixtures/temp-dir.mjs';
 import { apply as applyClient } from '../lib/desktop-task-client.js';
@@ -14,6 +15,7 @@ const GATES = Object.freeze({
   benefit: true, measured: true, repeatable: true, regression: true,
   reversibility: true, cleanup: true, noOrphans: true, runtimeRecovery: true, eligible: true,
 });
+const KERNEL_SOURCE_SHA256 = 'a'.repeat(64);
 
 function temporary(t) {
   // Root removal is its own phase in the helper: it runs after every disposer,
@@ -85,12 +87,38 @@ test('the ACP client and the Desktop host complete one task through the shared c
         runtimeRecovered: true,
         recoveryProof: { status: 'recovered' },
         gateEvidence: { gates: GATES },
-        publication: { sourceSha256: 'kernel-sha' },
+        publication: { sourceSha256: KERNEL_SOURCE_SHA256 },
       }));
+      const recordId = 'evolution-promoted-abc123abc123';
+      const pluginName = `dsh-${recordId}`;
       await fsp.mkdir(path.join(dataRoot, 'shared-plugins'), { recursive: true });
       await fsp.writeFile(path.join(dataRoot, 'shared-plugins', 'published.json'), JSON.stringify({
         schemaVersion: 1,
-        plugins: [{ id: 'evolution-promoted-integration', experimentId: 'exp-integration-1', pluginName: 'dsh-evolution-promoted-integration', sourceSha256: 'kernel-sha', approvedProfiles: ['acp'], publisherProfile: 'desktop', stable: { committedAt: new Date().toISOString() } }],
+        kind: 'dsh-evolution-shared-plugins',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        plugins: [{
+          schemaVersion: 1,
+          id: recordId,
+          experimentId: 'exp-integration-1',
+          pluginName,
+          entry: 'lib/index.js',
+          moduleUrl: pathToFileURL(path.join(dataRoot, 'promoted', pluginName, 'lib', 'index.js')).href,
+          sourceSha256: KERNEL_SOURCE_SHA256,
+          manifestSha256: '0'.repeat(64),
+          publisherProfile: 'desktop',
+          approvedProfiles: ['acp'],
+          stable: {
+            committedAt: '2026-01-01T00:00:00.000Z',
+            decision: 'benefit',
+            canary: { startupVerified: true, healthObservationWindow: 2, observations: 2 },
+          },
+          requiredServices: [],
+          serviceMembers: {},
+          requiredCapabilities: ['fiberLifecycle', 'fiberAwait', 'include'],
+          hostOnly: true,
+          host: { dsh: '0.3.0', cordis: '4.1.2', include: '2.0.3', node: process.version },
+          publishedAt: '2026-01-01T00:00:00.000Z',
+        }],
       }));
     }
     return { stable: observations >= 2 };
@@ -166,9 +194,12 @@ test('the ACP client and the Desktop host complete one task through the shared c
     return value.phase === 'stable' ? value : null;
   });
   assert.equal(stable.terminal, true);
-  assert.equal(stable.kernelSourceSha256, 'kernel-sha');
+  assert.equal(stable.kernelSourceSha256, KERNEL_SOURCE_SHA256);
   assert.equal(stable.publication.status, 'published');
+  assert.equal(stable.publication.reason, null);
+  assert.equal(stable.publication.id, 'evolution-promoted-abc123abc123');
   assert.deepEqual(stable.publication.approvedProfiles, ['acp']);
+  assert.equal(stable.result.summary, 'Desktop committed the promotion as stable and published it to ACP.');
   assert.deepEqual(stable.gates, GATES);
   assert.equal(calls.filter((call) => call === 'canary').length, 2);
   assert.equal(calls.includes('revert'), false);
