@@ -1477,10 +1477,12 @@ test('the registered prompt replaces the unconditional ACP auto-load claim with 
     '- "not-published": say the promotion is stable, but the approved shared publication was not found.',
     '- "unknown": say the promotion is stable, but its publication scope could not be verified. Do not describe it as Desktop-only.',
     'Do not claim a consumer is active without consumer activation evidence.',
+    'If publication is missing or its status is unknown, treat the publication scope as unknown; do not call it Desktop-only, and run a read-only audit to verify the publication scope and consumer status.',
   ].join('\n');
   assert.equal(prompt.includes(paragraph), true, 'the publication outcome paragraph is present verbatim');
   assert.equal(prompt.includes('Do not describe it as Desktop-only.'), true);
   assert.equal(prompt.includes('Do not claim a consumer is active without consumer activation evidence.'), true);
+  assert.equal(prompt.includes('If publication is missing or its status is unknown, treat the publication scope as unknown; do not call it Desktop-only, and run a read-only audit to verify the publication scope and consumer status.'), true);
   // The confirmation/authorization contract stays intact.
   assert.match(prompt, /awaiting-owner-confirmation/);
   assert.match(prompt, /confirmationText/);
@@ -1550,6 +1552,30 @@ test('a Web-only stable status retains publication facts for the prompt branches
     assert.deepEqual(status.publication.approvedProfiles, branch.profiles, branch.id);
     assert.ok(prompt.includes(`- "${branch.status}":`), `prompt covers status ${branch.status}`);
   }
+});
+
+test('a legacy stable state with publication null keeps publication unknown and the prompt forbids Desktop-only', async (t) => {
+  const home = await tempHome(t);
+  const { tool, sections } = mount(home);
+  const prompt = sections[0].text;
+  const unknownSentence = 'If publication is missing or its status is unknown, treat the publication scope as unknown; do not call it Desktop-only, and run a read-only audit to verify the publication scope and consumer status.';
+  assert.equal(prompt.includes(unknownSentence), true);
+
+  const taskId = 'desktop-task-legacy-stable-1';
+  await writeState(home, makeState(taskId, 'stable', {
+    publication: null,
+    result: { summary: 'Desktop committed the promotion as a Desktop-only stable plugin.', stable: true, observations: 1 },
+  }));
+
+  const result = await tool.execute({ action: 'status', taskId }, {});
+  assert.equal(result.ok, true);
+  assert.equal(result.phase, 'stable');
+  assert.equal(result.terminal, true);
+  assert.equal(result.publication, null, 'unknown publication is not fabricated');
+  assert.equal(result.approval, null);
+  assert.deepEqual(result.requestedTargetProfiles, null);
+  assert.equal(JSON.stringify(result).includes('approvedProfiles'), false, 'no approvedProfiles are invented for an unknown publication');
+  assert.equal(JSON.stringify(result).includes('"desktop-only"'), false, 'the client does not turn an unknown publication into Desktop-only');
 });
 
 test('status wait ends invalid when the last read is corrupt and an immediate re-query agrees', async (t) => {

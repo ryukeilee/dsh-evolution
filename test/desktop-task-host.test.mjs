@@ -170,7 +170,7 @@ async function writeRecoveryTask(home, taskId, planValue, phase, canaryVerificat
     schemaVersion: SCHEMA_VERSION, protocol: PROTOCOL_VERSION, taskId,
     phase, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     experimentId, candidateSourceSha256: 'e'.repeat(64),
-    approval: { experimentId },
+    approval: { experimentId, targetProfiles: ['acp'] },
     ...(canaryVerification ? { canaryVerification } : {}),
   }));
 }
@@ -714,6 +714,7 @@ test('the host recovery adopts a durable stable commit instead of reporting inte
     updatedAt: new Date().toISOString(),
     experimentId,
     candidateSourceSha256: 'c'.repeat(64),
+    approval: { experimentId, targetProfiles: ['acp'] },
     host: { instanceId: 'dead-host', pid: 2 ** 30 },
   };
   await fsp.writeFile(path.join(paths.state, `${taskId}.json`), JSON.stringify(state));
@@ -1380,6 +1381,7 @@ test('a durable stable commit is adopted even when a stop signal is already set'
     updatedAt: new Date().toISOString(),
     experimentId: 'exp-aborted-stable',
     candidateSourceSha256: 'e'.repeat(64),
+    approval: { experimentId: 'exp-aborted-stable', targetProfiles: ['acp'] },
   };
   await factsWriter(home).write('exp-aborted-stable');
   const adopted = await host.internals.adoptDurableStable(state);
@@ -1387,6 +1389,8 @@ test('a durable stable commit is adopted even when a stop signal is already set'
   assert.equal(adopted.phase, 'stable');
   assert.equal(adopted.error, null);
   assert.equal(adopted.publication.id, 'evolution-promoted-abc123abc123');
+  assert.equal(adopted.publication.status, 'published');
+  assert.equal(adopted.publication.reason, null);
 });
 
 test('a restarted host replays the functional check instead of stranding a canary', async (t) => {
@@ -1422,7 +1426,7 @@ test('a restarted host replays the functional check instead of stranding a canar
     schemaVersion: SCHEMA_VERSION, protocol: PROTOCOL_VERSION, taskId,
     phase: 'canary-observing', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     experimentId: 'exp-replay', candidateSourceSha256: 'e'.repeat(64),
-    approval: { experimentId: 'exp-replay' },
+    approval: { experimentId: 'exp-replay', targetProfiles: ['acp'] },
     canaryVerification: {
       kernel: kernelObligation,
       check, observations: 1,
@@ -1470,7 +1474,7 @@ test('a crash after the kernel write but before the canary state write is replay
     schemaVersion: SCHEMA_VERSION, protocol: PROTOCOL_VERSION, taskId,
     phase: 'promoting', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     experimentId: 'exp-crash-window', candidateSourceSha256: 'e'.repeat(64),
-    approval: { experimentId: 'exp-crash-window' },
+    approval: { experimentId: 'exp-crash-window', targetProfiles: ['acp'] },
     canaryVerification: {
       kernel: normalizeCanaryVerification({ ...check, observations: 1 }),
       check, observations: 1,
@@ -3284,7 +3288,7 @@ test('a restarted host replays the complete multi-check canary obligation', asyn
       schemaVersion: SCHEMA_VERSION, protocol: PROTOCOL_VERSION, taskId,
       phase: 'canary-observing', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
       experimentId: 'exp-replay-multi', candidateSourceSha256: 'e'.repeat(64),
-      approval: { experimentId: 'exp-replay-multi' },
+      approval: { experimentId: 'exp-replay-multi', targetProfiles: ['acp'] },
       canaryVerification: { kernel: kernelObligation, checks: rawChecks, observations: 1 },
     }));
     await host.internals.recoverPreviousTasks();
@@ -4111,6 +4115,17 @@ test('durable stable adoption classifies Web publication, unknown and not-publis
       summary: 'Desktop recovered the stable commit, but its publication scope could not be verified.',
       id: null,
     },
+    {
+      name: 'missing approval scope with a healthy empty index',
+      approval: null,
+      experimentId: 'exp-recovered-no-scope-healthy',
+      setup: async (home) => { await writeSharedIndex(home, []); },
+      status: 'unknown',
+      reason: 'approval-missing',
+      profiles: [],
+      summary: 'Desktop recovered the stable commit, but its publication scope could not be verified.',
+      id: null,
+    },
   ];
   for (const scenario of scenarios) {
     const home = temporary(t);
@@ -4198,6 +4213,20 @@ test('host.start recovery applies the same publication classification without re
       summary: 'Desktop recovered the stable commit, but the approved shared publication was not found.',
       id: null,
     },
+    {
+      name: 'missing approval scope with a verified record',
+      taskId: mintTaskId(),
+      experimentId: 'exp-start-approval-missing',
+      approval: null,
+      setup: async (home, experimentId) => {
+        await writeSharedIndex(home, [sharedRecord(home, { id: RECOVERED_RECORD_ID, experimentId, approvedProfiles: ['acp'] })]);
+      },
+      status: 'unknown',
+      reason: 'approval-missing',
+      profiles: [],
+      summary: 'Desktop recovered the stable commit, but its publication scope could not be verified.',
+      id: null,
+    },
   ];
   for (const scenario of scenarios) {
     const home = temporary(t);
@@ -4219,7 +4248,11 @@ test('host.start recovery applies the same publication classification without re
     assert.equal(recovered.publication.reason, scenario.reason, scenario.name);
     assert.equal(recovered.publication.id, scenario.id, scenario.name);
     assert.deepEqual(recovered.publication.approvedProfiles, scenario.profiles, scenario.name);
-    assert.deepEqual(recovered.approval, scenario.approval, `${scenario.name}: approval must stay unchanged`);
+    if (scenario.approval === null) {
+      assert.equal(recovered.approval, undefined, `${scenario.name}: no approval is synthesized`);
+    } else {
+      assert.deepEqual(recovered.approval, scenario.approval, `${scenario.name}: approval must stay unchanged`);
+    }
     assert.equal(kernel.calls.length, 0, `${scenario.name}: recovery must not re-run the kernel`);
     assert.equal(kernel.state.confirmedPromotions, 0, scenario.name);
     assert.equal(kernel.state.reverts, 0, scenario.name);
@@ -4237,4 +4270,94 @@ test('a legacy stable state without a publication object still projects as null'
   const projected = projectTaskState(state);
   assert.equal(projected.publication, null);
   assert.equal(projected.phase, 'stable');
+});
+
+test('a verified publication record with a missing, invalid or duplicate approval scope stays unknown', async (t) => {
+  const home = temporary(t);
+  const taskId = mintTaskId();
+  const experimentId = 'exp-normal-approval-scope';
+  const host = createDesktopTaskHost(fakeCtx(fakeKernel(), planFor(taskId)), { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, host);
+  await writeStableEvidence(home, experimentId);
+  await writeSharedIndex(home, [sharedRecord(home, { experimentId, approvedProfiles: ['acp'] })]);
+
+  const cases = [
+    ['missing approval', {}],
+    ['missing targetProfiles', { approval: { experimentId } }],
+    ['non-array targetProfiles', { approval: { experimentId, targetProfiles: 'acp' } }],
+    ['invalid target profile', { approval: { experimentId, targetProfiles: ['desktop'] } }],
+    ['duplicate target profiles', { approval: { experimentId, targetProfiles: ['acp', 'acp'] } }],
+  ];
+  for (const [label, state] of cases) {
+    const facts = await host.internals.readStableFacts(experimentId, state);
+    assert.equal(facts.publication.status, 'unknown', label);
+    assert.equal(facts.publication.reason, 'approval-missing', label);
+    assert.equal(facts.publication.id, null, label);
+    assert.equal(facts.publication.pluginName, null, label);
+    assert.equal(facts.publication.sourceSha256, null, label);
+    assert.deepEqual(facts.publication.approvedProfiles, [], label);
+  }
+
+  // A known but empty approval scope still disagrees with a verified record.
+  const emptyMismatch = await host.internals.readStableFacts(experimentId, { approval: { experimentId, targetProfiles: [] } });
+  assert.equal(emptyMismatch.publication.status, 'unknown');
+  assert.equal(emptyMismatch.publication.reason, 'record-mismatch');
+  assert.equal(emptyMismatch.publication.id, null);
+  assert.deepEqual(emptyMismatch.publication.approvedProfiles, []);
+
+  // Healthy index without a matching record and an unknown approval scope is
+  // neither desktop-only nor not-published.
+  await writeSharedIndex(home, []);
+  const noRecord = await host.internals.readStableFacts(experimentId, {});
+  assert.equal(noRecord.publication.status, 'unknown');
+  assert.equal(noRecord.publication.reason, 'approval-missing');
+  assert.equal(noRecord.publication.id, null);
+  assert.deepEqual(noRecord.publication.approvedProfiles, []);
+
+  // Explicit empty scope still means Desktop-only on a healthy empty index.
+  const desktopOnly = await host.internals.readStableFacts(experimentId, { approval: { experimentId, targetProfiles: [] } });
+  assert.equal(desktopOnly.publication.status, 'desktop-only');
+  assert.equal(desktopOnly.publication.reason, 'desktop-only');
+  assert.deepEqual(desktopOnly.publication.approvedProfiles, []);
+});
+
+test('durable stable adoption with a verified record but no usable approval scope reports approval-missing', async (t) => {
+  const scenarios = [
+    ['missing approval', null],
+    ['missing targetProfiles', { experimentId: 'exp-adopt-scope' }],
+    ['non-array targetProfiles', { experimentId: 'exp-adopt-scope', targetProfiles: 'acp' }],
+    ['invalid target profile', { experimentId: 'exp-adopt-scope', targetProfiles: ['desktop'] }],
+    ['duplicate target profiles', { experimentId: 'exp-adopt-scope', targetProfiles: ['acp', 'acp'] }],
+  ];
+  for (const [name, approval] of scenarios) {
+    const home = temporary(t);
+    const taskId = mintTaskId();
+    const experimentId = 'exp-adopt-scope';
+    const state = recoveryState(taskId, experimentId, approval);
+    await writeStableEvidence(home, experimentId);
+    await writeSharedIndex(home, [sharedRecord(home, { id: RECOVERED_RECORD_ID, experimentId, approvedProfiles: ['acp'] })]);
+    const kernel = fakeKernel();
+    const host = createDesktopTaskHost(fakeCtx(kernel, planFor(taskId)), { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+    stopHost(t, host);
+    const adopted = await host.internals.adoptDurableStable(state);
+    assert.ok(adopted, name);
+    assert.equal(adopted.phase, 'stable', name);
+    assert.equal(adopted.error, null, name);
+    assert.equal(adopted.result.stable, true, name);
+    assert.equal(adopted.result.summary, 'Desktop recovered the stable commit, but its publication scope could not be verified.', name);
+    assert.equal(adopted.publication.status, 'unknown', name);
+    assert.equal(adopted.publication.reason, 'approval-missing', name);
+    assert.equal(adopted.publication.id, null, name);
+    assert.equal(adopted.publication.pluginName, null, name);
+    assert.equal(adopted.publication.sourceSha256, null, name);
+    assert.deepEqual(adopted.publication.approvedProfiles, [], name);
+    if (approval === null) {
+      assert.equal(adopted.approval, undefined, `${name}: no approval is synthesized`);
+    } else {
+      assert.deepEqual(adopted.approval, approval, `${name}: approval must stay unchanged`);
+    }
+    assert.equal(kernel.calls.length, 0, `${name}: recovery must not re-run the kernel`);
+    assert.equal(kernel.state.confirmedPromotions, 0, name);
+    assert.equal(kernel.state.reverts, 0, name);
+  }
 });
