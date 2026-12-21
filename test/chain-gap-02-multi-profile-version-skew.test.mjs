@@ -319,7 +319,9 @@ test('setup --apply prints a per-profile readback and exits nonzero while skewed
   const json = JSON.parse(result.stdout.slice(result.stdout.indexOf('{\n  "installSummary"')));
   assert.equal(json.installSummary.skewed, true);
   assert.deepEqual(json.installSummary.unfinished.map((row) => row.profile), ['web']);
-  assert.match(result.stderr, /unfinished profiles: web=0\.2\.22/);
+  assert.match(result.stderr, /differing profiles: web=0\.2\.22/);
+  assert.doesNotMatch(result.stderr, /unfinished profiles/,
+    'a completed profile is reported as a version difference, not as unfinished work');
 });
 
 test('setup --apply exits zero when every profile agrees, and dry-run is unchanged', () => {
@@ -405,4 +407,57 @@ test('setup --apply reports a failed plan through the same readback, dry-run kee
   assert.equal(dry.status, 1, 'dry-run still rejects an invalid plan before any readback');
   assert.equal(dry.stdout.includes('installSummary'), false);
   assert.match(dry.stderr, /Tarball required/);
+});
+
+test('setup --apply separates completed, failed and not-attempted profiles from version skew', () => {
+  const root = scratch('setup-partial-status');
+  const home = path.join(root, 'home');
+  for (const profile of ['acp', 'web', 'desktop']) writeProfile(home, profile, { version: '0.4.0' });
+  const cli = fakeCli(root);
+  const result = runSetup(root, {
+    home, cli, versions: { desktop: '0.4.1', acp: '0.4.1', web: '0.4.1' }, failProfile: 'web', apply: true,
+  });
+  assert.equal(result.status, 1, `exit ${result.status}: ${result.stdout}\n${result.stderr}`);
+  const json = JSON.parse(result.stdout.slice(result.stdout.indexOf('{\n  "installSummary"')));
+  // The JSON contract and the unfinished collection stay unchanged.
+  assert.equal(json.installSummary.referenceVersion, '0.4.0');
+  assert.equal(json.installSummary.skewed, true);
+  assert.deepEqual(json.installSummary.unfinished.map((row) => [row.profile, row.status]), [
+    ['acp', 'completed'], ['web', 'failed'], ['desktop', 'not-attempted'],
+  ]);
+  assert.match(result.stderr, /^Profile execution status: acp=completed \(0\.4\.1\), web=failed \(0\.4\.0\), desktop=not-attempted \(0\.4\.0\)$/m);
+  assert.match(result.stderr, /Installed versions are skewed \(reference 0\.4\.0\)/);
+  assert.match(result.stderr, /differing profiles: acp=0\.4\.1/);
+  assert.match(result.stderr, /^unfinished profiles: web=0\.4\.0, desktop=0\.4\.0$/m,
+    'a completed profile is never listed as unfinished just because its version differs from the reference');
+  assert.doesNotMatch(result.stderr.split('\n').find((line) => line.startsWith('unfinished profiles:')), /acp/);
+});
+
+test('setup --apply reports a completed version outlier as completed with a version difference', () => {
+  const root = scratch('setup-completed-skew');
+  const home = path.join(root, 'home');
+  const cli = fakeCli(root);
+  const result = runSetup(root, {
+    home, cli, versions: { desktop: '0.4.1', acp: '0.4.1', web: '0.4.0' }, apply: true,
+  });
+  assert.equal(result.status, 1, `exit ${result.status}: ${result.stdout}\n${result.stderr}`);
+  assert.match(result.stderr, /^Profile execution status: acp=completed \(0\.4\.1\), web=completed \(0\.4\.0\), desktop=completed \(0\.4\.1\)$/m);
+  assert.match(result.stderr, /Installed versions are skewed \(reference 0\.4\.1\)/);
+  assert.match(result.stderr, /differing profiles: web=0\.4\.0/);
+  assert.doesNotMatch(result.stderr, /unfinished profiles/,
+    'a completed profile is reported as a version difference, not as unfinished work');
+});
+
+test('setup --apply names the failed profile when configuration fails with consistent versions', () => {
+  const root = scratch('setup-config-status');
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const cli = fakeCli(root);
+  const result = runSetup(root, {
+    home, cli, versions: { desktop: '0.4.1', acp: '0.4.1', web: '0.4.1' }, breakConfig: 'desktop', apply: true,
+  });
+  assert.equal(result.status, 1, `exit ${result.status}: ${result.stdout}\n${result.stderr}`);
+  assert.match(result.stderr, /^Profile execution status: acp=completed \(0\.4\.1\), web=completed \(0\.4\.1\), desktop=failed \(0\.4\.1\)$/m);
+  assert.match(result.stderr, /Installed versions are consistent \(reference 0\.4\.1\)/);
+  assert.match(result.stderr, /^unfinished profiles: desktop=0\.4\.1$/m);
 });
