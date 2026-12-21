@@ -7,6 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openSharedExperience, experienceEventId } from '../lib/shared-experience.js';
+import { planEvolutionCandidates } from '../lib/experience-plan.js';
 import { normalizeKnowledgeEvent, mergeKnowledgeEntry } from '../lib/dockyard-domain/knowledge.js';
 import { managedPatch, setupPlan } from '../scripts/setup-experience.mjs';
 import yaml from 'js-yaml';
@@ -719,4 +720,134 @@ test('focused discovery keeps the FOCUS_SCAN_LIMIT and one-row truncation probe'
   assert.deepEqual(overflow.records, [], 'the oldest target falls outside the bounded scan');
   assert.equal(overflow.truncated, true);
   assert.equal(overflow.count, 2001, 'the one extra row proves the scan was truncated');
+});
+
+test('discover focus aggregates tokens per canonical target across records', t => {
+  const store = openSharedExperience(temporary(t));
+  t.after(() => store.close());
+  for (const code of ['ALPHA', 'BETA', 'DELTA', 'ZULU']) {
+    for (let index = 0; index < 3; index += 1) {
+      store.recordFailure({
+        id: Buffer.from(code + index).toString('hex').padStart(64, '0'),
+        type: 'tool/error', code, target: 'tool:read',
+      });
+    }
+  }
+  const all = store.discover({ window: 500 });
+  assert.equal(all.records.length, 4);
+  assert.equal(all.truncated, false);
+
+  for (const focus of ['alpha beta', 'alpha zulu', 'beta delta', 'zulu']) {
+    const focused = store.discover({ window: 500, focus });
+    assert.equal(focused.records.length, 4, `focus ${focus} must retain all same-target facts`);
+    assert.equal(focused.considered, 4);
+    assert.equal(focused.count, 4);
+    assert.equal(focused.truncated, false);
+    assert.ok(focused.records.every((row) => row.scope === 'tool read'));
+    const planned = planEvolutionCandidates({ knowledge: focused.records }, { focus, now: Date.now() });
+    assert.equal(planned.selected?.problemKey, 'tool read', `targeted plan for ${focus} must agree with the store`);
+  }
+
+  const missing = store.discover({ window: 500, focus: 'omega' });
+  assert.deepEqual(missing.records, []);
+  assert.equal(missing.considered, 0);
+  assert.equal(missing.truncated, false);
+
+  // Explicit tokenless focus is a query that matches nothing, not "no focus".
+  const punctuation = store.discover({ window: 500, focus: '!!!' });
+  assert.deepEqual(punctuation.records, []);
+  assert.equal(punctuation.considered, 0);
+  assert.equal(punctuation.truncated, false);
+  assert.equal(store.discover({ window: 500, focus: '' }).records.length, 4);
+  assert.equal(store.discover({ window: 500, focus: '   ' }).records.length, 4);
+});
+
+test('discover focus never combines tokens from different targets', t => {
+  const store = openSharedExperience(temporary(t));
+  t.after(() => store.close());
+  for (let index = 0; index < 3; index += 1) {
+    store.recordFailure({
+      id: Buffer.from(`ALPHA${index}`).toString('hex').padStart(64, '0'),
+      type: 'tool/error', code: 'ALPHA', target: 'tool:left',
+    });
+    store.recordFailure({
+      id: Buffer.from(`BETA${index}`).toString('hex').padStart(64, '0'),
+      type: 'tool/error', code: 'BETA', target: 'tool:right',
+    });
+  }
+  const none = store.discover({ window: 500, focus: 'alpha beta' });
+  assert.deepEqual(none.records, []);
+  assert.equal(none.considered, 0);
+  assert.equal(none.truncated, false);
+  assert.equal(store.discover({ window: 500, focus: 'alpha' }).records[0].scope, 'tool left');
+  assert.equal(store.discover({ window: 500, focus: 'beta' }).records[0].scope, 'tool right');
+});
+
+test('discover focus keeps same-target failure, loss, conclusion and recovery facts and planning still resolves', t => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const store = openSharedExperience(temporary(t));
+    t.after(() => store.close());
+    for (const code of ['ALPHA', 'BETA']) {
+      for (let index = 0; index < 3; index += 1) {
+        store.recordFailure({
+          id: Buffer.from(code + index).toString('hex').padStart(64, '0'),
+          type: 'tool/error', code, target: 'tool:edge-cache',
+        });
+      }
+    }
+    store.recordDegradation({
+      id: Buffer.from('loss0').toString('hex').padStart(64, '0'),
+      target: 'tool:edge-cache', kind: 'line-truncated', recoveryTool: 'bash', recoveryCalls: 1,
+    });
+    store.recordConclusion({
+      experimentId: 'focus-conclusion', target: 'tool:edge-cache', strategy: 'stale fix',
+      strategyFingerprint: 'abcdef0123456789', failureMode: 'timeout', rootCause: '',
+      decision: 'no-benefit', occurredAt: new Date(t0).toISOString(),
+    }, 'focus-test');
+    mock.timers.setTime(t0 + 1000);
+    store.recordToolRecovery({
+      id: Buffer.from('recovered0').toString('hex').padStart(64, '0'),
+      target: 'tool:edge-cache',
+    });
+
+    const focused = store.discover({ window: 500, focus: 'alpha beta' });
+    const issueTypes = focused.records.map((row) => row.issueType).sort();
+    assert.deepEqual(issueTypes, ['experiment-conclusion', 'tool degradation', 'tool failure', 'tool failure', 'tool recovery']);
+    assert.ok(focused.records.every((row) => row.scope === 'tool edge-cache'));
+    assert.equal(focused.truncated, false);
+
+    const planned = planEvolutionCandidates({ knowledge: focused.records }, {
+      focus: 'alpha beta', now: t0 + 2000, minOccurrences: 3,
+    });
+    assert.deepEqual(planned.candidates, []);
+    assert.equal(planned.selected, null);
+    assert.equal(planned.none?.reason, 'already-resolved');
+    assert.equal(planned.rejected.find((row) => row.problemKey === 'tool edge-cache')?.reason, 'already-resolved');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('discover focus keeps single Han and alphanumeric tokens and rejects tokenless input', t => {
+  const store = openSharedExperience(temporary(t));
+  t.after(() => store.close());
+  store.recordFailure({
+    id: experienceEventId('focus-single-alpha'), type: 'tool/error', code: 'ALPHA', target: 'tool:read',
+  });
+  store.recordConclusion({
+    experimentId: 'focus-single-han', target: '工具:写', strategy: '修复写路径',
+    strategyFingerprint: 'abcdef0123456789', failureMode: '写错', decision: 'no-benefit',
+    occurredAt: new Date().toISOString(),
+  }, 'focus-test');
+
+  assert.equal(store.discover({ focus: 'a' }).records.length, 2, 'a single alphanumeric token is a real query');
+  assert.equal(store.discover({ focus: '写' }).records.length, 1);
+  assert.equal(store.discover({ focus: '写' }).records[0].scope, '工具 写');
+  assert.deepEqual(store.discover({ focus: '无' }).records, []);
+  assert.deepEqual(store.discover({ focus: '!!!' }).records, []);
+  assert.equal(store.discover({ focus: '' }).records.length, 2);
+  assert.equal(store.discover({ focus: '   ' }).records.length, 2);
+  assert.equal(store.discover({}).records.length, 2);
 });

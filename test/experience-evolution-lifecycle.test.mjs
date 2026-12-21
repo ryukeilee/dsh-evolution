@@ -2065,6 +2065,64 @@ test('plan boundaries: no failure signal and a non-matching focus return no cand
   assert.ok(focused.none);
 });
 
+test('evolution_plan agrees with store and planner focus semantics across records and recovery', async (t) => {
+  const h = await createHarness(t, 'plan-focus-multi-record');
+  const t0 = Date.parse('2026-11-02T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    for (const code of ['ALPHA', 'BETA', 'DELTA', 'ZULU']) {
+      for (let index = 0; index < 3; index += 1) {
+        h.store.recordFailure({
+          id: Buffer.from(code + index).toString('hex').padStart(64, '0'),
+          type: 'tool/error', code, target: 'tool:read',
+        });
+      }
+    }
+    const unfocused = h.orchestrator.plan({}, h.exec);
+    assert.equal(unfocused.selected?.problemKey, 'tool read');
+    assert.deepEqual(unfocused.selected.failureModes, ['alpha', 'beta', 'delta']);
+    assert.equal(unfocused.selected.occurrences, 12);
+
+    for (const focus of ['alpha beta', 'alpha zulu', 'zulu']) {
+      const planned = h.orchestrator.plan({ focus }, h.exec);
+      assert.equal(planned.ok, true);
+      assert.equal(planned.selected?.problemKey, 'tool read', `focus ${focus} must select the target`);
+      assert.equal(planned.selected.occurrences, 12);
+      assert.equal(planned.sources.shared, 4);
+      assert.equal(planned.sources.truncated, false);
+    }
+
+    const miss = h.orchestrator.plan({ focus: '写' }, h.exec);
+    assert.deepEqual(miss.candidates, []);
+    assert.equal(miss.selected, null);
+    assert.ok(miss.none);
+    assert.match(miss.none.detail, /focus/);
+
+    const punctuation = h.orchestrator.plan({ focus: '!!!' }, h.exec);
+    assert.deepEqual(punctuation.candidates, []);
+    assert.equal(punctuation.selected, null);
+    assert.ok(punctuation.none);
+    assert.match(punctuation.none.detail, /focus/);
+
+    const blank = h.orchestrator.plan({ focus: '   ' }, h.exec);
+    assert.equal(blank.focus, null);
+    assert.equal(blank.selected?.problemKey, 'tool read');
+
+    mock.timers.setTime(t0 + 1000);
+    h.store.recordToolRecovery({
+      id: Buffer.from('planfocusrecovery').toString('hex').padStart(64, '0'),
+      target: 'tool:read',
+    });
+    const recovered = h.orchestrator.plan({ focus: 'alpha beta' }, h.exec);
+    assert.deepEqual(recovered.candidates, []);
+    assert.equal(recovered.selected, null);
+    assert.equal(recovered.none?.reason, 'already-resolved');
+    assert.ok(recovered.rejected.some((row) => row.problemKey === 'tool read' && row.reason === 'already-resolved'));
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 test('focused plan and review reach an old target crowded out by 600 newer unrelated facts', async (t) => {
   const h = await createHarness(t, 'plan-focus-old-target');
   seedFailures(h.store, TARGET, 5);
