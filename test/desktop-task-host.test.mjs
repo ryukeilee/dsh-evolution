@@ -4018,7 +4018,7 @@ test('an unrelated invalid publication record does not hide the verified target 
   const { state, kernel } = await completeStableTask(t, {
     facts: (home) => ({
       async write(experimentId) {
-        await writeStableEvidence(home, experimentId, { publication: undefined });
+        await writeStableEvidence(home, experimentId);
         await writeSharedIndex(home, [
           sharedRecord(home, { id: 'evolution-promoted-000000000000', experimentId: 'exp-unrelated', sourceSha256: 'bad' }),
           sharedRecord(home, { experimentId }),
@@ -4033,7 +4033,6 @@ test('an unrelated invalid publication record does not hide the verified target 
   assert.equal(state.publication.reason, null);
   assert.equal(state.publication.id, DEFAULT_RECORD_ID);
   assert.deepEqual(state.publication.approvedProfiles, ['acp']);
-  // Without an evidence publication digest the record digest remains the fallback.
   assert.equal(state.kernelSourceSha256, KERNEL_SOURCE_SHA256);
   assert.equal(kernel.state.reverts, 0);
   assert.equal(kernel.state.confirmedPromotions, 1);
@@ -4356,6 +4355,99 @@ test('durable stable adoption with a verified record but no usable approval scop
     } else {
       assert.deepEqual(adopted.approval, approval, `${name}: approval must stay unchanged`);
     }
+    assert.equal(kernel.calls.length, 0, `${name}: recovery must not re-run the kernel`);
+    assert.equal(kernel.state.confirmedPromotions, 0, name);
+    assert.equal(kernel.state.reverts, 0, name);
+  }
+});
+
+test('a verified record without a matching stable evidence digest reports evidence-missing on normal completion', async (t) => {
+  const variants = [
+    {
+      name: 'missing evidence sidecar',
+      facts: (home) => ({
+        async write(experimentId) {
+          await writeSharedIndex(home, [sharedRecord(home, { experimentId })]);
+        },
+      }),
+    },
+    {
+      name: 'unreadable evidence sidecar',
+      facts: (home) => ({
+        async write(experimentId) {
+          const file = path.join(home, 'storages', 'evolution', 'archive', 'experiments', `${experimentId}.evidence.json`);
+          await fsp.mkdir(file, { recursive: true });
+          await writeSharedIndex(home, [sharedRecord(home, { experimentId })]);
+        },
+      }),
+    },
+    {
+      name: 'evidence without publication object',
+      facts: (home) => ({
+        async write(experimentId) {
+          await writeStableEvidence(home, experimentId, { publication: undefined });
+          await writeSharedIndex(home, [sharedRecord(home, { experimentId })]);
+        },
+      }),
+    },
+    {
+      name: 'evidence with non-string publication digest',
+      facts: (home) => ({
+        async write(experimentId) {
+          await writeStableEvidence(home, experimentId, { publication: { sourceSha256: 42 } });
+          await writeSharedIndex(home, [sharedRecord(home, { experimentId })]);
+        },
+      }),
+    },
+  ];
+  for (const variant of variants) {
+    const { state, kernel } = await completeStableTask(t, { facts: variant.facts });
+    assert.equal(state.phase, 'stable', variant.name);
+    assert.equal(state.error, null, variant.name);
+    assert.equal(state.result.stable, true, variant.name);
+    assert.equal(state.result.summary, 'Desktop committed the promotion as stable, but its publication scope could not be verified.', variant.name);
+    assert.equal(state.publication.status, 'unknown', variant.name);
+    assert.equal(state.publication.reason, 'evidence-missing', variant.name);
+    assert.equal(state.publication.id, null, variant.name);
+    assert.equal(state.publication.pluginName, null, variant.name);
+    assert.equal(state.publication.sourceSha256, null, variant.name);
+    assert.deepEqual(state.publication.approvedProfiles, [], variant.name);
+    assert.deepEqual(state.approval.targetProfiles, ['acp'], `${variant.name}: approval must not be rewritten`);
+    assert.equal(kernel.state.reverts, 0, `${variant.name}: evidence-missing must not roll back`);
+    assert.equal(kernel.state.confirmedPromotions, 1, `${variant.name}: no duplicate promotion`);
+  }
+});
+
+test('durable stable adoption with a verified record but no stable evidence digest reports evidence-missing', async (t) => {
+  const variants = [
+    ['evidence without publication object', { publication: undefined }],
+    ['publication is not an object', { publication: 'kernel-sha' }],
+    ['publication digest is not a string', { publication: { sourceSha256: 42 } }],
+  ];
+  for (const [name, evidenceOverrides] of variants) {
+    const home = temporary(t);
+    const taskId = mintTaskId();
+    const experimentId = 'exp-recovered-evidence-missing';
+    const approval = { experimentId, targetProfiles: ['acp'] };
+    const state = recoveryState(taskId, experimentId, approval);
+    await writeStableEvidence(home, experimentId, evidenceOverrides);
+    await writeSharedIndex(home, [sharedRecord(home, { id: RECOVERED_RECORD_ID, experimentId, approvedProfiles: ['acp'] })]);
+    const kernel = fakeKernel();
+    const host = createDesktopTaskHost(fakeCtx(kernel, planFor(taskId)), { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+    stopHost(t, host);
+    const adopted = await host.internals.adoptDurableStable(state);
+    assert.ok(adopted, name);
+    assert.equal(adopted.phase, 'stable', name);
+    assert.equal(adopted.error, null, name);
+    assert.equal(adopted.result.stable, true, name);
+    assert.equal(adopted.result.summary, 'Desktop recovered the stable commit, but its publication scope could not be verified.', name);
+    assert.equal(adopted.publication.status, 'unknown', name);
+    assert.equal(adopted.publication.reason, 'evidence-missing', name);
+    assert.equal(adopted.publication.id, null, name);
+    assert.equal(adopted.publication.pluginName, null, name);
+    assert.equal(adopted.publication.sourceSha256, null, name);
+    assert.deepEqual(adopted.publication.approvedProfiles, [], name);
+    assert.deepEqual(adopted.approval, approval, `${name}: approval must stay unchanged`);
     assert.equal(kernel.calls.length, 0, `${name}: recovery must not re-run the kernel`);
     assert.equal(kernel.state.confirmedPromotions, 0, name);
     assert.equal(kernel.state.reverts, 0, name);
