@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   EXPERIENCE_PLAN_LIMITS,
+  experienceFocusTokens,
   planEvolutionCandidates,
   parseConclusionStrategy,
   strategyFingerprint,
@@ -219,6 +220,99 @@ test('plan: a bounded mode, ref and acceptance selection is independent of sourc
   // three name no timeout, so the choice can no longer flip with row order.
   assert.deepEqual(candidate.acceptanceMetrics.map((metric) => metric.name),
     ['successRate', 'errorCount', 'probeControlStable']);
+});
+
+test('plan: single-character focus tokens match while explicit tokenless focus matches nothing', () => {
+  assert.deepEqual(experienceFocusTokens('写'), ['写']);
+  assert.deepEqual(experienceFocusTokens('A写了2'), ['a写了2']);
+  assert.deepEqual(experienceFocusTokens('!!!'), []);
+  assert.deepEqual(experienceFocusTokens('   '), []);
+
+  const knowledge = [
+    record({ key: 'knowledge:write', scope: 'tool:写', failureCount: 3, occurrences: 3, failureMode: '写错', lastSeen: iso(BASE + DAY) }),
+    record({ key: 'knowledge:read', scope: 'tool:read', failureCount: 3, occurrences: 3, failureMode: 'timeout', lastSeen: iso(BASE + DAY) }),
+  ];
+  const options = (focus) => ({ now: BASE + 2 * DAY, ...(focus === undefined ? {} : { focus }) });
+
+  const hit = planEvolutionCandidates({ knowledge, versions: VERSIONS }, options('写'));
+  assert.equal(hit.selected?.problemKey, 'tool 写');
+  assert.deepEqual(hit.candidates.map((candidate) => candidate.problemKey), ['tool 写']);
+
+  const miss = planEvolutionCandidates({ knowledge, versions: VERSIONS }, options('无'));
+  assert.equal(miss.selected, null);
+  assert.deepEqual(miss.candidates, []);
+  assert.ok(miss.none);
+  assert.match(miss.none.detail, /focus/);
+
+  const punctuation = planEvolutionCandidates({ knowledge, versions: VERSIONS }, options('!!!'));
+  assert.equal(punctuation.selected, null);
+  assert.deepEqual(punctuation.candidates, []);
+  assert.ok(punctuation.none);
+  assert.match(punctuation.none.detail, /focus/);
+
+  const multiword = planEvolutionCandidates({ knowledge, versions: VERSIONS }, options('tool read'));
+  assert.equal(multiword.selected?.problemKey, 'tool read');
+
+  const unspecified = planEvolutionCandidates({ knowledge, versions: VERSIONS }, options());
+  const empty = planEvolutionCandidates({ knowledge, versions: VERSIONS }, options(''));
+  const blank = planEvolutionCandidates({ knowledge, versions: VERSIONS }, options('   '));
+  assert.equal(unspecified.candidates.length, 2);
+  assert.deepEqual(empty, unspecified);
+  assert.deepEqual(blank, unspecified);
+});
+
+test('plan: focus matches all effective failure modes beyond the three-item display cap', () => {
+  const modes = ['ALPHA', 'BETA', 'DELTA', 'ZULU'];
+  const knowledge = modes.map((code) => record({
+    key: `knowledge:${code}`,
+    scope: 'tool:read',
+    problem: `official operation failure ${code}`,
+    issueType: 'tool failure',
+    failureMode: '',
+    failureCount: 3,
+    occurrences: 3,
+    lastSeen: iso(BASE + DAY),
+  }));
+  const now = BASE + 2 * DAY;
+
+  const unfocused = planEvolutionCandidates({ knowledge, versions: VERSIONS }, { now });
+  assert.equal(unfocused.selected?.problemKey, 'tool read');
+  assert.deepEqual(unfocused.selected.failureModes, ['alpha', 'beta', 'delta']);
+  const forward = planEvolutionCandidates({ knowledge, versions: VERSIONS }, { now });
+  const reverse = planEvolutionCandidates({ knowledge: [...knowledge].reverse(), versions: VERSIONS }, { now });
+  assert.deepEqual(reverse, forward, 'focus evidence must not depend on source order');
+
+  for (const focus of ['alpha', 'beta', 'delta', 'zulu', 'alpha beta', 'alpha zulu']) {
+    const planned = planEvolutionCandidates({ knowledge, versions: VERSIONS }, { now, focus });
+    assert.equal(planned.selected?.problemKey, 'tool read', `focus ${focus} must reach the target`);
+    assert.deepEqual(planned.selected.failureModes, ['alpha', 'beta', 'delta'],
+      'the displayed failure modes stay bounded to three');
+    assert.equal(planned.selected.score, unfocused.selected.score, 'focus must not change scoring');
+  }
+
+  const missing = planEvolutionCandidates({ knowledge, versions: VERSIONS }, { now, focus: 'omega' });
+  assert.deepEqual(missing.candidates, []);
+  assert.equal(missing.selected, null);
+  assert.match(missing.none?.detail ?? '', /focus/);
+});
+
+test('plan: focus keeps caller-input modes excluded while matching actionable evidence', () => {
+  const knowledge = [
+    record({ key: 'knowledge:a', scope: 'tool:read', problem: 'official operation failure alpha', failureCount: 3, occurrences: 3, lastSeen: iso(BASE) }),
+    record({ key: 'knowledge:b', scope: 'tool:read', problem: 'official operation failure beta', failureCount: 3, occurrences: 3, lastSeen: iso(BASE) }),
+    record({ key: 'knowledge:d', scope: 'tool:read', problem: 'official operation failure delta', failureCount: 3, occurrences: 3, lastSeen: iso(BASE) }),
+    record({ key: 'knowledge:caller', scope: 'tool:read', problem: 'official operation failure invalid args', failureCount: 1, occurrences: 1, lastSeen: iso(BASE) }),
+  ];
+  const now = BASE + DAY;
+  const actionable = planEvolutionCandidates({ knowledge, versions: VERSIONS }, { now, focus: 'zulu' });
+  assert.deepEqual(actionable.candidates, []);
+  const matched = planEvolutionCandidates({ knowledge, versions: VERSIONS }, { now, focus: 'beta' });
+  assert.equal(matched.selected?.problemKey, 'tool read');
+  assert.deepEqual(matched.selected.failureModes, ['alpha', 'beta', 'delta']);
+  assert.deepEqual(matched.selected.excludedModes, ['invalid args']);
+  const excluded = planEvolutionCandidates({ knowledge, versions: VERSIONS }, { now, focus: 'invalid args' });
+  assert.deepEqual(excluded.candidates, [], 'an excluded caller-input mode must not match a candidate');
+  assert.equal(excluded.selected, null);
 });
 
 test('plan: an observed failure rate outranks raw all-time frequency', () => {
