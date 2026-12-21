@@ -5,6 +5,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 
 import { onTeardown, tempDir } from './fixtures/temp-dir.mjs';
 import { assertTaskEvidenceModeBinding, createDesktopTaskHost, losslessCanonicalText } from '../lib/desktop-task-host.js';
@@ -35,6 +36,10 @@ const GATES = Object.freeze({
   runtimeRecovery: true,
   eligible: true,
 });
+const KERNEL_SOURCE_SHA256 = '9'.repeat(64);
+const MANIFEST_SHA256 = '8'.repeat(64);
+const DEFAULT_RECORD_ID = 'evolution-promoted-abc123abc123';
+const RECOVERED_RECORD_ID = 'evolution-promoted-def456def456';
 
 function temporary(t) {
   // The helper keeps root removal after every registered disposer.
@@ -357,33 +362,87 @@ async function submit(home, plan, taskId = mintTaskId()) {
   return taskId;
 }
 
-function factsWriter(home) {
+async function writeStableEvidence(home, experimentId, overrides = {}) {
+  const dataRoot = path.join(home, 'storages', 'evolution');
+  await fsp.mkdir(path.join(dataRoot, 'archive', 'experiments'), { recursive: true });
+  const evidence = {
+    experimentId,
+    runtimeRecovered: true,
+    recoveryProof: { status: 'recovered' },
+    gateEvidence: { gates: GATES },
+    decision: { version: 1, kind: 'benefit', source: 'canary-passed', at: new Date().toISOString(), eligible: true },
+    stableCommittedAt: new Date().toISOString(),
+    publication: { sourceSha256: KERNEL_SOURCE_SHA256 },
+    ...overrides,
+  };
+  await fsp.writeFile(path.join(dataRoot, 'archive', 'experiments', `${experimentId}.evidence.json`), JSON.stringify(evidence));
+  return evidence;
+}
+
+/** A complete shared publication record that passes validateSharedRecord. */
+function sharedRecord(home, overrides = {}) {
+  const dataRoot = path.join(home, 'storages', 'evolution');
+  const id = overrides.id ?? DEFAULT_RECORD_ID;
+  const pluginName = `dsh-${id}`;
+  const moduleUrl = pathToFileURL(path.join(dataRoot, 'promoted', pluginName, 'lib', 'index.js')).href;
+  return {
+    schemaVersion: 1,
+    id,
+    experimentId: 'exp-desktop-task-1',
+    pluginName,
+    entry: 'lib/index.js',
+    moduleUrl,
+    sourceSha256: KERNEL_SOURCE_SHA256,
+    manifestSha256: MANIFEST_SHA256,
+    publisherProfile: 'desktop',
+    approvedProfiles: ['acp'],
+    stable: {
+      committedAt: '2026-01-01T00:00:00.000Z',
+      decision: 'benefit',
+      canary: { startupVerified: true, healthObservationWindow: 2, observations: 2 },
+    },
+    requiredServices: [],
+    serviceMembers: {},
+    requiredCapabilities: ['fiberLifecycle', 'fiberAwait', 'include'],
+    hostOnly: true,
+    host: { dsh: '0.3.0', cordis: '4.1.2', include: '2.0.3', node: process.version },
+    publishedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+async function writeSharedIndex(home, plugins, overrides = {}) {
+  const dataRoot = path.join(home, 'storages', 'evolution');
+  await fsp.mkdir(path.join(dataRoot, 'shared-plugins'), { recursive: true });
+  await fsp.writeFile(path.join(dataRoot, 'shared-plugins', 'published.json'), JSON.stringify({
+    schemaVersion: 1,
+    kind: 'dsh-evolution-shared-plugins',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    plugins,
+    ...overrides,
+  }));
+}
+
+function factsWriter(home, options = {}) {
+  const sourceSha256 = options.sourceSha256 ?? KERNEL_SOURCE_SHA256;
+  const evidenceOverrides = options.evidence ?? {
+    publication: { sourceSha256: options.evidenceSourceSha256 ?? sourceSha256 },
+  };
   return {
     async write(experimentId) {
-      const dataRoot = path.join(home, 'storages', 'evolution');
-      await fsp.mkdir(path.join(dataRoot, 'archive', 'experiments'), { recursive: true });
-      await fsp.writeFile(path.join(dataRoot, 'archive', 'experiments', `${experimentId}.evidence.json`), JSON.stringify({
+      await writeStableEvidence(home, experimentId, evidenceOverrides);
+      if (options.index === 'skip') return;
+      if (typeof options.indexPlugins === 'function') {
+        await writeSharedIndex(home, options.indexPlugins(experimentId));
+        return;
+      }
+      const record = sharedRecord(home, {
         experimentId,
-        runtimeRecovered: true,
-        recoveryProof: { status: 'recovered' },
-        gateEvidence: { gates: GATES },
-        decision: { version: 1, kind: 'benefit', source: 'canary-passed', at: new Date().toISOString(), eligible: true },
-        stableCommittedAt: new Date().toISOString(),
-        publication: { sourceSha256: 'kernel-source-sha' },
-      }));
-      await fsp.mkdir(path.join(dataRoot, 'shared-plugins'), { recursive: true });
-      await fsp.writeFile(path.join(dataRoot, 'shared-plugins', 'published.json'), JSON.stringify({
-        schemaVersion: 1,
-        plugins: [{
-          id: 'evolution-promoted-abc123abc123',
-          experimentId,
-          pluginName: 'dsh-evolution-promoted-abc123abc123',
-          sourceSha256: 'kernel-source-sha',
-          approvedProfiles: ['acp'],
-          publisherProfile: 'desktop',
-          stable: { committedAt: new Date().toISOString() },
-        }],
-      }));
+        sourceSha256,
+        approvedProfiles: options.approvedProfiles ?? ['acp'],
+        ...(options.recordOverrides ?? {}),
+      });
+      await writeSharedIndex(home, [record]);
     },
   };
 }
@@ -439,11 +498,16 @@ test('a task runs the real kernel sequence and reaches stable after a bound appr
   const state = await waitForState(home, taskId, (value) => value.phase === 'stable');
   assert.equal(state.experimentId, 'exp-desktop-task-1');
   assert.equal(state.candidateSourceSha256, candidateSourceDigest(plan.host));
-  assert.equal(state.kernelSourceSha256, 'kernel-source-sha');
+  assert.equal(state.kernelSourceSha256, KERNEL_SOURCE_SHA256);
   assert.deepEqual(state.gates, GATES);
-  assert.equal(state.publication.id, 'evolution-promoted-abc123abc123');
+  assert.equal(state.publication.id, DEFAULT_RECORD_ID);
+  assert.equal(state.publication.pluginName, `dsh-${DEFAULT_RECORD_ID}`);
+  assert.equal(state.publication.status, 'published');
+  assert.equal(state.publication.reason, null);
+  assert.equal(state.publication.sourceSha256, KERNEL_SOURCE_SHA256);
   assert.deepEqual(state.publication.approvedProfiles, ['acp']);
   assert.equal(state.result.stable, true);
+  assert.equal(state.result.summary, 'Desktop committed the promotion as stable and published it to ACP.');
   assert.equal(state.error, null);
   assert.equal(kernel.state.confirmedPromotions, 1);
   assert.equal(kernel.state.reverts, 0);
@@ -653,30 +717,24 @@ test('the host recovery adopts a durable stable commit instead of reporting inte
     host: { instanceId: 'dead-host', pid: 2 ** 30 },
   };
   await fsp.writeFile(path.join(paths.state, `${taskId}.json`), JSON.stringify(state));
-  const dataRoot = path.join(home, 'storages', 'evolution');
-  await fsp.mkdir(path.join(dataRoot, 'archive', 'experiments'), { recursive: true });
-  await fsp.writeFile(path.join(dataRoot, 'archive', 'experiments', `${experimentId}.evidence.json`), JSON.stringify({
-    experimentId,
-    decision: { version: 1, kind: 'benefit', source: 'canary-passed', at: new Date().toISOString(), eligible: true },
-    runtimeRecovered: true,
-    recoveryProof: { status: 'recovered' },
-    stableCommittedAt: new Date().toISOString(),
-    gateEvidence: { gates: GATES },
-    publication: { sourceSha256: 'kernel-source-sha' },
-  }));
-  await fsp.mkdir(path.join(dataRoot, 'shared-plugins'), { recursive: true });
-  await fsp.writeFile(path.join(dataRoot, 'shared-plugins', 'published.json'), JSON.stringify({
-    plugins: [{ id: 'evolution-promoted-recovered', experimentId, pluginName: 'dsh-evolution-promoted-recovered', sourceSha256: 'kernel-source-sha', approvedProfiles: ['acp'], publisherProfile: 'desktop', stable: { committedAt: new Date().toISOString() } }],
-  }));
+  await writeStableEvidence(home, experimentId);
+  await writeSharedIndex(home, [sharedRecord(home, { id: RECOVERED_RECORD_ID, experimentId })]);
   const kernel = fakeKernel();
   const host = createDesktopTaskHost(fakeCtx(kernel, planFor(taskId)), { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
   stopHost(t, host);
   await host.start();
   const recovered = await waitForState(home, taskId, (value) => value.phase === 'stable');
-  assert.equal(recovered.kernelSourceSha256, 'kernel-source-sha');
-  assert.equal(recovered.publication.id, 'evolution-promoted-recovered');
+  assert.equal(recovered.kernelSourceSha256, KERNEL_SOURCE_SHA256);
+  assert.equal(recovered.publication.id, RECOVERED_RECORD_ID);
+  assert.equal(recovered.publication.status, 'published');
+  assert.equal(recovered.publication.reason, null);
+  assert.deepEqual(recovered.publication.approvedProfiles, ['acp']);
+  assert.equal(recovered.result.stable, true);
+  assert.equal(recovered.result.summary, 'Desktop recovered the stable commit and confirmed publication to ACP.');
   assert.equal(recovered.error, null);
   assert.equal(kernel.calls.length, 0, 'a durable stable commit must not be re-executed');
+  assert.equal(kernel.state.confirmedPromotions, 0);
+  assert.equal(kernel.state.reverts, 0);
 });
 
 test('a canary sample regression uses the kernel rollback and does not call revert again', async (t) => {
@@ -1299,8 +1357,9 @@ test('an error after the durable stable commit adopts the stable outcome instead
   await host.start();
   await approveWhenWaiting(home, taskId);
   const state = await waitForState(home, taskId, (value) => value.phase === 'stable');
-  assert.equal(state.kernelSourceSha256, 'kernel-source-sha');
-  assert.equal(state.publication.id, 'evolution-promoted-abc123abc123');
+  assert.equal(state.kernelSourceSha256, KERNEL_SOURCE_SHA256);
+  assert.equal(state.publication.id, DEFAULT_RECORD_ID);
+  assert.equal(state.publication.status, 'published');
   assert.equal(state.error, null);
 });
 
@@ -3732,4 +3791,450 @@ test('a successor starting during the previous owner ready cleanup becomes the s
   await approveWhenWaiting(home, taskId);
   const stable = await waitForState(home, taskId, (value) => value.phase === 'stable');
   assert.equal(stable.phase, 'stable');
+});
+
+// ---------------------------------------------------------------------------
+// Publication facts: normal completion and durable-stable recovery share one
+// classification so an unreadable index is never reported as Desktop-only.
+// ---------------------------------------------------------------------------
+
+async function completeStableTask(t, { requestedProfiles = ['acp'], approvalProfiles = requestedProfiles, facts }) {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  plan.plan.requestedTargetProfiles = [...requestedProfiles];
+  const kernel = fakeKernel({ facts: facts(home) });
+  const ctx = fakeCtx(kernel, plan);
+  const host = createDesktopTaskHost(ctx, {
+    dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000,
+    settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20,
+  });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId, { targetProfiles: approvalProfiles });
+  const state = await waitForState(home, taskId, (value) => value.phase === 'stable');
+  return { home, plan, kernel, host, taskId, state };
+}
+
+function recoveryState(taskId, experimentId, approval = null) {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    protocol: PROTOCOL_VERSION,
+    taskId,
+    phase: 'canary-observing',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    experimentId,
+    candidateSourceSha256: 'c'.repeat(64),
+    host: { instanceId: 'dead-host', pid: 2 ** 30 },
+    ...(approval === null ? {} : { approval }),
+  };
+}
+
+async function corruptSharedIndex(home) {
+  const dir = path.join(home, 'storages', 'evolution', 'shared-plugins');
+  await fsp.mkdir(dir, { recursive: true });
+  await fsp.writeFile(path.join(dir, 'published.json'), '{ this is not valid json');
+}
+
+test('a web-only task reports the Web publication without guessing ACP', async (t) => {
+  const { state, kernel } = await completeStableTask(t, {
+    requestedProfiles: ['web'],
+    facts: (home) => factsWriter(home, { approvedProfiles: ['web'] }),
+  });
+  assert.equal(state.phase, 'stable');
+  assert.equal(state.error, null);
+  assert.equal(state.result.stable, true);
+  assert.equal(state.result.summary, 'Desktop committed the promotion as stable and published it to Web.');
+  assert.equal(state.publication.status, 'published');
+  assert.equal(state.publication.reason, null);
+  assert.equal(state.publication.id, DEFAULT_RECORD_ID);
+  assert.equal(state.publication.pluginName, `dsh-${DEFAULT_RECORD_ID}`);
+  assert.equal(state.publication.sourceSha256, KERNEL_SOURCE_SHA256);
+  assert.deepEqual(state.publication.approvedProfiles, ['web']);
+  assert.equal(kernel.state.reverts, 0);
+  assert.equal(kernel.state.confirmedPromotions, 1);
+});
+
+test('a dual-profile task canonicalizes the summary and copies the record profiles', async (t) => {
+  const { state, kernel } = await completeStableTask(t, {
+    requestedProfiles: ['web', 'acp'],
+    facts: (home) => factsWriter(home, { approvedProfiles: ['web', 'acp'] }),
+  });
+  assert.equal(state.phase, 'stable');
+  assert.equal(state.result.summary, 'Desktop committed the promotion as stable and published it to ACP and Web.');
+  assert.equal(state.publication.status, 'published');
+  assert.equal(state.publication.reason, null);
+  assert.deepEqual(state.publication.approvedProfiles, ['web', 'acp']);
+  assert.equal(kernel.state.reverts, 0);
+  assert.equal(kernel.state.confirmedPromotions, 1);
+});
+
+test('a healthy shared index without the target record reports not-published', async (t) => {
+  const { state, kernel } = await completeStableTask(t, {
+    facts: (home) => factsWriter(home, { indexPlugins: () => [] }),
+  });
+  assert.equal(state.phase, 'stable');
+  assert.equal(state.error, null);
+  assert.equal(state.result.stable, true);
+  assert.equal(state.result.summary, 'Desktop committed the promotion as stable, but the approved shared publication was not found.');
+  assert.equal(state.publication.status, 'not-published');
+  assert.equal(state.publication.reason, 'no-publication-record');
+  assert.equal(state.publication.id, null);
+  assert.equal(state.publication.pluginName, null);
+  assert.equal(state.publication.sourceSha256, null);
+  assert.deepEqual(state.publication.approvedProfiles, []);
+  assert.equal(kernel.state.reverts, 0);
+  assert.equal(kernel.state.confirmedPromotions, 1);
+});
+
+test('an unreadable, malformed or absent shared index keeps stable and reports unknown', async (t) => {
+  const scenarios = [
+    {
+      name: 'corrupt JSON',
+      reason: 'index-invalid',
+      facts: (home) => ({
+        async write(experimentId) {
+          await writeStableEvidence(home, experimentId);
+          await corruptSharedIndex(home);
+        },
+      }),
+    },
+    {
+      name: 'invalid index shape',
+      reason: 'index-invalid',
+      facts: (home) => ({
+        async write(experimentId) {
+          await writeStableEvidence(home, experimentId);
+          const dir = path.join(home, 'storages', 'evolution', 'shared-plugins');
+          await fsp.mkdir(dir, { recursive: true });
+          await fsp.writeFile(path.join(dir, 'published.json'), JSON.stringify({ schemaVersion: 1, plugins: [] }));
+        },
+      }),
+    },
+    {
+      name: 'unreadable index directory',
+      reason: 'index-unreadable',
+      facts: (home) => ({
+        async write(experimentId) {
+          await writeStableEvidence(home, experimentId);
+          const file = path.join(home, 'storages', 'evolution', 'shared-plugins', 'published.json');
+          await fsp.mkdir(file, { recursive: true });
+        },
+      }),
+    },
+    {
+      name: 'missing index with an approved shared scope',
+      reason: 'index-missing',
+      facts: (home) => factsWriter(home, { index: 'skip' }),
+    },
+  ];
+  for (const scenario of scenarios) {
+    const { state, kernel } = await completeStableTask(t, { facts: scenario.facts });
+    assert.equal(state.phase, 'stable', scenario.name);
+    assert.equal(state.error, null, scenario.name);
+    assert.equal(state.result.stable, true, scenario.name);
+    assert.equal(state.result.summary, 'Desktop committed the promotion as stable, but its publication scope could not be verified.', scenario.name);
+    assert.equal(state.publication.status, 'unknown', scenario.name);
+    assert.equal(state.publication.reason, scenario.reason, scenario.name);
+    assert.equal(state.publication.id, null, scenario.name);
+    assert.equal(state.publication.pluginName, null, scenario.name);
+    assert.equal(state.publication.sourceSha256, null, scenario.name);
+    assert.deepEqual(state.publication.approvedProfiles, [], scenario.name);
+    assert.equal(kernel.state.reverts, 0, `${scenario.name}: unknown publication must not roll back`);
+    assert.equal(kernel.state.confirmedPromotions, 1, `${scenario.name}: no duplicate promotion`);
+  }
+});
+
+test('target-related invalid, mismatched or duplicate publication facts report unknown', async (t) => {
+  const scenarios = [
+    {
+      name: 'invalid target record',
+      reason: 'record-invalid',
+      facts: (home) => ({
+        async write(experimentId) {
+          await writeStableEvidence(home, experimentId);
+          await writeSharedIndex(home, [sharedRecord(home, { experimentId, sourceSha256: 'not-a-valid-digest' })]);
+        },
+      }),
+    },
+    {
+      name: 'evidence digest mismatch',
+      reason: 'record-mismatch',
+      facts: (home) => factsWriter(home, { evidenceSourceSha256: 'b'.repeat(64) }),
+    },
+    {
+      name: 'approval scope conflict',
+      reason: 'record-mismatch',
+      facts: (home) => factsWriter(home, { approvedProfiles: ['web'] }),
+    },
+    {
+      name: 'two verified records for the same experiment',
+      reason: 'record-conflict',
+      facts: (home) => ({
+        async write(experimentId) {
+          await writeStableEvidence(home, experimentId);
+          await writeSharedIndex(home, [
+            sharedRecord(home, { experimentId }),
+            sharedRecord(home, { id: 'evolution-promoted-000000000000', experimentId }),
+          ]);
+        },
+      }),
+    },
+    {
+      name: 'duplicate record identity',
+      reason: 'record-conflict',
+      facts: (home) => ({
+        async write(experimentId) {
+          await writeStableEvidence(home, experimentId);
+          const record = sharedRecord(home, { experimentId });
+          await writeSharedIndex(home, [record, record]);
+        },
+      }),
+    },
+  ];
+  for (const scenario of scenarios) {
+    const { state, kernel } = await completeStableTask(t, { facts: scenario.facts });
+    assert.equal(state.phase, 'stable', scenario.name);
+    assert.equal(state.error, null, scenario.name);
+    assert.equal(state.result.stable, true, scenario.name);
+    assert.equal(state.result.summary, 'Desktop committed the promotion as stable, but its publication scope could not be verified.', scenario.name);
+    assert.equal(state.publication.status, 'unknown', scenario.name);
+    assert.equal(state.publication.reason, scenario.reason, scenario.name);
+    assert.equal(state.publication.id, null, scenario.name);
+    assert.equal(state.publication.sourceSha256, null, scenario.name);
+    assert.deepEqual(state.publication.approvedProfiles, [], scenario.name);
+    assert.deepEqual(state.approval.targetProfiles, ['acp'], `${scenario.name}: approval must not be rewritten`);
+    assert.equal(kernel.state.reverts, 0, `${scenario.name}: unknown publication must not roll back`);
+    assert.equal(kernel.state.confirmedPromotions, 1, `${scenario.name}: no duplicate promotion`);
+  }
+});
+
+test('an unrelated invalid publication record does not hide the verified target record', async (t) => {
+  const { state, kernel } = await completeStableTask(t, {
+    facts: (home) => ({
+      async write(experimentId) {
+        await writeStableEvidence(home, experimentId, { publication: undefined });
+        await writeSharedIndex(home, [
+          sharedRecord(home, { id: 'evolution-promoted-000000000000', experimentId: 'exp-unrelated', sourceSha256: 'bad' }),
+          sharedRecord(home, { experimentId }),
+        ]);
+      },
+    }),
+  });
+  assert.equal(state.phase, 'stable');
+  assert.equal(state.error, null);
+  assert.equal(state.result.summary, 'Desktop committed the promotion as stable and published it to ACP.');
+  assert.equal(state.publication.status, 'published');
+  assert.equal(state.publication.reason, null);
+  assert.equal(state.publication.id, DEFAULT_RECORD_ID);
+  assert.deepEqual(state.publication.approvedProfiles, ['acp']);
+  // Without an evidence publication digest the record digest remains the fallback.
+  assert.equal(state.kernelSourceSha256, KERNEL_SOURCE_SHA256);
+  assert.equal(kernel.state.reverts, 0);
+  assert.equal(kernel.state.confirmedPromotions, 1);
+});
+
+test('durable stable adoption with an empty approval scope and no index is desktop-only', async (t) => {
+  const home = temporary(t);
+  const taskId = mintTaskId();
+  const experimentId = 'exp-recovered-desktop-only';
+  const state = recoveryState(taskId, experimentId, { experimentId, targetProfiles: [] });
+  await writeStableEvidence(home, experimentId);
+  const kernel = fakeKernel();
+  const host = createDesktopTaskHost(fakeCtx(kernel, planFor(taskId)), { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, host);
+  const adopted = await host.internals.adoptDurableStable(state);
+  assert.ok(adopted);
+  assert.equal(adopted.phase, 'stable');
+  assert.equal(adopted.error, null);
+  assert.equal(adopted.result.stable, true);
+  assert.equal(adopted.result.observations, 0);
+  assert.equal(adopted.result.summary, 'Desktop recovered the stable commit as a Desktop-only plugin.');
+  assert.equal(adopted.publication.status, 'desktop-only');
+  assert.equal(adopted.publication.reason, 'desktop-only');
+  assert.equal(adopted.publication.id, null);
+  assert.equal(adopted.publication.pluginName, null);
+  assert.equal(adopted.publication.sourceSha256, null);
+  assert.deepEqual(adopted.publication.approvedProfiles, []);
+  assert.deepEqual(adopted.approval, { experimentId, targetProfiles: [] });
+  assert.equal(kernel.calls.length, 0);
+  assert.equal(kernel.state.confirmedPromotions, 0);
+  assert.equal(kernel.state.reverts, 0);
+});
+
+test('durable stable adoption classifies Web publication, unknown and not-published without side effects', async (t) => {
+  const scenarios = [
+    {
+      name: 'published Web',
+      approval: { experimentId: 'exp-recovered-web', targetProfiles: ['web'] },
+      experimentId: 'exp-recovered-web',
+      setup: async (home, experimentId) => {
+        await writeSharedIndex(home, [sharedRecord(home, { id: RECOVERED_RECORD_ID, experimentId, approvedProfiles: ['web'] })]);
+      },
+      status: 'published',
+      reason: null,
+      profiles: ['web'],
+      summary: 'Desktop recovered the stable commit and confirmed publication to Web.',
+      id: RECOVERED_RECORD_ID,
+    },
+    {
+      name: 'unknown index',
+      approval: { experimentId: 'exp-recovered-unknown', targetProfiles: ['acp'] },
+      experimentId: 'exp-recovered-unknown',
+      setup: async (home) => { await corruptSharedIndex(home); },
+      status: 'unknown',
+      reason: 'index-invalid',
+      profiles: [],
+      summary: 'Desktop recovered the stable commit, but its publication scope could not be verified.',
+      id: null,
+    },
+    {
+      name: 'not published',
+      approval: { experimentId: 'exp-recovered-missing', targetProfiles: ['acp'] },
+      experimentId: 'exp-recovered-missing',
+      setup: async (home) => { await writeSharedIndex(home, []); },
+      status: 'not-published',
+      reason: 'no-publication-record',
+      profiles: [],
+      summary: 'Desktop recovered the stable commit, but the approved shared publication was not found.',
+      id: null,
+    },
+    {
+      name: 'missing approval scope and missing index',
+      approval: null,
+      experimentId: 'exp-recovered-no-scope',
+      setup: async () => {},
+      status: 'unknown',
+      reason: 'approval-missing',
+      profiles: [],
+      summary: 'Desktop recovered the stable commit, but its publication scope could not be verified.',
+      id: null,
+    },
+  ];
+  for (const scenario of scenarios) {
+    const home = temporary(t);
+    const taskId = mintTaskId();
+    const state = recoveryState(taskId, scenario.experimentId, scenario.approval);
+    await writeStableEvidence(home, scenario.experimentId);
+    await scenario.setup(home, scenario.experimentId);
+    const kernel = fakeKernel();
+    const host = createDesktopTaskHost(fakeCtx(kernel, planFor(taskId)), { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+    stopHost(t, host);
+    const adopted = await host.internals.adoptDurableStable(state);
+    assert.ok(adopted, scenario.name);
+    assert.equal(adopted.phase, 'stable', scenario.name);
+    assert.equal(adopted.error, null, scenario.name);
+    assert.equal(adopted.result.stable, true, scenario.name);
+    assert.equal(adopted.result.summary, scenario.summary, scenario.name);
+    assert.equal(adopted.publication.status, scenario.status, scenario.name);
+    assert.equal(adopted.publication.reason, scenario.reason, scenario.name);
+    assert.equal(adopted.publication.id, scenario.id, scenario.name);
+    assert.deepEqual(adopted.publication.approvedProfiles, scenario.profiles, scenario.name);
+    if (scenario.status !== 'published') {
+      assert.equal(adopted.publication.pluginName, null, scenario.name);
+      assert.equal(adopted.publication.sourceSha256, null, scenario.name);
+    }
+    if (scenario.approval === null) {
+      assert.equal(adopted.approval, undefined, `${scenario.name}: no approval is synthesized`);
+    } else {
+      assert.deepEqual(adopted.approval, scenario.approval, `${scenario.name}: approval must stay unchanged`);
+    }
+    assert.equal(kernel.calls.length, 0, `${scenario.name}: recovery must not re-run the kernel`);
+    assert.equal(kernel.state.confirmedPromotions, 0, scenario.name);
+    assert.equal(kernel.state.reverts, 0, scenario.name);
+  }
+});
+
+test('host.start recovery applies the same publication classification without re-running or rolling back', async (t) => {
+  const scenarios = [
+    {
+      name: 'published Web',
+      taskId: mintTaskId(),
+      experimentId: 'exp-start-web',
+      approval: { experimentId: 'exp-start-web', targetProfiles: ['web'] },
+      setup: async (home, experimentId) => {
+        await writeSharedIndex(home, [sharedRecord(home, { id: RECOVERED_RECORD_ID, experimentId, approvedProfiles: ['web'] })]);
+      },
+      status: 'published',
+      reason: null,
+      profiles: ['web'],
+      summary: 'Desktop recovered the stable commit and confirmed publication to Web.',
+      id: RECOVERED_RECORD_ID,
+    },
+    {
+      name: 'unknown index',
+      taskId: mintTaskId(),
+      experimentId: 'exp-start-unknown',
+      approval: { experimentId: 'exp-start-unknown', targetProfiles: ['acp'] },
+      setup: async (home) => { await corruptSharedIndex(home); },
+      status: 'unknown',
+      reason: 'index-invalid',
+      profiles: [],
+      summary: 'Desktop recovered the stable commit, but its publication scope could not be verified.',
+      id: null,
+    },
+    {
+      name: 'desktop-only',
+      taskId: mintTaskId(),
+      experimentId: 'exp-start-desktop-only',
+      approval: { experimentId: 'exp-start-desktop-only', targetProfiles: [] },
+      setup: async () => {},
+      status: 'desktop-only',
+      reason: 'desktop-only',
+      profiles: [],
+      summary: 'Desktop recovered the stable commit as a Desktop-only plugin.',
+      id: null,
+    },
+    {
+      name: 'not published',
+      taskId: mintTaskId(),
+      experimentId: 'exp-start-not-published',
+      approval: { experimentId: 'exp-start-not-published', targetProfiles: ['acp'] },
+      setup: async (home) => { await writeSharedIndex(home, []); },
+      status: 'not-published',
+      reason: 'no-publication-record',
+      profiles: [],
+      summary: 'Desktop recovered the stable commit, but the approved shared publication was not found.',
+      id: null,
+    },
+  ];
+  for (const scenario of scenarios) {
+    const home = temporary(t);
+    const paths = taskChannelPaths(home);
+    await fsp.mkdir(paths.state, { recursive: true });
+    const state = recoveryState(scenario.taskId, scenario.experimentId, scenario.approval);
+    await fsp.writeFile(path.join(paths.state, `${scenario.taskId}.json`), JSON.stringify(state));
+    await writeStableEvidence(home, scenario.experimentId);
+    await scenario.setup(home, scenario.experimentId);
+    const kernel = fakeKernel();
+    const host = createDesktopTaskHost(fakeCtx(kernel, planFor(scenario.taskId)), { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+    stopHost(t, host);
+    await host.start();
+    const recovered = await waitForState(home, scenario.taskId, (value) => value.phase === 'stable');
+    assert.equal(recovered.error, null, scenario.name);
+    assert.equal(recovered.result.stable, true, scenario.name);
+    assert.equal(recovered.result.summary, scenario.summary, scenario.name);
+    assert.equal(recovered.publication.status, scenario.status, scenario.name);
+    assert.equal(recovered.publication.reason, scenario.reason, scenario.name);
+    assert.equal(recovered.publication.id, scenario.id, scenario.name);
+    assert.deepEqual(recovered.publication.approvedProfiles, scenario.profiles, scenario.name);
+    assert.deepEqual(recovered.approval, scenario.approval, `${scenario.name}: approval must stay unchanged`);
+    assert.equal(kernel.calls.length, 0, `${scenario.name}: recovery must not re-run the kernel`);
+    assert.equal(kernel.state.confirmedPromotions, 0, scenario.name);
+    assert.equal(kernel.state.reverts, 0, scenario.name);
+  }
+});
+
+test('a legacy stable state without a publication object still projects as null', async (t) => {
+  const { projectTaskState } = await import('../lib/desktop-task-protocol.js');
+  const state = {
+    ...createTaskState({ taskId: mintTaskId() }),
+    phase: 'stable',
+    publication: null,
+    result: { summary: 'old stable state', stable: true, observations: 2 },
+  };
+  const projected = projectTaskState(state);
+  assert.equal(projected.publication, null);
+  assert.equal(projected.phase, 'stable');
 });

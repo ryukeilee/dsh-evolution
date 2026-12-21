@@ -574,3 +574,69 @@ test('task expect must normalize through parseExpectTokens to at least one expec
     assert.equal(result.ok, true, `${JSON.stringify(expect)} / ${JSON.stringify(answers)}: ${(result.issues ?? []).join('; ')}`);
   }
 });
+
+test('the client projection carries a bounded publication reason and never guesses profiles', () => {
+  const base = createTaskState({ taskId: mintTaskId() });
+  const legacy = projectTaskState({
+    ...base,
+    publication: {
+      id: 'evolution-promoted-abc123abc123',
+      pluginName: 'dsh-evolution-promoted-abc123abc123',
+      status: 'published',
+      sourceSha256: 'a'.repeat(64),
+      approvedProfiles: ['acp'],
+    },
+  });
+  assert.equal(legacy.publication.status, 'published');
+  assert.equal(legacy.publication.id, 'evolution-promoted-abc123abc123');
+  assert.equal(legacy.publication.pluginName, 'dsh-evolution-promoted-abc123abc123');
+  assert.equal(legacy.publication.sourceSha256, 'a'.repeat(64));
+  assert.deepEqual(legacy.publication.approvedProfiles, ['acp']);
+  assert.equal(legacy.publication.reason, null, 'a legacy publication without reason projects null');
+
+  const unknown = projectTaskState({
+    ...base,
+    publication: {
+      id: null,
+      pluginName: null,
+      status: 'unknown',
+      sourceSha256: null,
+      approvedProfiles: ['acp'],
+      reason: 'r'.repeat(100),
+    },
+  });
+  assert.equal(unknown.publication.status, 'unknown');
+  assert.equal(unknown.publication.reason, 'r'.repeat(64));
+  assert.deepEqual(unknown.publication.approvedProfiles, [], 'unknown must not project guessed profiles');
+
+  const desktopOnly = projectTaskState({
+    ...base,
+    publication: {
+      id: null,
+      pluginName: null,
+      status: 'desktop-only',
+      sourceSha256: null,
+      approvedProfiles: ['web'],
+      reason: 'desktop-only',
+    },
+  });
+  assert.equal(desktopOnly.publication.reason, 'desktop-only');
+  assert.deepEqual(desktopOnly.publication.approvedProfiles, []);
+
+  const notPublished = projectTaskState({
+    ...base,
+    publication: {
+      id: null,
+      pluginName: null,
+      status: 'not-published',
+      sourceSha256: null,
+      approvedProfiles: ['web'],
+      reason: 42,
+    },
+  });
+  assert.equal(notPublished.publication.reason, null, 'a non-string reason projects null');
+  assert.deepEqual(notPublished.publication.approvedProfiles, []);
+
+  const nulled = projectTaskState({ ...base, publication: null });
+  assert.equal(nulled.publication, null, 'an old state without publication stays null');
+});
