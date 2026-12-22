@@ -1957,6 +1957,104 @@ test('a rolled-back revert refusal on a pre-canary failure is treated as proven 
   assert.notEqual(failed.cleanupPending, true);
 });
 
+test('a kernel rollback whose archive write failed is treated as proven cleanup', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const kernel = fakeKernel();
+  let canaryCalls = 0;
+  // The kernel committed the canary regression rollback, then its archive write
+  // threw during the live observation. A later recovery observation sees the
+  // rolled-back record and refuses to advance it; that refusal is proof the
+  // runtime is free and the task must close instead of replaying forever.
+  kernel.tools.set('evolution_canary_observe', { execute: async () => {
+    canaryCalls += 1;
+    if (canaryCalls === 1) throw new Error('promotion archive write failed');
+    throw new Error('experiment exp-desktop-task-1 is rolled-back; canary observation requires canary-observing state');
+  } });
+  const revertCalls = [];
+  kernel.tools.set('evolution_revert', { execute: async (args) => {
+    revertCalls.push(args);
+    kernel.state.reverts += 1;
+    throw new Error('revert must not run for a rolled-back canary');
+  } });
+  const ctx = fakeCtx(kernel, plan);
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId);
+  await waitForCondition(() => canaryCalls >= 1, 'the live canary observation was never attempted');
+  await waitForClaimRelease(home, taskId);
+  const pending = JSON.parse(await fsp.readFile(path.join(taskChannelPaths(home).state, `${taskId}.json`), 'utf8'));
+  assert.equal(pending.phase, 'canary-observing', 'an unproven archive failure stays replayable');
+  assert.notEqual(pending.cleanupPending, true);
+  assert.equal(revertCalls.length, 0);
+  await host.dispose();
+
+  const restarted = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, restarted);
+  assert.deepEqual(await restarted.internals.recoverPreviousTasks(), [taskId]);
+  const settled = await waitForState(home, taskId, (value) => value.phase === 'interrupted');
+  assert.equal(settled.error.code, 'E_DESKTOP_HOST_LOST');
+  assert.deepEqual(settled.revert, { ok: true, status: 'last-known-good' });
+  assert.equal(canaryCalls, 2, 'the rolled-back refusal ends recovery instead of looping');
+  assert.equal(revertCalls.length, 0);
+  assert.equal(kernel.state.reverts, 0);
+});
+
+test('a restarted functional or workload canary observation that is already rolled back closes with revert proof', async (t) => {
+  for (const kind of ['functional', 'workload']) {
+    for (const mode of ['receipt', 'refusal']) {
+      const home = temporary(t);
+      const taskId = mintTaskId();
+      const kernel = fakeKernel();
+      let planValue;
+      let canaryVerification;
+      let ctx;
+      if (kind === 'functional') {
+        const fixture = contextPlanFor();
+        planValue = fixture.plan;
+        const check = planValue.verification.functionalCheck;
+        const normalized = normalizeCanaryVerification({ ...check, observations: 1 });
+        assert.ok(normalized && normalized.kind === 'functional-check');
+        canaryVerification = { kernel: normalized, check, observations: 1 };
+        const readTool = { execute: async () => ({
+          path: '/tmp/long.json', offset: 1,
+          lines: [{ number: 1, text: 'FULL-LINE' }], totalLines: 1,
+        }) };
+        ctx = fakeCtx(kernel, planValue, { read: readTool });
+      } else {
+        const plan = workloadPlanFor();
+        planValue = plan.plan;
+        kernel.state.candidateVisible = true;
+        const normalized = normalizeCanaryVerification({ workload: workloadDescriptorInput(planValue.verification), observations: 2 });
+        assert.ok(normalized && normalized.kind === 'candidate-workload');
+        canaryVerification = { kernel: publicWorkloadObligation(normalized), workload: normalized.descriptor, observations: 2 };
+        ctx = candidateCtx(kernel, plan, []);
+      }
+      kernel.tools.set('evolution_canary_observe', { execute: async (args) => {
+        kernel.calls.push({ name: 'evolution_canary_observe', args });
+        if (mode === 'refusal') {
+          throw new Error('experiment exp-desktop-task-1 is rolled-back; canary observation requires canary-observing state');
+        }
+        return { ok: false, phase: 'rolled-back', rollback: 'last-known-good' };
+      } });
+      await writeRecoveryTask(home, taskId, planValue, 'canary-observing', canaryVerification);
+      const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+      stopHost(t, host);
+      assert.deepEqual(await host.internals.recoverPreviousTasks(), [taskId],
+        `${kind}/${mode}: recovery closes at the rollback proof`);
+      const state = await waitForState(home, taskId, (value) => value.phase === 'interrupted');
+      assert.equal(state.error.code, 'E_DESKTOP_HOST_LOST');
+      assert.deepEqual(state.revert, { ok: true, status: 'last-known-good' });
+      const observations = kernel.calls.filter((row) => row.name === 'evolution_canary_observe');
+      assert.equal(observations.length, 1, `${kind}/${mode}: rolled-back outcome stops the replay loop`);
+      assert.equal(observations[0].args.verificationKind, kind);
+      assert.equal(kernel.state.reverts, 0);
+    }
+  }
+});
+
 test('two requests are executed one at a time in created order', async (t) => {
   const home = temporary(t);
   const planA = planFor(mintTaskId());
@@ -2321,6 +2419,8 @@ test('a post-promotion canary binding mismatch submits the kernel regression rol
   for (const variant of ['different-binding', 'missing-obligation']) {
     const home = temporary(t);
     const plan = planFor(mintTaskId());
+    const normalized = normalizeCanaryVerification(samplesDescriptorInput(plan.plan.verification));
+    assert.ok(normalized && normalized.kind === 'candidate-samples');
     const kernel = fakeKernel();
     const basePromote = kernel.tools.get('evolution_promote').execute;
     kernel.tools.set('evolution_promote', { execute: async (args) => {
@@ -2343,36 +2443,142 @@ test('a post-promotion canary binding mismatch submits the kernel regression rol
     assert.equal(kernel.state.reverts, 0);
     const regressions = kernel.calls.filter((row) => row.name === 'evolution_canary_observe' && row.args.metricRegression === true);
     assert.equal(regressions.length, 1, `${variant}: the mismatch is rolled back through the kernel observation`);
-    assert.equal(regressions[0].args.startupVerified, false);
-    assert.equal(regressions[0].args.componentHealth, 'failed');
-    assert.equal(regressions[0].args.barrier.reached, true);
-    assert.equal(regressions[0].args.verificationKind, 'samples');
-    assert.equal(regressions[0].args.evidence.samplesCheck.matched, false);
+    const regression = regressions[0].args;
+    assert.equal(regression.startupVerified, false);
+    assert.equal(regression.componentHealth, 'failed');
+    assert.equal(regression.dependenciesPresent, true);
+    assert.equal(regression.metricRegression, true);
+    assert.equal(regression.barrier.reached, true);
+    assert.match(regression.barrier.id, new RegExp(`^${taskId}-`));
+    assert.equal(regression.verificationKind, 'samples');
+    assert.equal(regression.evidence.samplesCheck.matched, false);
+    assert.equal(regression.evidence.samplesCheck.bindingDigest, normalized.bindingDigest);
   }
 });
 
-test('an unproven post-promotion canary binding mismatch rollback stays replayable', async (t) => {
+test('a workload binding mismatch submits a failed workload claim with the declared digest', async (t) => {
+  const home = temporary(t);
+  const plan = workloadPlanFor();
+  const normalized = normalizeCanaryVerification({ workload: workloadDescriptorInput(plan.plan.verification), observations: 2 });
+  assert.ok(normalized && normalized.kind === 'candidate-workload');
+  const kernel = fakeKernel();
+  kernel.tools.set('evolution_probe', { execute: async (args) => {
+    kernel.calls.push({ name: 'evolution_probe', args });
+    return { scenarioId: 'paired-stats', scenarioDigest: 'sha256:paired', comparison: { benefit: true, workload: { sufficient: true } } };
+  } });
+  const basePromote = kernel.tools.get('evolution_promote').execute;
+  kernel.tools.set('evolution_promote', { execute: async (args) => {
+    const result = await basePromote(args);
+    if (args.confirmation !== true) return result;
+    return { ...result, canaryVerification: { ...result.canaryVerification, bindingDigest: 'f'.repeat(64) } };
+  } });
+  const ctx = fakeCtx(kernel, plan);
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId);
+  const failed = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(failed.error.code, 'E_DESKTOP_CANARY_BINDING_MISMATCH');
+  assert.deepEqual(failed.revert, { ok: true, status: 'last-known-good' });
+  const regressions = kernel.calls.filter((row) => row.name === 'evolution_canary_observe' && row.args.metricRegression === true);
+  assert.equal(regressions.length, 1);
+  const regression = regressions[0].args;
+  assert.equal(regression.startupVerified, false);
+  assert.equal(regression.componentHealth, 'failed');
+  assert.equal(regression.dependenciesPresent, true);
+  assert.equal(regression.barrier.reached, true);
+  assert.equal(regression.verificationKind, 'workload');
+  assert.equal(regression.evidence.workloadCheck.matched, false);
+  assert.equal(regression.evidence.workloadCheck.bindingDigest, normalized.bindingDigest);
+  assert.equal(kernel.state.reverts, 0);
+});
+
+test('a functional binding mismatch submits failed functional claims bound to the declared digest', async (t) => {
+  const home = temporary(t);
+  const fixture = contextPlanFor();
+  const plan = fixture.plan;
+  const kernel = fakeKernel();
+  const beforeDigest = kernel.tools.get('evolution_promote');
+  assert.ok(beforeDigest);
+  const readTool = { execute: async () => ({
+    path: '/tmp/long.json',
+    offset: 1,
+    lines: [{ number: 1, text: kernel.state.candidateVisible ? 'FULL-LINE' : 'truncated' }],
+    totalLines: 1,
+  }) };
+  const basePromote = kernel.tools.get('evolution_promote').execute;
+  kernel.tools.set('evolution_promote', { execute: async (args) => {
+    const result = await basePromote(args);
+    if (args.confirmation !== true) return result;
+    return { ...result, canaryVerification: { ...result.canaryVerification, bindingDigest: 'f'.repeat(64) } };
+  } });
+  const ctx = fakeCtx(kernel, plan, { read: readTool });
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, fixture);
+  await writeTaskEvidence(home, taskId, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId);
+  const failed = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(failed.error.code, 'E_DESKTOP_CANARY_BINDING_MISMATCH');
+  assert.deepEqual(failed.revert, { ok: true, status: 'last-known-good' });
+  const confirmed = kernel.calls.find((row) => row.name === 'evolution_promote' && row.args.confirmation === true);
+  const declared = normalizeCanaryVerification(confirmed.args.canaryVerification);
+  assert.ok(declared && declared.kind === 'functional-check');
+  const regressions = kernel.calls.filter((row) => row.name === 'evolution_canary_observe' && row.args.metricRegression === true);
+  assert.equal(regressions.length, 1);
+  const regression = regressions[0].args;
+  assert.equal(regression.startupVerified, false);
+  assert.equal(regression.componentHealth, 'failed');
+  assert.equal(regression.dependenciesPresent, true);
+  assert.equal(regression.barrier.reached, true);
+  assert.equal(regression.verificationKind, 'functional');
+  assert.equal(regression.evidence.functionalCheck.tool, 'read');
+  assert.equal(regression.evidence.functionalCheck.label, 'binding-mismatch');
+  assert.equal(regression.evidence.functionalCheck.present, false);
+  assert.equal(regression.evidence.functionalCheck.matched, false);
+  assert.equal(regression.evidence.functionalCheck.bindingDigest, declared.bindingDigest);
+  assert.equal(typeof regression.evidence.functionalCheck.error, 'string');
+  assert.equal(kernel.state.reverts, 0);
+});
+
+test('an unproven post-promotion canary binding mismatch recovers the kernel rollback instead of stabilizing', async (t) => {
   for (const mode of ['throw', 'no-proof']) {
     const home = temporary(t);
     const plan = planFor(mintTaskId());
-    const kernel = fakeKernel({ facts: factsWriter(home) });
+    const normalized = normalizeCanaryVerification(samplesDescriptorInput(plan.plan.verification));
+    assert.ok(normalized && normalized.kind === 'candidate-samples');
+    const kernel = fakeKernel();
     const basePromote = kernel.tools.get('evolution_promote').execute;
     kernel.tools.set('evolution_promote', { execute: async (args) => {
       const result = await basePromote(args);
       if (args.confirmation !== true) return result;
+      // The kernel journal actually bound a different obligation, not merely a
+      // different receipt field: ordinary observations now disagree with it.
+      kernel.state.samplesObligation = { bindingDigest: 'f'.repeat(64), requiredObservations: 2 };
       return { ...result, canaryVerification: { ...result.canaryVerification, bindingDigest: 'f'.repeat(64) } };
     } });
     let regressionAttempts = 0;
     let regressionObserved = false;
-    const baseObserve = kernel.tools.get('evolution_canary_observe').execute;
+    let rolledBack = false;
     kernel.tools.set('evolution_canary_observe', { execute: async (args) => {
+      kernel.calls.push({ name: 'evolution_canary_observe', args });
+      if (rolledBack) {
+        throw new Error('experiment exp-desktop-task-1 is rolled-back; canary observation requires canary-observing state');
+      }
       if (args.metricRegression === true) {
         regressionAttempts += 1;
         regressionObserved = true;
         if (mode === 'throw') throw new Error('canary regression submission timed out');
         return { ok: true, phase: 'canary-observing', stable: false };
       }
-      return baseObserve(args);
+      const claim = args.verificationKind === 'samples' && args.evidence?.samplesCheck;
+      if (claim?.matched === true && claim.bindingDigest !== kernel.state.samplesObligation.bindingDigest) {
+        rolledBack = true;
+        return { ok: false, phase: 'rolled-back', rollback: 'last-known-good' };
+      }
+      return { stable: false };
     } });
     const ctx = fakeCtx(kernel, plan);
     const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
@@ -2394,8 +2600,15 @@ test('an unproven post-promotion canary binding mismatch rollback stays replayab
     const restarted = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
     stopHost(t, restarted);
     assert.deepEqual(await restarted.internals.recoverPreviousTasks(), [taskId]);
-    const stable = await waitForState(home, taskId, (value) => value.phase === 'stable');
-    assert.equal(stable.error, null);
+    const settled = await waitForState(home, taskId, (value) => value.phase === 'interrupted');
+    assert.equal(settled.error.code, 'E_DESKTOP_HOST_LOST');
+    assert.deepEqual(settled.revert, { ok: true, status: 'last-known-good' });
+    assert.notEqual(settled.cleanupPending, true);
+    assert.equal(kernel.state.reverts, 0);
+    assert.equal(rolledBack, true, `${mode}: the mismatched normal observation made the kernel roll back`);
+    const normalObservations = kernel.calls.filter((row) => row.name === 'evolution_canary_observe' && row.args.metricRegression !== true);
+    assert.equal(normalObservations.length, 1, `${mode}: recovery stops at the rolled-back receipt instead of looping`);
+    assert.equal(normalObservations[0].args.evidence.samplesCheck.bindingDigest, normalized.bindingDigest);
   }
 });
 
