@@ -106,6 +106,12 @@ Desktop host 只在以下全部成立时把该确认转成 `evolution_promote({ 
 状态正停在 `awaiting-owner-confirmation`；`experimentId` 与 `sourceSha256` 和内存中待确认候选完全
 一致；`confirmation === true`。任何不匹配都保留现场、写 `failed` 并回滚 Trial，绝不猜测或复用旧确认。
 
+ACP 的 `confirm` 只在确认会被实际消费时返回成功：当前 state 记录的 host 身份必须与仍存活（同机 pid 证明）
+的 `host.json` 一致，且 `claims/<taskId>.lock` 仍存在并记录同一 `pid + instanceId`。`host.json` 或 claim
+缺失、不可读、pid 已死、instanceId/pid 不匹配，或 host 已把任务推进到其他 phase / 释放 claim 时，返回
+`E_DESKTOP_HOST_NOT_WAITING`（终态由已有的 phase 校验拒绝），不写新 approval、不修改 state、不删除旧
+approval。`confirm` 不会因此启动或重启 Desktop。
+
 ## 4. Desktop 任务执行
 
 `desktop-task-host` 对每个任务：

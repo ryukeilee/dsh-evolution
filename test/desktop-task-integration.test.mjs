@@ -203,4 +203,17 @@ test('the ACP client and the Desktop host complete one task through the shared c
   assert.deepEqual(stable.gates, GATES);
   assert.equal(calls.filter((call) => call === 'canary').length, 2);
   assert.equal(calls.includes('revert'), false);
+
+  // Once the host has settled the task and released the claim, a repeated
+  // confirm fails closed and leaves the consumed approval bytes untouched.
+  const approvalFile = path.join(taskChannelPaths(home).approvals, `${delegated.taskId}.json`);
+  const approvalBytes = await fsp.readFile(approvalFile);
+  const repeated = await execute({
+    action: 'confirm', taskId: delegated.taskId, experimentId: delegated.experimentId,
+    sourceSha256: delegated.candidateSourceSha256, confirmation: true,
+    confirmationText: 'A repeated confirmation after the host already finished.',
+  });
+  assert.equal(repeated.ok, false);
+  assert.equal(repeated.code, 'E_DESKTOP_TASK_NOT_AWAITING_CONFIRMATION');
+  assert.deepEqual(await fsp.readFile(approvalFile), approvalBytes);
 });

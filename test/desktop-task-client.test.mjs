@@ -81,11 +81,13 @@ const PLAN = Object.freeze({
   requestedTargetProfiles: ['acp'],
 });
 
+const TEST_HOST_INSTANCE = 'test-desktop-instance';
+
 function readyDocument(overrides = {}) {
   return {
     schemaVersion: SCHEMA_VERSION,
     protocol: PROTOCOL_VERSION,
-    instanceId: 'test-desktop-instance',
+    instanceId: TEST_HOST_INSTANCE,
     pid: process.pid,
     startedAt: new Date().toISOString(),
     host: { dsh: '0.2.2-rc.1', cordis: '4.1.0', node: process.version },
@@ -96,6 +98,20 @@ function readyDocument(overrides = {}) {
 
 async function writeReady(home, overrides = {}) {
   await writeJson(taskChannelPaths(home).ready, readyDocument(overrides));
+}
+
+function matchingHost() {
+  return { instanceId: TEST_HOST_INSTANCE, pid: process.pid };
+}
+
+async function writeClaim(home, taskId, overrides = {}) {
+  await writeJson(path.join(taskChannelPaths(home).claims, `${taskId}.lock`), {
+    pid: process.pid,
+    instanceId: TEST_HOST_INSTANCE,
+    at: new Date().toISOString(),
+    request: `${taskId}.json`,
+    ...overrides,
+  });
 }
 
 function phaseSequence(phase) {
@@ -831,16 +847,19 @@ test('confirm refuses every path that is not an exact, explicitly confirmed pend
 test('confirm writes a validateApproval-clean approval bound to the pending candidate', async (t) => {
   const home = await tempHome(t);
   const { tool } = mount(home);
+  await writeReady(home);
   const taskId = 'desktop-task-confirm-ok-1';
   const experimentId = 'experiment-confirm-ok-1';
   const sourceSha256 = candidateSourceDigest(PLAN.composition.code.host);
   const confirmationText = 'Yes, I explicitly approve promoting this candidate to acp.';
   await writeState(home, makeState(taskId, 'awaiting-owner-confirmation', {
+    host: matchingHost(),
     experimentId,
     candidateSourceSha256: sourceSha256,
     gates: { benefit: true, measured: true, repeatable: true },
     decision: { kind: 'promote', eligible: true, reasons: [] },
   }));
+  await writeClaim(home, taskId);
 
   const result = await tool.execute({
     action: 'confirm',
@@ -872,9 +891,11 @@ test('confirm writes a validateApproval-clean approval bound to the pending cand
 
   const secondTaskId = 'desktop-task-confirm-ok-2';
   await writeState(home, makeState(secondTaskId, 'awaiting-owner-confirmation', {
+    host: matchingHost(),
     experimentId: 'experiment-confirm-ok-2',
     candidateSourceSha256: sourceSha256,
   }));
+  await writeClaim(home, secondTaskId);
   const web = await tool.execute({
     action: 'confirm',
     taskId: secondTaskId,
@@ -886,6 +907,188 @@ test('confirm writes a validateApproval-clean approval bound to the pending cand
   }, {});
   assert.equal(web.ok, true);
   assert.deepEqual(web.approval.targetProfiles, ['web']);
+});
+
+test('confirm fails closed without a live Desktop host that holds the waiting task claim', async (t) => {
+  const home = await tempHome(t);
+  const { tool } = mount(home);
+  const sourceSha256 = candidateSourceDigest('host-liveness candidate');
+  const cases = [
+    {
+      name: 'no ready document',
+      setup: async (taskId, experimentId) => writeState(home, makeState(taskId, 'awaiting-owner-confirmation', {
+        host: matchingHost(), experimentId, candidateSourceSha256: sourceSha256,
+      })),
+    },
+    {
+      name: 'dead ready pid',
+      setup: async (taskId, experimentId) => {
+        await writeReady(home, { pid: 2 ** 30 });
+        await writeClaim(home, taskId, { pid: 2 ** 30 });
+        await writeState(home, makeState(taskId, 'awaiting-owner-confirmation', {
+          host: { instanceId: TEST_HOST_INSTANCE, pid: 2 ** 30 },
+          experimentId, candidateSourceSha256: sourceSha256,
+        }));
+      },
+    },
+    {
+      name: 'claim instance mismatch',
+      setup: async (taskId, experimentId) => {
+        await writeReady(home);
+        await writeClaim(home, taskId, { instanceId: 'another-desktop-instance' });
+        await writeState(home, makeState(taskId, 'awaiting-owner-confirmation', {
+          host: matchingHost(), experimentId, candidateSourceSha256: sourceSha256,
+        }));
+      },
+    },
+    {
+      name: 'state owner mismatch',
+      setup: async (taskId, experimentId) => {
+        await writeReady(home);
+        await writeClaim(home, taskId);
+        await writeState(home, makeState(taskId, 'awaiting-owner-confirmation', {
+          host: { instanceId: 'another-desktop-instance', pid: process.pid },
+          experimentId, candidateSourceSha256: sourceSha256,
+        }));
+      },
+    },
+    {
+      name: 'missing claim',
+      setup: async (taskId, experimentId) => {
+        await writeReady(home);
+        await writeState(home, makeState(taskId, 'awaiting-owner-confirmation', {
+          host: matchingHost(), experimentId, candidateSourceSha256: sourceSha256,
+        }));
+      },
+    },
+    {
+      name: 'dead claim pid',
+      setup: async (taskId, experimentId) => {
+        await writeReady(home);
+        await writeClaim(home, taskId, { pid: 2 ** 30 });
+        await writeState(home, makeState(taskId, 'awaiting-owner-confirmation', {
+          host: matchingHost(), experimentId, candidateSourceSha256: sourceSha256,
+        }));
+      },
+    },
+    {
+      name: 'unreadable ready document',
+      setup: async (taskId, experimentId) => {
+        await fs.mkdir(taskChannelPaths(home).root, { recursive: true });
+        await fs.writeFile(taskChannelPaths(home).ready, '{not json', 'utf8');
+        await writeClaim(home, taskId);
+        await writeState(home, makeState(taskId, 'awaiting-owner-confirmation', {
+          host: matchingHost(), experimentId, candidateSourceSha256: sourceSha256,
+        }));
+      },
+    },
+    {
+      name: 'unreadable claim document',
+      setup: async (taskId, experimentId) => {
+        await writeReady(home);
+        const claimFile = path.join(taskChannelPaths(home).claims, `${taskId}.lock`);
+        await fs.mkdir(path.dirname(claimFile), { recursive: true });
+        await fs.writeFile(claimFile, '{not json', 'utf8');
+        await writeState(home, makeState(taskId, 'awaiting-owner-confirmation', {
+          host: matchingHost(), experimentId, candidateSourceSha256: sourceSha256,
+        }));
+      },
+    },
+  ];
+
+  for (const [index, scenario] of cases.entries()) {
+    const taskId = `desktop-task-no-waiting-host-${index}`;
+    const experimentId = `experiment-no-waiting-host-${index}`;
+    // Each scenario uses its own task state and experiment identity so one
+    // failure cannot be hidden by another fixture on the shared home.
+    const stateFile = path.join(taskChannelPaths(home).state, `${taskId}.json`);
+    await scenario.setup(taskId, experimentId);
+    const stateBytes = await fs.readFile(stateFile);
+    const approvalFile = path.join(taskChannelPaths(home).approvals, `${taskId}.json`);
+    const result = await tool.execute({
+      action: 'confirm',
+      taskId,
+      experimentId,
+      sourceSha256,
+      confirmation: true,
+      confirmationText: `The owner explicitly approves ${scenario.name}.`,
+    }, {});
+    assert.equal(result.ok, false, scenario.name);
+    assert.equal(result.action, 'confirm', scenario.name);
+    assert.equal(result.code, 'E_DESKTOP_HOST_NOT_WAITING', scenario.name);
+    assert.match(result.message, /no approval was written/i, scenario.name);
+    assert.equal(await readJson(approvalFile), null, scenario.name);
+    assert.deepEqual(await fs.readFile(stateFile), stateBytes, `${scenario.name}: state bytes must stay unchanged`);
+  }
+});
+
+test('confirm refuses after the waiting host settled or released its claim, preserving existing approvals', async (t) => {
+  const home = await tempHome(t);
+  const { tool } = mount(home);
+  const sourceSha256 = candidateSourceDigest('settled host candidate');
+
+  const awaitingId = 'desktop-task-claim-released';
+  await writeReady(home);
+  await writeState(home, makeState(awaitingId, 'awaiting-owner-confirmation', {
+    host: matchingHost(),
+    experimentId: 'experiment-claim-released',
+    candidateSourceSha256: sourceSha256,
+  }));
+  await writeClaim(home, awaitingId);
+  await fs.rm(path.join(taskChannelPaths(home).claims, `${awaitingId}.lock`));
+
+  const released = await tool.execute({
+    action: 'confirm',
+    taskId: awaitingId,
+    experimentId: 'experiment-claim-released',
+    sourceSha256,
+    confirmation: true,
+    confirmationText: 'Owner approval after the claim was already released.',
+  }, {});
+  assert.equal(released.ok, false);
+  assert.equal(released.code, 'E_DESKTOP_HOST_NOT_WAITING');
+  assert.equal(await readJson(path.join(taskChannelPaths(home).approvals, `${awaitingId}.json`)), null);
+
+  const existingId = 'desktop-task-existing-approval';
+  await writeState(home, makeState(existingId, 'awaiting-owner-confirmation', {
+    host: matchingHost(),
+    experimentId: 'experiment-existing-approval',
+    candidateSourceSha256: sourceSha256,
+  }));
+  const approvalFile = path.join(taskChannelPaths(home).approvals, `${existingId}.json`);
+  const existingBytes = Buffer.from('{"sentinel":"previous approval"}\n');
+  await fs.mkdir(path.dirname(approvalFile), { recursive: true });
+  await fs.writeFile(approvalFile, existingBytes);
+  const noClaim = await tool.execute({
+    action: 'confirm',
+    taskId: existingId,
+    experimentId: 'experiment-existing-approval',
+    sourceSha256,
+    confirmation: true,
+    confirmationText: 'Owner approval with no live task claim.',
+  }, {});
+  assert.equal(noClaim.ok, false);
+  assert.equal(noClaim.code, 'E_DESKTOP_HOST_NOT_WAITING');
+  assert.deepEqual(await fs.readFile(approvalFile), existingBytes, 'an old approval file is never deleted or rewritten on failure');
+
+  const terminalId = 'desktop-task-host-settled';
+  await writeState(home, makeState(terminalId, 'stable', {
+    host: matchingHost(),
+    experimentId: 'experiment-host-settled',
+    candidateSourceSha256: sourceSha256,
+  }));
+  const settled = await tool.execute({
+    action: 'confirm',
+    taskId: terminalId,
+    experimentId: 'experiment-host-settled',
+    sourceSha256,
+    confirmation: true,
+    confirmationText: 'Owner approval after the host already settled the task.',
+  }, {});
+  assert.equal(settled.ok, false);
+  assert.equal(settled.code, 'E_DESKTOP_TASK_NOT_AWAITING_CONFIRMATION');
+  assert.equal(await readJson(path.join(taskChannelPaths(home).approvals, `${terminalId}.json`)), null);
+  assert.deepEqual(await fs.readFile(approvalFile), existingBytes);
 });
 
 test('delegate rejects invalid plans and unknown actions without writing', async (t) => {
