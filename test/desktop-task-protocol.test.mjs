@@ -17,6 +17,7 @@ import {
   projectTaskState,
   readJson,
   readReady,
+  readTaskClaim,
   taskChannelPaths,
   transitionTaskState,
   validateApproval,
@@ -219,6 +220,38 @@ test('ready documents require a live pid and the matching protocol', async (t) =
 
   await writeJson(paths.ready, { ...ready, protocol: 99 });
   assert.equal(await readReady(home), null);
+});
+
+test('task claims expose only complete, valid host identities', async (t) => {
+  const home = temporary(t);
+  const paths = taskChannelPaths(home);
+  const taskId = mintTaskId();
+  assert.equal(await readTaskClaim(home, taskId), null);
+  await writeJson(path.join(paths.claims, `${taskId}.lock`), {
+    pid: process.pid,
+    instanceId: 'owner-instance',
+    at: new Date().toISOString(),
+    request: `${taskId}.json`,
+  });
+  const claim = await readTaskClaim(home, taskId);
+  assert.equal(claim.instanceId, 'owner-instance');
+  assert.equal(claim.pid, process.pid);
+
+  for (const invalid of [
+    { pid: process.pid },
+    { instanceId: 'owner-instance' },
+    { pid: 0, instanceId: 'owner-instance' },
+    { pid: '123', instanceId: 'owner-instance' },
+    { pid: process.pid, instanceId: '' },
+    [],
+    null,
+  ]) {
+    await writeJson(path.join(paths.claims, `${taskId}.lock`), invalid);
+    assert.equal(await readTaskClaim(home, taskId), null);
+  }
+  await fs.promises.writeFile(path.join(paths.claims, `${taskId}.lock`), '{not json', 'utf8');
+  assert.equal(await readTaskClaim(home, taskId), null);
+  assert.equal(await readTaskClaim(home, '../escape'), null);
 });
 
 test('the client projection keeps multi-check functional results bounded', () => {

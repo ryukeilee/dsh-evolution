@@ -147,8 +147,10 @@ Stable、Rollback 仍然只存在于 Desktop 进程**；ACP 侧没有 orchestrat
 - **所有确认都绑定本次候选。** 无 `confirmation` 的 promote 停在 `awaiting-owner-confirmation`；
   ACP 必须先在对话中向用户展示 experimentId、候选源码摘要与门禁结果，取得真实明确确认后才调用
   `evolution_desktop` 的 `confirm`，把用户原话与 `experimentId + sourceSha256` 一起写成授权文件。
-  Desktop 只在该身份与内存中待确认候选完全一致时继续晋升；不匹配或超时就回滚并保留现场，绝不自动批准，
-  绝不复用旧确认。
+  `confirm` 只在当前 state 对应的 Desktop host 仍存活、ready 记录的身份与 pid 一致且仍持有该任务 claim 时
+  才写入；宿主已退出、claim 已释放或这些记录不可读/不匹配时返回 `E_DESKTOP_HOST_NOT_WAITING`，不写也不删
+  任何 approval 文件。Desktop 只在该身份与内存中待确认候选完全一致时继续晋升；不匹配或超时就回滚并保留现场，
+  绝不自动批准，绝不复用旧确认。
 - **失败与恢复。** 没有可重放 Canary 义务的非终态任务在 Desktop 重启后标记 `interrupted`，不会自动重跑；
   带功能检查、工具 samples 或 workload 义务的 Canary 保留 `canary-observing` 并在下次启动重放同一义务，工具管线明确无结果或超时
   只记录为暂不可验证，不计数、不提交观测、不触发回滚学习；并发任务在 Desktop 内串行，claim 锁带同机 pid 证明，
