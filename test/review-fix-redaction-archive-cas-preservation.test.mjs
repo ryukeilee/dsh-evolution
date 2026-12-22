@@ -122,10 +122,155 @@ test('a CAS conflict that preserves the journal leaves the externally edited arc
   assert.match(evidence.failure.errorDigest, /^sha256:[0-9a-f]{16}$/, 'the failure keeps an irreversible digest');
   assert.match(evidence.failure.errorSummary, /rollback failed|journal preserved/, 'the failure keeps a readable summary');
 
-  // The same failure is user-visible on the event bridge.
+  // The failure remains visible on the event bridge without becoming a strategy
+  // verdict: a preserved rollback is an environment outcome, not learned failure.
   const bridge = await fs.readFile(paths.eventBridgePath, 'utf8');
-  assert.match(bridge, /"eventType":"failure-learned"/);
+  assert.match(bridge, /"eventType":"experiment-rejected"/);
+  assert.doesNotMatch(bridge, /"eventType":"failure-learned"/);
   assert.equal(core.experiments.get(experimentId).failureEvidencePath, evidenceFile);
+});
+
+/** Commit with one external archive edit in the window after prepare. */
+async function promoteWithExternalArchiveEdit(paths, core, exec, experimentId, archive, external) {
+  const originalWriteFile = fs.writeFile;
+  let injected = false;
+  fs.writeFile = async function injectedWriteFile(file, ...rest) {
+    if (!injected && String(file).startsWith(paths.pluginRoot) && String(file).endsWith('.tmp')) {
+      injected = true;
+      await originalWriteFile.call(this, archive, external);
+    }
+    return originalWriteFile.call(this, file, ...rest);
+  };
+  let error;
+  try {
+    await core.promote({ experimentId, confirmation: true }, exec);
+  } catch (caught) {
+    error = caught;
+  } finally {
+    fs.writeFile = originalWriteFile;
+  }
+  assert.ok(error, 'the promotion was refused');
+  assert.equal(injected, true, 'the concurrent edit happened inside the commit window');
+  return error;
+}
+
+test('a rollback-failed promotion keeps the target claim and learns no strategy failure', async (t) => {
+  const { paths, core, exec, experimentId, archive } = await measuredFixture(t, 'spec1-rollback-failed-claim');
+  const baseline = 'PREPARE BASELINE\n';
+  await fs.writeFile(archive, baseline);
+  const external = 'EXTERNAL EDIT MUST SURVIVE\n';
+  const record = core.experiments.get(experimentId);
+  const target = record.targets[0];
+  const journalFile = path.join(paths.promotionStateDir, 'journal.json');
+  const evidenceSnapshotFile = path.join(paths.archiveDir, `${experimentId}.evidence.json`);
+  const readOptional = (file) => fs.readFile(file, 'utf8').catch((error) => {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  });
+  const memoryBefore = await readOptional(core.paths.memoryPath);
+  const memoryEntriesBefore = core.memory.snapshot().entries.length;
+
+  // Capture the preserved transaction files right before the failure path
+  // writes its terminal evidence, so an overwrite by that path is observable.
+  let preservedBefore = null;
+  const originalArchiveTerminal = core.archiveTerminal;
+  core.archiveTerminal = async (...args) => {
+    preservedBefore = {
+      journal: await fs.readFile(journalFile),
+      evidenceSnapshot: await fs.readFile(evidenceSnapshotFile),
+    };
+    return originalArchiveTerminal.apply(core, args);
+  };
+
+  const error = await promoteWithExternalArchiveEdit(paths, core, exec, experimentId, archive, external);
+  assert.equal(error.promotionCommitFailed, true);
+  assert.equal(error.promotionRollbackFailed, true);
+  assert.equal(error.promotionRuntimeRecovered, false);
+  assert.equal(record.state, 'promotion-failed');
+  assert.equal(record.targetsAcquired, true, 'the unresolved rollback keeps the target claim');
+  assert.equal(record.promotionRollbackFailed, true);
+  assert.equal(await fs.readFile(archive, 'utf8'), external, 'the external edit is preserved');
+
+  // The preserved journal, evidence snapshot and failure sidecar all exist and
+  // the failure path did not overwrite the first two.
+  assert.equal((await readJournal(paths)).phase, 'rollback-failed');
+  const failureSidecar = path.join(paths.archiveDir, `${experimentId}.failure.json`);
+  assert.equal(await exists(failureSidecar), true);
+  assert.ok(preservedBefore, 'the failure archive step ran after the preserved rollback');
+  assert.deepEqual(await fs.readFile(journalFile), preservedBefore.journal, 'the journal bytes are unchanged');
+  assert.deepEqual(await fs.readFile(evidenceSnapshotFile), preservedBefore.evidenceSnapshot, 'the evidence snapshot is unchanged');
+
+  // The target claim remains in memory and on disk with its owner.
+  assert.equal(core.targetOwners.get(target), experimentId);
+  const ownershipDir = core.paths.ownershipDir;
+  const ownershipEntries = (await fs.readdir(ownershipDir).catch((error) => {
+    if (error?.code === 'ENOENT') return [];
+    throw error;
+  })).filter((name) => name.endsWith('.json'));
+  assert.equal(ownershipEntries.length, 1, 'the ownership claim file is retained');
+  const claimFile = path.join(ownershipDir, ownershipEntries[0]);
+  const claimBytes = await fs.readFile(claimFile, 'utf8');
+  const claim = JSON.parse(claimBytes);
+  assert.equal(claim.target, target);
+  assert.equal(claim.experimentId, experimentId);
+  assert.equal(claim.ownerId, 'review-owner');
+
+  // An unproven rollback is an environment outcome: no local failure-memory
+  // entry and no failure-learned event, and the rejected event carries no
+  // failure fingerprint that the domain could turn into a dontRepeat outcome.
+  assert.equal(core.memory.snapshot().entries.length, memoryEntriesBefore);
+  assert.equal(await readOptional(core.paths.memoryPath), memoryBefore);
+  const bridgeLines = (await fs.readFile(paths.eventBridgePath, 'utf8')).trim().split('\n');
+  const events = bridgeLines.map((line) => JSON.parse(line).event);
+  assert.equal(events.some((event) => event.eventType === 'failure-learned'), false);
+  const rejected = events.find((event) => event.eventType === 'experiment-rejected');
+  assert.ok(rejected, 'the refusal is still observable');
+  assert.equal(rejected.failureFingerprint, null);
+  assert.equal(rejected.failure.failurePhase, 'promotion-commit');
+
+  // A new Trial on the same target cannot capture a new baseline while the
+  // unresolved rollback owns its claim, and the claim itself is untouched.
+  const next = core.propose({ why: 'parallel hypothesis after failed rollback', target, impactScope: ['test'], successMetrics: ['errors'] }, exec);
+  await assert.rejects(
+    core.trial({ experimentId: next.experimentId, composition: { name: 'r2', purpose: 'r2', code: { host: HOST_CODE } } }, exec),
+    (caught) => caught?.code === 'E_EVOLUTION_RUNTIME_BUSY' && /another experiment occupies the runtime/.test(caught.message),
+  );
+  assert.equal(core.experiments.get(next.experimentId).state, 'proposed');
+  assert.equal(record.targetsAcquired, true);
+  assert.equal(await fs.readFile(claimFile, 'utf8'), claimBytes, 'the claim bytes are unchanged');
+});
+
+test('a promotion commit failure with a proved rollback still releases the claim for a new Trial', async (t) => {
+  const { paths, core, exec, experimentId } = await measuredFixture(t, 'spec1-rollback-proved');
+  const record = core.experiments.get(experimentId);
+  const target = record.targets[0];
+  // Fail the commit after the journal and targets are written, while every
+  // rollback step (restore backups, remove the plugin path, refresh) succeeds.
+  paths.promotionRuntime.verify = async () => { throw new Error('synthetic include verification failure'); };
+
+  let error;
+  try {
+    await core.promote({ experimentId, confirmation: true }, exec);
+  } catch (caught) {
+    error = caught;
+  }
+  assert.ok(error, 'the promotion was refused');
+  assert.equal(error.promotionCommitFailed, true);
+  assert.equal(error.promotionRollbackFailed, undefined);
+  assert.equal(error.promotionRuntimeRecovered, true);
+  assert.equal(record.state, 'promotion-failed');
+  assert.equal(record.promotionRollbackFailed, undefined);
+  assert.equal(record.targetsAcquired, false, 'a proved rollback releases the target claim');
+  assert.equal(await exists(paths.promotionStateDir), false, 'the journal was removed after the rollback');
+  assert.equal(core.targetOwners.get(target), undefined);
+  const ownershipDir = core.paths.ownershipDir;
+  const ownershipEntries = (await fs.readdir(ownershipDir).catch(() => [])).filter((name) => name.endsWith('.json'));
+  assert.equal(ownershipEntries.length, 0, 'no target claim remains on disk');
+
+  const next = core.propose({ why: 'after a proved rollback', target, impactScope: ['test'], successMetrics: ['errors'] }, exec);
+  const trialed = await core.trial({ experimentId: next.experimentId, composition: { name: 'r2', purpose: 'r2', code: { host: HOST_CODE } } }, exec);
+  assert.equal(trialed.phase, 'trial');
+  assert.equal(core.targetOwners.get(target), next.experimentId);
 });
 
 test('the normal promotion commit still writes its archive and no failure sidecar', async (t) => {
