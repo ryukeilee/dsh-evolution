@@ -2002,6 +2002,128 @@ test('a kernel rollback whose archive write failed is treated as proven cleanup'
   assert.equal(kernel.state.reverts, 0);
 });
 
+test('a trial candidate error containing is rolled-back is not a kernel rollback proof', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const kernel = fakeKernel();
+  const ctx = fakeCtx(kernel, plan);
+  const originalGet = ctx.tools.get.bind(ctx.tools);
+  ctx.tools.get = (name) => {
+    if (name !== plan.tool) return originalGet(name);
+    if (!kernel.state.candidateVisible) return null;
+    return { execute: async () => { throw new Error('candidate cache is rolled-back'); } };
+  };
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  const failed = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.match(failed.error.message, /candidate cache is rolled-back/);
+  assert.equal(kernel.state.reverts, 1, 'the ordinary Trial failure path still reverts');
+  assert.deepEqual(failed.revert, { ok: true, status: 'reverted' });
+  assert.notEqual(failed.cleanupPending, true);
+  assert.equal(kernel.calls.filter((row) => row.name === 'evolution_canary_observe').length, 0,
+    'the Trial failure never reaches canary observation');
+});
+
+test('a restarted canary observation refusal with a revert-failed state stays replayable without a rollback proof', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const taskId = mintTaskId();
+  const normalized = normalizeCanaryVerification(samplesDescriptorInput(plan.plan.verification));
+  assert.ok(normalized && normalized.kind === 'candidate-samples');
+  const kernel = fakeKernel();
+  kernel.state.candidateVisible = true;
+  kernel.tools.set('evolution_canary_observe', { execute: async (args) => {
+    kernel.calls.push({ name: 'evolution_canary_observe', args });
+    throw new Error('experiment exp-desktop-task-1 is revert-failed; canary observation requires canary-observing state');
+  } });
+  const ctx = fakeCtx(kernel, plan);
+  await writeRecoveryTask(home, taskId, plan.plan, 'canary-observing', {
+    kernel: { kind: 'candidate-samples', targetTool: normalized.targetTool, bindingDigest: normalized.bindingDigest, requiredObservations: 2 },
+    samples: normalized.descriptor,
+    observations: 2,
+  });
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, host);
+  assert.deepEqual(await host.internals.recoverPreviousTasks(), []);
+  const state = JSON.parse(await fsp.readFile(path.join(taskChannelPaths(home).state, `${taskId}.json`), 'utf8'));
+  assert.equal(state.phase, 'canary-observing');
+  assert.equal(state.error ?? null, null);
+  assert.equal(state.revert ?? null, null, 'a non-rolled-back kernel state must not record last-known-good');
+  assert.notEqual(state.cleanupPending, true);
+  assert.equal(kernel.calls.filter((row) => row.name === 'evolution_revert').length, 0);
+});
+
+test('a restarted canary observation stable refusal adopts durable stable evidence or stays replayable', async (t) => {
+  for (const withEvidence of [true, false]) {
+    const home = temporary(t);
+    const plan = planFor(mintTaskId());
+    const taskId = mintTaskId();
+    const normalized = normalizeCanaryVerification(samplesDescriptorInput(plan.plan.verification));
+    assert.ok(normalized && normalized.kind === 'candidate-samples');
+    const kernel = fakeKernel();
+    kernel.state.candidateVisible = true;
+    kernel.tools.set('evolution_canary_observe', { execute: async (args) => {
+      kernel.calls.push({ name: 'evolution_canary_observe', args });
+      if (withEvidence) {
+        await writeStableEvidence(home, 'exp-desktop-task-1');
+        await writeSharedIndex(home, [sharedRecord(home)]);
+      }
+      throw new Error('experiment exp-desktop-task-1 is stable; canary observation requires canary-observing state');
+    } });
+    const ctx = fakeCtx(kernel, plan);
+    await writeRecoveryTask(home, taskId, plan.plan, 'canary-observing', {
+      kernel: { kind: 'candidate-samples', targetTool: normalized.targetTool, bindingDigest: normalized.bindingDigest, requiredObservations: 2 },
+      samples: normalized.descriptor,
+      observations: 2,
+    });
+    const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+    stopHost(t, host);
+    if (withEvidence) {
+      assert.deepEqual(await host.internals.recoverPreviousTasks(), [taskId]);
+      const stable = await waitForState(home, taskId, (value) => value.phase === 'stable');
+      assert.equal(stable.error, null);
+      assert.equal(stable.publication.status, 'published');
+    } else {
+      assert.deepEqual(await host.internals.recoverPreviousTasks(), []);
+      const state = JSON.parse(await fsp.readFile(path.join(taskChannelPaths(home).state, `${taskId}.json`), 'utf8'));
+      assert.equal(state.phase, 'canary-observing', 'without durable evidence the stable refusal stays replayable');
+      assert.equal(state.error ?? null, null);
+      assert.equal(state.revert ?? null, null);
+    }
+  }
+});
+
+test('a restarted canary observation with a journal awaiting cleanup records the proved rollback', async (t) => {
+  const home = temporary(t);
+  const plan = planFor(mintTaskId());
+  const taskId = mintTaskId();
+  const normalized = normalizeCanaryVerification(samplesDescriptorInput(plan.plan.verification));
+  assert.ok(normalized && normalized.kind === 'candidate-samples');
+  const kernel = fakeKernel();
+  kernel.state.candidateVisible = true;
+  kernel.tools.set('evolution_canary_observe', { execute: async (args) => {
+    kernel.calls.push({ name: 'evolution_canary_observe', args });
+    throw new Error('Evolution canary exp-desktop-task-1 already rolled back; its journal is awaiting cleanup after a crash; restart the entry');
+  } });
+  const ctx = fakeCtx(kernel, plan);
+  await writeRecoveryTask(home, taskId, plan.plan, 'canary-observing', {
+    kernel: { kind: 'candidate-samples', targetTool: normalized.targetTool, bindingDigest: normalized.bindingDigest, requiredObservations: 2 },
+    samples: normalized.descriptor,
+    observations: 2,
+  });
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, host);
+  assert.deepEqual(await host.internals.recoverPreviousTasks(), [taskId]);
+  const state = await waitForState(home, taskId, (value) => value.phase === 'interrupted');
+  assert.equal(state.error.code, 'E_DESKTOP_HOST_LOST');
+  assert.deepEqual(state.revert, { ok: true, status: 'last-known-good' });
+  assert.equal(kernel.calls.filter((row) => row.name === 'evolution_canary_observe').length, 1,
+    'the awaiting-cleanup rollback refusal ends replay on the first observation');
+  assert.equal(kernel.state.reverts, 0);
+});
+
 test('a restarted functional or workload canary observation that is already rolled back closes with revert proof', async (t) => {
   for (const kind of ['functional', 'workload']) {
     for (const mode of ['receipt', 'refusal']) {

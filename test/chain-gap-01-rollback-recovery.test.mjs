@@ -1302,6 +1302,43 @@ test('task-only tool canary keeps no-result and timeout unavailable across resta
   }
 });
 
+test('a restarted samples task with a journal missing its obligation follows the kernel health window and commits stable', async (t) => {
+  const env = await createSamplesOnlyEnv(t);
+  const plan = samplesOnlyTaskPlan();
+  const taskId = mintTaskId();
+  const ownerId = `desktop-task-${taskId}`;
+  const normalized = normalizeCanaryVerification(samplesOnlyDescriptor(plan));
+  assert.ok(normalized && normalized.kind === 'candidate-samples');
+  const core = orchestratorFor(env);
+  await writeDurablePromotion({
+    experiment: samplesOnlyExperimentRecord(plan, ownerId),
+    packageInspection: { code: { host: plan.composition.code.host } },
+    paths: env.paths,
+    canaryWindow: 2,
+  });
+  const journalFile = path.join(env.paths.promotionStateDir, 'journal.json');
+  const journal = await readJournal(env.paths);
+  assert.equal(journal.canary.verification ?? null, null, 'the real kernel journal carries no bound obligation');
+  await writeSamplesOnlyHostTask(env.root, taskId, plan, normalized);
+  const toolCalls = [];
+  const canaryCalls = [];
+  const ctx = samplesOnlyHostContext(core, plan, { ownerId, taskId, toolCalls, canaryCalls });
+  const host = createDesktopTaskHost(ctx, { dshHome: env.root, scanIntervalMs: 0, settlePollMs: 1 });
+  t.after(() => host.dispose());
+  assert.deepEqual(await host.internals.recoverPreviousTasks(), [taskId]);
+  const state = await readJson(path.join(taskChannelPaths(env.root).state, `${taskId}.json`));
+  assert.equal(state.phase, 'stable');
+  assert.equal(state.error, null);
+  assert.equal(toolCalls.length, 4, 'two observations replay the declared samples in order');
+  assert.deepEqual(toolCalls.map((entry) => entry.arguments.text), ['abc', 'a\nb', 'abc', 'a\nb']);
+  assert.equal(canaryCalls.length, 2);
+  assert.ok(canaryCalls.every((call) => call.verificationKind === 'samples'
+    && call.evidence?.samplesCheck?.matched === true));
+  assert.equal(await exists(journalFile), false);
+  const receipt = await readEvidenceSnapshot(env.paths.archiveDir, SAMPLES_EXPERIMENT);
+  assert.equal(receipt.decision?.kind, 'benefit');
+});
+
 test('a tampered samples-only obligation exits without tools, stable commit, or successful learning', async (t) => {
   const env = await createSamplesOnlyEnv(t);
   const plan = samplesOnlyTaskPlan();
