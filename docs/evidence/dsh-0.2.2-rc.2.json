@@ -1,41 +1,41 @@
 {
   "host": "0.2.2-rc.2",
-  "packageVersion": "0.4.1",
-  "tarball": "dist/dsh-evolution-0.4.1.tgz",
-  "tarballSha256": "b634d7437c1ece909fe2fbb78c8623c9f05f2f88ecfaadcb4c5ad5b7e51c0f09",
-  "contentSha256": "fe3f303b915a46816cc1835e8f91f6741d1cf42669011ce8d3dee7e68de67049",
+  "packageVersion": "0.4.2",
+  "tarball": "release/dsh-evolution-0.4.2.tgz",
+  "tarballSha256": "7520f379a61050ec67a9c86bc08e7142b38bf80bb62c597831049165018252d0",
+  "contentSha256": "85a3dbe7d8431805676a82f5163ed6a1c5fb18934432d0a8471d25f0b86b1165",
   "node": "v26.15.0",
   "platform": "darwin-arm64",
   "work": "<work>",
   "hostLiveApply": "disabled",
-  "startedAt": "2026-12-19T13:59:38.124Z",
+  "startedAt": "2026-12-23T03:48:11.244Z",
   "steps": [
     {
       "name": "host-install",
-      "at": "2026-12-19T13:59:45.650Z",
+      "at": "2026-12-23T03:48:18.534Z",
       "ok": true,
       "code": 0,
       "tail": [
         "│   to run scripts.                                                            │",
         "│                                                                              │",
         "╰──────────────────────────────────────────────────────────────────────────────╯",
-        "Done in 7.3s using pnpm v11.26.0"
+        "Done in 7.2s using pnpm v11.26.0"
       ]
     },
     {
       "name": "plugin-add",
-      "at": "2026-12-19T13:59:46.396Z",
+      "at": "2026-12-23T03:48:19.253Z",
       "ok": true,
       "code": 0,
       "tail": [
         "  Virtual store is at:             node_modules/.pnpm",
         "Progress: resolved 4, reused 4, downloaded 0, added 4, done",
-        "Done in 498ms using pnpm v11.26.0"
+        "Done in 488ms using pnpm v11.26.0"
       ]
     },
     {
       "name": "profile-lists-bundle",
-      "at": "2026-12-19T13:59:46.396Z",
+      "at": "2026-12-23T03:48:19.253Z",
       "ok": true,
       "bundles": [
         "@deepseek-ai/dsh-base",
@@ -45,7 +45,7 @@
     },
     {
       "name": "doctor-cli",
-      "at": "2026-12-19T13:59:46.536Z",
+      "at": "2026-12-23T03:48:19.388Z",
       "ok": true,
       "status": "degraded",
       "exitCode": 1,
@@ -56,7 +56,7 @@
     },
     {
       "name": "core-flow",
-      "at": "2026-12-19T13:59:49.618Z",
+      "at": "2026-12-23T03:48:22.488Z",
       "ok": true,
       "toolCount": 12,
       "tools": [
@@ -146,7 +146,7 @@
     },
     {
       "name": "lifecycle-verify",
-      "at": "2026-12-19T13:59:51.326Z",
+      "at": "2026-12-23T03:48:24.114Z",
       "ok": true,
       "result": {
         "action": "verify",
@@ -157,13 +157,14 @@
         "selected": true,
         "toolCount": 12,
         "memoryUnchanged": true,
+        "hmrMode": "disabled",
         "liveApplyBefore": false,
         "liveApplyAfter": false
       }
     },
     {
       "name": "lifecycle-disable",
-      "at": "2026-12-19T13:59:52.783Z",
+      "at": "2026-12-23T03:48:25.460Z",
       "ok": true,
       "result": {
         "action": "disable",
@@ -174,13 +175,14 @@
         "selected": false,
         "toolCount": 12,
         "memoryUnchanged": true,
+        "hmrMode": "disabled",
         "liveApplyBefore": false,
         "liveApplyAfter": false
       }
     },
     {
       "name": "lifecycle-enable",
-      "at": "2026-12-19T13:59:54.253Z",
+      "at": "2026-12-23T03:48:26.783Z",
       "ok": true,
       "result": {
         "action": "enable",
@@ -191,13 +193,14 @@
         "selected": true,
         "toolCount": 0,
         "memoryUnchanged": true,
+        "hmrMode": "disabled",
         "liveApplyBefore": false,
         "liveApplyAfter": false
       }
     },
     {
       "name": "lifecycle-verify",
-      "at": "2026-12-19T13:59:55.794Z",
+      "at": "2026-12-23T03:48:28.120Z",
       "ok": true,
       "result": {
         "action": "verify",
@@ -208,24 +211,25 @@
         "selected": true,
         "toolCount": 12,
         "memoryUnchanged": true,
+        "hmrMode": "disabled",
         "liveApplyBefore": false,
         "liveApplyAfter": false
       }
     },
     {
       "name": "plugin-remove",
-      "at": "2026-12-19T13:59:56.332Z",
+      "at": "2026-12-23T03:48:28.595Z",
       "ok": true,
       "code": 0,
       "tail": [
         "",
         "Already up to date",
-        "Done in 327ms using pnpm v11.26.0"
+        "Done in 279ms using pnpm v11.26.0"
       ]
     },
     {
       "name": "body-after-uninstall",
-      "at": "2026-12-19T13:59:57.801Z",
+      "at": "2026-12-23T03:48:29.969Z",
       "ok": true,
       "result": {
         "bodyOk": true,
@@ -235,18 +239,18 @@
     },
     {
       "name": "plugin-reinstall",
-      "at": "2026-12-19T13:59:58.450Z",
+      "at": "2026-12-23T03:48:30.655Z",
       "ok": true,
       "code": 0,
       "tail": [
         "  Virtual store is at:             node_modules/.pnpm",
         "Progress: resolved 4, reused 4, downloaded 0, added 4, done",
-        "Done in 443ms using pnpm v11.26.0"
+        "Done in 482ms using pnpm v11.26.0"
       ]
     },
     {
       "name": "core-flow-after-reinstall",
-      "at": "2026-12-19T14:00:01.194Z",
+      "at": "2026-12-23T03:48:33.362Z",
       "ok": true,
       "toolCount": 12,
       "reverted": true,
@@ -257,19 +261,19 @@
     },
     {
       "name": "cli-upgrade",
-      "at": "2026-12-19T14:00:02.185Z",
+      "at": "2026-12-23T03:48:34.372Z",
       "ok": true,
       "code": 0,
-      "installedVersion": "0.4.2",
+      "installedVersion": "0.4.3",
       "tail": [
         "+",
         "Progress: resolved 5, reused 1, downloaded 1, added 1, done",
-        "Done in 345ms using pnpm v11.26.0"
+        "Done in 375ms using pnpm v11.26.0"
       ]
     },
     {
       "name": "host-after-upgrade",
-      "at": "2026-12-19T14:00:03.643Z",
+      "at": "2026-12-23T03:48:35.779Z",
       "ok": true,
       "result": {
         "action": "verify",
@@ -280,25 +284,26 @@
         "selected": true,
         "toolCount": 12,
         "memoryUnchanged": true,
+        "hmrMode": "disabled",
         "liveApplyBefore": false,
         "liveApplyAfter": false
       }
     },
     {
       "name": "cli-rollback",
-      "at": "2026-12-19T14:00:04.175Z",
+      "at": "2026-12-23T03:48:36.308Z",
       "ok": true,
       "code": 0,
-      "installedVersion": "0.4.1",
+      "installedVersion": "0.4.2",
       "tail": [
         "+",
         "Progress: resolved 5, reused 2, downloaded 0, added 1, done",
-        "Done in 337ms using pnpm v11.26.0"
+        "Done in 332ms using pnpm v11.26.0"
       ]
     },
     {
       "name": "host-after-rollback",
-      "at": "2026-12-19T14:00:05.587Z",
+      "at": "2026-12-23T03:48:37.646Z",
       "ok": true,
       "result": {
         "action": "verify",
@@ -309,13 +314,14 @@
         "selected": true,
         "toolCount": 12,
         "memoryUnchanged": true,
+        "hmrMode": "disabled",
         "liveApplyBefore": false,
         "liveApplyAfter": false
       }
     },
     {
       "name": "promotion-promote",
-      "at": "2026-12-19T14:00:08.597Z",
+      "at": "2026-12-23T03:48:40.321Z",
       "ok": true,
       "steps": [
         {
@@ -362,21 +368,21 @@
         }
       ],
       "committed": {
-        "pluginName": "dsh-evolution-promoted-c399cfcf8efc",
-        "pluginPath": "$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-c399cfcf8efc",
-        "moduleUrl": "file://$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-c399cfcf8efc/lib/index.js",
+        "pluginName": "dsh-evolution-promoted-eb87bbcbfc83",
+        "pluginPath": "$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-eb87bbcbfc83",
+        "moduleUrl": "file://$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-eb87bbcbfc83/lib/index.js",
         "adapter": "official-include",
-        "rowId": "evolution-promoted-c399cfcf8efc",
-        "archivePath": "$DSH_HOME/storages/evolution/archive/experiments/exp-mxuhi1xf-1-44d09e72.md",
+        "rowId": "evolution-promoted-eb87bbcbfc83",
+        "archivePath": "$DSH_HOME/storages/evolution/archive/experiments/exp-mxzlf3r3-1-bf8fed18.md",
         "presetId": "evolution",
         "journalPath": "$DSH_HOME/storages/evolution/promotion/journal.json",
-        "promotionTimestamp": "2026-12-19T14:00:08.405Z",
+        "promotionTimestamp": "2026-12-23T03:48:40.151Z",
         "healthObservationWindow": 2
       }
     },
     {
       "name": "promotion-restart-and-rollback",
-      "at": "2026-12-19T14:00:11.443Z",
+      "at": "2026-12-23T03:48:42.977Z",
       "ok": true,
       "steps": [
         {
@@ -428,21 +434,21 @@
       ],
       "startupPhase": "stable",
       "rolledBack": {
-        "pluginName": "dsh-evolution-promoted-ccf521445e27",
-        "pluginPath": "$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-ccf521445e27",
-        "moduleUrl": "file://$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-ccf521445e27/lib/index.js",
+        "pluginName": "dsh-evolution-promoted-b402c6dca36c",
+        "pluginPath": "$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-b402c6dca36c",
+        "moduleUrl": "file://$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-b402c6dca36c/lib/index.js",
         "adapter": "official-include",
-        "rowId": "evolution-promoted-ccf521445e27",
-        "archivePath": "$DSH_HOME/storages/evolution/archive/experiments/exp-mxuhi427-1-ee533670.md",
+        "rowId": "evolution-promoted-b402c6dca36c",
+        "archivePath": "$DSH_HOME/storages/evolution/archive/experiments/exp-mxzlf5pp-1-c5d03658.md",
         "presetId": "evolution",
         "journalPath": "$DSH_HOME/storages/evolution/promotion/journal.json",
-        "promotionTimestamp": "2026-12-19T14:00:11.173Z",
+        "promotionTimestamp": "2026-12-23T03:48:42.692Z",
         "healthObservationWindow": 2
       }
     },
     {
       "name": "promotion-verify",
-      "at": "2026-12-19T14:00:12.523Z",
+      "at": "2026-12-23T03:48:44.127Z",
       "ok": true,
       "steps": [
         {
@@ -453,10 +459,10 @@
     },
     {
       "name": "experiment-seed",
-      "at": "2026-12-19T14:00:16.009Z",
+      "at": "2026-12-23T03:48:47.558Z",
       "ok": true,
       "phase": "seed",
-      "experimentId": "exp-mxuhi7kv-1-4879d996",
+      "experimentId": "exp-mxzlf991-1-3df53d1a",
       "toolCount": 12,
       "crossCheck": {
         "ok": true,
@@ -500,10 +506,10 @@
     },
     {
       "name": "experiment-invalid",
-      "at": "2026-12-19T14:00:19.470Z",
+      "at": "2026-12-23T03:48:50.960Z",
       "ok": true,
       "phase": "invalid",
-      "experimentId": "exp-mxuhiaav-1-f0343e34",
+      "experimentId": "exp-mxzlfbwb-1-d60d364c",
       "toolCount": 12,
       "crossCheck": {
         "ok": true,
@@ -545,10 +551,10 @@
     },
     {
       "name": "experiment-restart",
-      "at": "2026-12-19T14:00:20.583Z",
+      "at": "2026-12-23T03:48:52.086Z",
       "ok": true,
       "phase": "restart",
-      "experimentId": "exp-mxuhi7kv-1-4879d996",
+      "experimentId": "exp-mxzlf991-1-3df53d1a",
       "toolCount": 12,
       "crossCheck": {
         "ok": true,
@@ -564,10 +570,10 @@
     },
     {
       "name": "experiment-regression",
-      "at": "2026-12-19T14:00:23.900Z",
+      "at": "2026-12-23T03:48:55.332Z",
       "ok": true,
       "phase": "regression",
-      "experimentId": "exp-mxuhidt5-1-af1bd13c",
+      "experimentId": "exp-mxzlffeu-1-96ab2d83",
       "toolCount": 12,
       "crossCheck": {
         "ok": true,
@@ -609,7 +615,7 @@
     },
     {
       "name": "doctor-final",
-      "at": "2026-12-19T14:00:24.167Z",
+      "at": "2026-12-23T03:48:55.589Z",
       "ok": true,
       "status": "healthy",
       "exitCode": 0,
@@ -636,7 +642,7 @@
     "seed": {
       "ok": true,
       "phase": "seed",
-      "experimentId": "exp-mxuhi7kv-1-4879d996",
+      "experimentId": "exp-mxzlf991-1-3df53d1a",
       "toolCount": 12,
       "store": {
         "before": {
@@ -670,12 +676,12 @@
           "verificationKind": "capability-probe",
           "improvementReason": "未观测到可替代的恢复路径；通过官方工具注册补齐能力，并以隔离 Trial 验证。",
           "regressionCount": 0,
-          "firstSeen": "2026-12-19T14:00:13.660Z",
-          "lastSeen": "2026-12-19T14:00:13.667Z",
+          "firstSeen": "2026-12-23T03:48:45.213Z",
+          "lastSeen": "2026-12-23T03:48:45.218Z",
           "evidenceRefs": [
-            "observations:bbbf079fec02173072279b437d14ea5b2945bb0c6799b4fc529229af027da8fc",
-            "observations:d3d3944a30bceb7e0f43531931ec6e9111c98f1ec3278e5387bb23ba41128de7",
-            "observations:de2b164ef34205c526a2cef1ed252a352a6fe05d6f33d9a495b52c856b66688c"
+            "observations:4aeed880f8a8c70b5a551669d66b321cfce4dbe34eae97b72f2e4734433da2ba",
+            "observations:884a876ab55e10a8b69b8ee4ca109f2b457d313526be647bd18fdfaf8940f8a8",
+            "observations:fc7d74a8c58f0c4fe2675f190f8151822027d84d67d279a465eb924d46f78aa1"
           ],
           "priorAttempts": [],
           "provenIneffective": [],
@@ -683,7 +689,7 @@
           "applicability": {
             "dsh": "0.2.2-rc.2",
             "cordis": "4.1.0",
-            "evolution": "0.4.1"
+            "evolution": "0.4.2"
           },
           "applicabilityVerified": true,
           "requiresNewHypothesis": false,
@@ -738,11 +744,11 @@
                 "fitnessMean": null,
                 "regressionCount": 0,
                 "occurrences": 4,
-                "firstSeen": "2026-12-19T14:00:13.660Z",
-                "lastSeen": "2026-12-19T14:00:13.667Z",
+                "firstSeen": "2026-12-23T03:48:45.213Z",
+                "lastSeen": "2026-12-23T03:48:45.218Z",
                 "evidenceRefs": [
-                  "observations:de2b164ef34205c526a2cef1ed252a352a6fe05d6f33d9a495b52c856b66688c",
-                  "observations:d3d3944a30bceb7e0f43531931ec6e9111c98f1ec3278e5387bb23ba41128de7"
+                  "observations:fc7d74a8c58f0c4fe2675f190f8151822027d84d67d279a465eb924d46f78aa1",
+                  "observations:884a876ab55e10a8b69b8ee4ca109f2b457d313526be647bd18fdfaf8940f8a8"
                 ],
                 "prevention": "",
                 "metrics": {
@@ -821,7 +827,7 @@
         "versions": {
           "host": "0.2.2-rc.2",
           "cordis": "4.1.0",
-          "evolution": "0.4.1"
+          "evolution": "0.4.2"
         },
         "sources": {
           "shared": 1,
@@ -832,7 +838,7 @@
       },
       "probes": {
         "baseline": {
-          "scenarioDigest": "sha256:5f9920f0fbf8aa2fdb3763d654be7e908d3b080c2a82573791536668194fa6fe",
+          "scenarioDigest": "sha256:13fa6f3822e380064d93cc71abbdb203d97dd8fe23798721514b63376d8cf45e",
           "safety": {
             "checked": true,
             "policy": "official-concurrency-safe",
@@ -930,7 +936,7 @@
           }
         },
         "candidate": {
-          "scenarioDigest": "sha256:5f9920f0fbf8aa2fdb3763d654be7e908d3b080c2a82573791536668194fa6fe",
+          "scenarioDigest": "sha256:13fa6f3822e380064d93cc71abbdb203d97dd8fe23798721514b63376d8cf45e",
           "safety": {
             "checked": true,
             "policy": "official-concurrency-safe",
@@ -1044,8 +1050,8 @@
           "version": 1,
           "kind": "benefit",
           "source": "measure",
-          "at": "2026-12-19T14:00:15.672Z",
-          "observationAt": "2026-12-19T14:00:15.668Z",
+          "at": "2026-12-23T03:48:47.215Z",
+          "observationAt": "2026-12-23T03:48:47.211Z",
           "eligible": true,
           "reasons": [
             "measured behavior improved and the correctness control stayed stable"
@@ -1067,10 +1073,10 @@
             "repeatable": true,
             "targetImproved": 1,
             "scenarioId": "experience-evolution-seed-v1",
-            "scenarioDigest": "sha256:5f9920f0fbf8aa2fdb3763d654be7e908d3b080c2a82573791536668194fa6fe",
+            "scenarioDigest": "sha256:13fa6f3822e380064d93cc71abbdb203d97dd8fe23798721514b63376d8cf45e",
             "sampleDigest": {
-              "baseline": "sha256:8081d5a496e74c5c17c21d83a7641bb9525e9f60e80a4ddb4e4d0aca6eec362c",
-              "candidate": "sha256:cce40dbb7d2a009dc825148bc3fe272606817063f2e1572d36dd05b59325fc68"
+              "baseline": "sha256:38bf27de3433ade0561efbb64fa27178d70c4958570563668c154cbcef0ba195",
+              "candidate": "sha256:3f4373f9934b721241731cb4d1581cd33550ffa4eb7daeb01de76f5177c2e7ae"
             }
           }
         },
@@ -1180,8 +1186,8 @@
             "errorCount": 0
           },
           "sampleDigest": {
-            "baseline": "sha256:8081d5a496e74c5c17c21d83a7641bb9525e9f60e80a4ddb4e4d0aca6eec362c",
-            "candidate": "sha256:cce40dbb7d2a009dc825148bc3fe272606817063f2e1572d36dd05b59325fc68"
+            "baseline": "sha256:38bf27de3433ade0561efbb64fa27178d70c4958570563668c154cbcef0ba195",
+            "candidate": "sha256:3f4373f9934b721241731cb4d1581cd33550ffa4eb7daeb01de76f5177c2e7ae"
           },
           "reasons": [],
           "steps": [
@@ -1224,7 +1230,7 @@
     "invalid": {
       "ok": true,
       "phase": "invalid",
-      "experimentId": "exp-mxuhiaav-1-f0343e34",
+      "experimentId": "exp-mxzlfbwb-1-d60d364c",
       "toolCount": 12,
       "store": {
         "before": {
@@ -1240,7 +1246,7 @@
       "plan": null,
       "probes": {
         "baseline": {
-          "scenarioDigest": "sha256:0cf874b81b9d0d78a06cdd0482e4626d0e45a253fbe98a0d54d009e61f9465a9",
+          "scenarioDigest": "sha256:fc4a2ff544145ba945fa85cc4fbe6fce2a4e4ac7fb31cbf8fb07526fb1bf4cff",
           "safety": {
             "checked": true,
             "policy": "official-concurrency-safe",
@@ -1338,7 +1344,7 @@
           }
         },
         "candidate": {
-          "scenarioDigest": "sha256:0cf874b81b9d0d78a06cdd0482e4626d0e45a253fbe98a0d54d009e61f9465a9",
+          "scenarioDigest": "sha256:fc4a2ff544145ba945fa85cc4fbe6fce2a4e4ac7fb31cbf8fb07526fb1bf4cff",
           "safety": {
             "checked": true,
             "policy": "official-concurrency-safe",
@@ -1452,8 +1458,8 @@
           "version": 1,
           "kind": "no-benefit",
           "source": "measure",
-          "at": "2026-12-19T14:00:19.193Z",
-          "observationAt": "2026-12-19T14:00:19.189Z",
+          "at": "2026-12-23T03:48:50.637Z",
+          "observationAt": "2026-12-23T03:48:50.632Z",
           "eligible": false,
           "reasons": [
             "candidate did not improve any target step over the baseline"
@@ -1475,10 +1481,10 @@
             "repeatable": true,
             "targetImproved": 0,
             "scenarioId": "experience-evolution-invalid-v1",
-            "scenarioDigest": "sha256:0cf874b81b9d0d78a06cdd0482e4626d0e45a253fbe98a0d54d009e61f9465a9",
+            "scenarioDigest": "sha256:fc4a2ff544145ba945fa85cc4fbe6fce2a4e4ac7fb31cbf8fb07526fb1bf4cff",
             "sampleDigest": {
-              "baseline": "sha256:cc3e88080a6d87b2fb1e55eb68b2544dc3b8ed46f0bd99890f35499ffc91843e",
-              "candidate": "sha256:9144a45d76e4ed8c3558afaaa5a8e61156a25b5ae7d08260bfc08db5ad633aae"
+              "baseline": "sha256:1582c57798f74ff74c07a9459fe4671d0335de45f69acf53d0fdad653bd0b928",
+              "candidate": "sha256:59faafd87cc1bc104abdde2ef5a9c546b155df3de28f1193519655d25e3d9e87"
             }
           }
         },
@@ -1580,8 +1586,8 @@
             "errorCount": 3
           },
           "sampleDigest": {
-            "baseline": "sha256:cc3e88080a6d87b2fb1e55eb68b2544dc3b8ed46f0bd99890f35499ffc91843e",
-            "candidate": "sha256:9144a45d76e4ed8c3558afaaa5a8e61156a25b5ae7d08260bfc08db5ad633aae"
+            "baseline": "sha256:1582c57798f74ff74c07a9459fe4671d0335de45f69acf53d0fdad653bd0b928",
+            "candidate": "sha256:59faafd87cc1bc104abdde2ef5a9c546b155df3de28f1193519655d25e3d9e87"
           },
           "reasons": [
             "candidate did not improve any target step over the baseline"
@@ -1635,7 +1641,7 @@
     "restart": {
       "ok": true,
       "phase": "restart",
-      "experimentId": "exp-mxuhi7kv-1-4879d996",
+      "experimentId": "exp-mxzlf991-1-3df53d1a",
       "toolCount": 12,
       "store": null,
       "plan": {
@@ -1684,7 +1690,7 @@
     "regression": {
       "ok": true,
       "phase": "regression",
-      "experimentId": "exp-mxuhidt5-1-af1bd13c",
+      "experimentId": "exp-mxzlffeu-1-96ab2d83",
       "toolCount": 12,
       "store": {
         "before": {
@@ -1700,7 +1706,7 @@
       "plan": null,
       "probes": {
         "baseline": {
-          "scenarioDigest": "sha256:1b92937c4dcad00486ce9d88edae1dcdd0bf930c078352cac96d552d7d1aa07e",
+          "scenarioDigest": "sha256:6ec07f1332ca1f6e42729c9f0c5a665c5523708e76b091c4e5f572ae860db9ae",
           "safety": {
             "checked": true,
             "policy": "official-concurrency-safe",
@@ -1798,7 +1804,7 @@
           }
         },
         "candidate": {
-          "scenarioDigest": "sha256:1b92937c4dcad00486ce9d88edae1dcdd0bf930c078352cac96d552d7d1aa07e",
+          "scenarioDigest": "sha256:6ec07f1332ca1f6e42729c9f0c5a665c5523708e76b091c4e5f572ae860db9ae",
           "safety": {
             "checked": true,
             "policy": "official-concurrency-safe",
@@ -1912,8 +1918,8 @@
           "version": 1,
           "kind": "regression",
           "source": "measure",
-          "at": "2026-12-19T14:00:23.768Z",
-          "observationAt": "2026-12-19T14:00:23.764Z",
+          "at": "2026-12-23T03:48:55.221Z",
+          "observationAt": "2026-12-23T03:48:55.217Z",
           "eligible": false,
           "reasons": [
             "probe_control: candidate succeeded 0/3 vs baseline 3/3",
@@ -1936,10 +1942,10 @@
             "repeatable": true,
             "targetImproved": 1,
             "scenarioId": "experience-evolution-regression-v1",
-            "scenarioDigest": "sha256:1b92937c4dcad00486ce9d88edae1dcdd0bf930c078352cac96d552d7d1aa07e",
+            "scenarioDigest": "sha256:6ec07f1332ca1f6e42729c9f0c5a665c5523708e76b091c4e5f572ae860db9ae",
             "sampleDigest": {
-              "baseline": "sha256:b1014e2996560f37f376e455ac4f9fd1268259731427e4c0759cf0ae898d6c6c",
-              "candidate": "sha256:7f12825f794938cca35da9771835cfd74ab4cb40feed13191243dbae4cf27f9b"
+              "baseline": "sha256:7ebe02eb8d9850319afcf92cc8f74ee3719c8e8ccdf8dd44ec147d5c32844230",
+              "candidate": "sha256:2130e3efef88e96e6b147cdbf726ffcd8b931b5ea9bdc02b3e8d2e39ad5f8311"
             }
           }
         },
@@ -2041,8 +2047,8 @@
             "errorCount": 3
           },
           "sampleDigest": {
-            "baseline": "sha256:b1014e2996560f37f376e455ac4f9fd1268259731427e4c0759cf0ae898d6c6c",
-            "candidate": "sha256:7f12825f794938cca35da9771835cfd74ab4cb40feed13191243dbae4cf27f9b"
+            "baseline": "sha256:7ebe02eb8d9850319afcf92cc8f74ee3719c8e8ccdf8dd44ec147d5c32844230",
+            "candidate": "sha256:2130e3efef88e96e6b147cdbf726ffcd8b931b5ea9bdc02b3e8d2e39ad5f8311"
           },
           "reasons": [
             "probe_control: candidate succeeded 0/3 vs baseline 3/3",
@@ -2252,29 +2258,29 @@
       }
     ]
   },
-  "memoryShaAfterCore": "8e71640db43058dfddc38415aec5d58fcfb96f07af9e602f96dac54b324eb17b",
-  "memoryShaBeforeUninstall": "8e71640db43058dfddc38415aec5d58fcfb96f07af9e602f96dac54b324eb17b",
+  "memoryShaAfterCore": "5f5a34628a81e9012051783a8eb77ae3d6dff8e258b9ed8b9140300bc05cf709",
+  "memoryShaBeforeUninstall": "5f5a34628a81e9012051783a8eb77ae3d6dff8e258b9ed8b9140300bc05cf709",
   "memoryEntriesAtUninstall": 1,
   "memoryEntriesAfterReinstall": 1,
-  "memoryShaAfterReinstall": "04d87d6d1ec3a0b1b99f673835c22a69eb861d51aea76e3fb5ebf82751d04651",
+  "memoryShaAfterReinstall": "6f404f9aee5e013af6a57e5de4e60bc664ac5edb9e86f72c36d1bdb5b73f3508",
   "upgradeRollback": {
-    "from": "0.4.1",
-    "to": "0.4.2",
+    "from": "0.4.2",
+    "to": "0.4.3",
     "preservedUserData": true
   },
   "promotion": {
     "promote": {
       "ok": true,
       "committed": {
-        "pluginName": "dsh-evolution-promoted-c399cfcf8efc",
-        "pluginPath": "$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-c399cfcf8efc",
-        "moduleUrl": "file://$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-c399cfcf8efc/lib/index.js",
+        "pluginName": "dsh-evolution-promoted-eb87bbcbfc83",
+        "pluginPath": "$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-eb87bbcbfc83",
+        "moduleUrl": "file://$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-eb87bbcbfc83/lib/index.js",
         "adapter": "official-include",
-        "rowId": "evolution-promoted-c399cfcf8efc",
-        "archivePath": "$DSH_HOME/storages/evolution/archive/experiments/exp-mxuhi1xf-1-44d09e72.md",
+        "rowId": "evolution-promoted-eb87bbcbfc83",
+        "archivePath": "$DSH_HOME/storages/evolution/archive/experiments/exp-mxzlf3r3-1-bf8fed18.md",
         "presetId": "evolution",
         "journalPath": "$DSH_HOME/storages/evolution/promotion/journal.json",
-        "promotionTimestamp": "2026-12-19T14:00:08.405Z",
+        "promotionTimestamp": "2026-12-23T03:48:40.151Z",
         "healthObservationWindow": 2
       }
     },
@@ -2282,15 +2288,15 @@
       "ok": true,
       "startupPhase": "stable",
       "rolledBack": {
-        "pluginName": "dsh-evolution-promoted-ccf521445e27",
-        "pluginPath": "$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-ccf521445e27",
-        "moduleUrl": "file://$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-ccf521445e27/lib/index.js",
+        "pluginName": "dsh-evolution-promoted-b402c6dca36c",
+        "pluginPath": "$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-b402c6dca36c",
+        "moduleUrl": "file://$DSH_HOME/storages/evolution/promoted/dsh-evolution-promoted-b402c6dca36c/lib/index.js",
         "adapter": "official-include",
-        "rowId": "evolution-promoted-ccf521445e27",
-        "archivePath": "$DSH_HOME/storages/evolution/archive/experiments/exp-mxuhi427-1-ee533670.md",
+        "rowId": "evolution-promoted-b402c6dca36c",
+        "archivePath": "$DSH_HOME/storages/evolution/archive/experiments/exp-mxzlf5pp-1-c5d03658.md",
         "presetId": "evolution",
         "journalPath": "$DSH_HOME/storages/evolution/promotion/journal.json",
-        "promotionTimestamp": "2026-12-19T14:00:11.173Z",
+        "promotionTimestamp": "2026-12-23T03:48:42.692Z",
         "healthObservationWindow": 2
       }
     },
@@ -2299,5 +2305,5 @@
     }
   },
   "ok": true,
-  "finishedAt": "2026-12-19T14:00:24.167Z"
+  "finishedAt": "2026-12-23T03:48:55.589Z"
 }
