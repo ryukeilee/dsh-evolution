@@ -66,7 +66,7 @@ statement-only async IIFEs (`await (async () => { ... })();`) with no top-level
 and repeated runs in one persistent scoped-REPL session do not redeclare
 bindings. The value travels through one tagged JSON record emitted via the
 official captured-output binding (`inspect`, with `console.log` as the fallback)
-and returned in `{ logs, outputTruncated?, sandbox? }`; the 0.3.3, 0.4.0 and 0.4.1 programs do not
+and returned in `{ logs, outputTruncated?, sandbox? }`; the 0.3.3, 0.4.0, 0.4.1 and 0.4.2 programs do not
 rely on program completion. The real `0.3.0-rc.3` / `0.3.0-rc.4` host probes confirm the same
 shipped default: `programFormat: "scoped-repl"`, retained state, a top-level
 `return` rejected as `CODE_RUN_FAILED` (`Return statement is not allowed here`),
@@ -94,6 +94,17 @@ range. `SUPPORTED_DSH_VERSIONS` in `lib/diagnostics.js` is derived from the
 declared alternatives, so a version can only appear there after the acceptance
 below passes; a host outside the list is reported `blocked` by `host.version`
 with `verified: false`, never accepted silently.
+
+`0.4.2` is a patch successor of `0.4.1`: it keeps the same twelve exact DSH
+declarations, module generation (Cordis `4.2.1`, Include `1.2.1`, loader `1.2.1`
+on `0.3.0-rc.*`, and the older generations on earlier hosts), Host API surfaces,
+persistence schema and tool surface. It adds no host adapter or compatibility
+range; the changes are the post-`0.4.1` fixes recorded in `CHANGELOG.md` and the
+lifecycle acceptance probe's bounded HMR-readiness wait described above. On the
+HMR-enabled hosts (`0.2.0-rc.2`, `0.2.1-alpha.1`, `0.2.1-rc.2`) a lifecycle
+action requires `application: "applied"` with live switches on both sides;
+`0.2.2-rc.1` through `0.2.2-rc.5` and `0.3.0-rc.1` through `0.3.0-rc.4` keep the
+`--no-hmr` deployment shape.
 
 The acceptance is executable from this repository and its evidence is committed
 alongside it:
@@ -133,7 +144,7 @@ bytes it installed. `npm run pack:check` and `test/release-pin.test.mjs` keep th
 two records apart instead of comparing every file to the pin: a host the pin
 verified must still describe the pinned artifact (content *and* bytes), while a
 host the pin never covered must describe the content this tree builds, because an
-older build's record proves nothing about this one. `0.4.1` pins all twelve
+older build's record proves nothing about this one. `0.4.2` pins all twelve
 declared hosts, so no host uses the second lane today; it exists for the next
 host a development tree adds, before the pin that covers it is cut.
 The split is `release/manifest.json#verifiedHosts`, so it moves only when a new
@@ -225,7 +236,7 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --cro
 The recorded run is `docs/evidence/cross-entry-0.3.0-rc.1.json`; the same
 scenario also has a `0.2.2-rc.5` record (`docs/evidence/cross-entry-0.2.2-rc.5.json`).
 Those cross-entry records belong to the `0.3.0` pinned artifact; `0.3.1`,
-`0.3.2`, `0.3.3`, `0.4.0` and `0.4.1` do not re-run `--cross-entry` and record
+`0.3.2`, `0.3.3`, `0.4.0`, `0.4.1` and `0.4.2` do not re-run `--cross-entry` and record
 only the base host acceptances.
 
 ### Verified compatibility matrix
@@ -602,7 +613,7 @@ from its own asar-packed runtime, so on that path `host.modules` stays
 `not-evaluated` (`host-package-root-unavailable`) and `host.composition` stays
 `not-evaluated` (profile not fully initialized); the twelve
 `docs/evidence/dsh-<host>.json` runs remain the module-level evidence. For
-`0.4.0` and `0.4.1`, real Desktop Standard positive / Chat restriction and real T3 ACP
+`0.4.0`, `0.4.1` and `0.4.2`, real Desktop Standard positive / Chat restriction and real T3 ACP
 default-persistent acceptance are performed by the Lead's isolated on-site
 acceptance (with the private six-plugin evidence kept outside this public
 repository); this repository's `0.3.0-rc.3` and `0.3.0-rc.4` host probes are additional

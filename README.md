@@ -13,11 +13,11 @@
 | 分发 | GitHub Release tarball；不发布 npm 包 |
 | 许可证 | MIT |
 
-> `0.2.2-rc.4` 与 `0.2.2-rc.5` 自 `0.2.13` 起进入固定产物与 GitHub Release；`0.3.0-rc.1` 自 `0.3.0` 起、`0.3.0-rc.2` 自 `0.3.1` 起、`0.3.0-rc.3` 自 `0.4.0` 起、`0.3.0-rc.4` 自 `0.4.1` 起进入。十二个官方宿主已在 `0.4.1` 固定产物上按同一矩阵验收；`0.4.2` 的隔离宿主验收将在固定产物生成后按同一矩阵覆盖。`0.2.2-rc.1` 至 `rc.5` 与 `0.3.0-rc.1` 至 `0.3.0-rc.4` 仍按既有 `--no-hmr` 部署形态验收；`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2` 保持 HMR-enabled，`0.2.1-rc.2` 也存在同形上游启动窗口，但探针已等待就绪（见 `COMPATIBILITY.md` 与下文）。
+> `0.2.2-rc.4` 与 `0.2.2-rc.5` 自 `0.2.13` 起进入固定产物与 GitHub Release；`0.3.0-rc.1` 自 `0.3.0` 起、`0.3.0-rc.2` 自 `0.3.1` 起、`0.3.0-rc.3` 自 `0.4.0` 起、`0.3.0-rc.4` 自 `0.4.1` 起进入。十二个官方宿主按同一矩阵验收，`release/manifest.json` 列出当前固定产物的十二份验收证据与摘要，逐宿主验收记录以 `docs/evidence/dsh-*.json` 为准。`0.2.2-rc.1` 至 `rc.5` 与 `0.3.0-rc.1` 至 `0.3.0-rc.4` 仍按既有 `--no-hmr` 部署形态验收；`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2` 保持 HMR-enabled，`0.2.1-rc.2` 也存在同形上游启动窗口，但探针已等待就绪（见 `COMPATIBILITY.md` 与下文）。
 
 ## 30 秒了解
 
-本版本（`0.4.2`）是 `0.4.1` 的补丁后继，纳入 `0.4.1` 之后 main 上合并的 PR #173–#183 与验收修复：晋升提交失败以可证明的 receipt 报告；任务证据文本在绑定摘要前归一化并保留长度边界；`taskBenefit` 归因与提前终止收口；恢复一致性与主线评审缺陷修复（含 canary 观测字段与提案投影、`EVOLUTION.md` 指针替换、日志脱敏与 logger 失败隔离）；`setup` 安装状态与版本偏差分离；`experience plan` 的 focus 匹配在存储与规划器间保持一致；Desktop 任务发布范围与状态失败上报；`rollback-failed` 保留 target claim；canary 重放恢复；Desktop 任务 `confirm` 需要仍在等待的 live host。验收方面，HMR-enabled 宿主的 lifecycle 探针在动作前有界等待宿主 HMR 就绪，要求 `application: "applied"` 与原子 live 切换；`--no-hmr` 保持 `restart-required` / `no-hmr` 语义；`rollback-failed` 的运行时忙诊断指向保留 journal。本版本不改变 12 个工具及参数结构、持久化 schema 与 schema 版本、十二个精确宿主范围、`engines`、`peerDependencies`、授权来源、八项无条件晋升门禁、Host-only 晋升或 Cordis 信任根。`0.2.2-rc.1` 至 `0.2.2-rc.5` 与 `0.3.0-rc.1` 至 `0.3.0-rc.4` 仍按既有 `--no-hmr` 部署形态验收；`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2` 保持 HMR-enabled，`0.2.1-rc.2` 也存在同形上游启动窗口，但探针已等待就绪（见 `COMPATIBILITY.md`）。`0.4.1` 及更早的 tag、Release 与固定产物原样保留；已有 stable 插件、共享经验、进化档案与生产数据不迁移、不下线。本版本的隔离宿主验收将在固定产物生成后按既有十二宿主矩阵覆盖；下文矩阵与证据引用为既有历史记录。
+本版本（`0.4.2`）是 `0.4.1` 的补丁后继，纳入 `0.4.1` 之后 main 上合并的 PR #173–#183 与验收修复：晋升提交失败以可证明的 receipt 报告；任务证据文本在绑定摘要前归一化并保留长度边界；`taskBenefit` 归因与提前终止收口；恢复一致性与主线评审缺陷修复（含 canary 观测字段与提案投影、`EVOLUTION.md` 指针替换、日志脱敏与 logger 失败隔离）；`setup` 安装状态与版本偏差分离；`experience plan` 的 focus 匹配在存储与规划器间保持一致；Desktop 任务发布范围与状态失败上报；`rollback-failed` 保留 target claim；canary 重放恢复；Desktop 任务 `confirm` 需要仍在等待的 live host。验收方面，HMR-enabled 宿主的 lifecycle 探针在动作前有界等待宿主 HMR 就绪，要求 `application: "applied"` 与原子 live 切换；`--no-hmr` 保持 `restart-required` / `no-hmr` 语义；`rollback-failed` 的运行时忙诊断指向保留 journal。本版本不改变 12 个工具及参数结构、持久化 schema 与 schema 版本、十二个精确宿主范围、`engines`、`peerDependencies`、授权来源、八项无条件晋升门禁、Host-only 晋升或 Cordis 信任根。`0.2.2-rc.1` 至 `0.2.2-rc.5` 与 `0.3.0-rc.1` 至 `0.3.0-rc.4` 仍按既有 `--no-hmr` 部署形态验收；`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2` 保持 HMR-enabled，`0.2.1-rc.2` 也存在同形上游启动窗口，但探针已等待就绪（见 `COMPATIBILITY.md`）。`0.4.1` 及更早的 tag、Release 与固定产物原样保留；已有 stable 插件、共享经验、进化档案与生产数据不迁移、不下线。本版本的逐宿主验收记录以 `docs/evidence/dsh-*.json` 与 `release/manifest.json` 为准；下文矩阵与证据路径按既有十二宿主矩阵组织。
 
 更早版本（`0.3.2`、`0.3.1`、`0.3.0` 及更早）的真实任务收益、usage 审计、read 损失恢复、跨阶段可靠性、宿主扩展、跨入口替换与回收路径单次认证等能力已包含在 `0.3.2` 及更早版本中；各版本的详细边界与证据见 `CHANGELOG.md`。
 
@@ -423,7 +423,7 @@ DSH_HOME=/isolated/home dsh plugin --profile web add ./dsh-evolution-0.4.2.tgz
 DSH_HOME=/isolated/home dsh web --no-open
 ```
 
-> 上面的 `v0.4.2` Release tarball 声明支持全部十二个宿主（`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2`、`0.2.2-rc.1` 至 `0.2.2-rc.5`、`0.3.0-rc.1` 至 `0.3.0-rc.4`）；逐宿主验收记录以 `docs/evidence/dsh-*.json` 为准（既有记录对应已发布固定产物，本版本的隔离宿主验收将在固定产物生成后按同一矩阵覆盖）。`0.2.2-rc.1` 至 `0.2.2-rc.5` 与 `0.3.0-rc.1` 至 `0.3.0-rc.4` 按既有部署形态关闭宿主 HMR（见下节）；`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2` 保持 HMR-enabled，`0.2.1-rc.2` 的探针会先等待宿主 HMR 就绪。
+> 上面的 `v0.4.2` Release tarball 声明支持全部十二个宿主（`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2`、`0.2.2-rc.1` 至 `0.2.2-rc.5`、`0.3.0-rc.1` 至 `0.3.0-rc.4`）；逐宿主验收记录以 `docs/evidence/dsh-*.json` 为准，`release/manifest.json` 列出当前固定产物的十二份证据与摘要。`0.2.2-rc.1` 至 `0.2.2-rc.5` 与 `0.3.0-rc.1` 至 `0.3.0-rc.4` 按既有部署形态关闭宿主 HMR（见下节）；`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2` 保持 HMR-enabled，`0.2.1-rc.2` 的探针会先等待宿主 HMR 就绪。
 
 安装后 bundle 会登记在官方 profile 的 `dsh.profile.bundles`，随 profile 加载，无需每个 session 手工挂载 preset。下面用 `$DSH_HOME/profiles/web` 指代 `web` profile 的安装目录。首次诊断：
 
