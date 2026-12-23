@@ -132,7 +132,14 @@ function phaseSequence(phase) {
 function makeState(taskId, phase, patch = {}) {
   let state = createTaskState({ taskId });
   for (const next of phaseSequence(phase)) state = transitionTaskState(state, next);
-  return { ...state, ...patch, phase, updatedAt: patch.updatedAt ?? new Date().toISOString() };
+  return {
+    ...state,
+    ...(phase === 'awaiting-owner-confirmation' && !Object.hasOwn(patch, 'requestedTargetProfiles')
+      ? { requestedTargetProfiles: ['acp'] } : {}),
+    ...patch,
+    phase,
+    updatedAt: patch.updatedAt ?? new Date().toISOString(),
+  };
 }
 
 async function writeState(home, state) {
@@ -894,6 +901,7 @@ test('confirm writes a validateApproval-clean approval bound to the pending cand
     host: matchingHost(),
     experimentId: 'experiment-confirm-ok-2',
     candidateSourceSha256: sourceSha256,
+    requestedTargetProfiles: ['web'],
   }));
   await writeClaim(home, secondTaskId);
   const web = await tool.execute({
@@ -2187,5 +2195,165 @@ test('the public tool schema admits the declared repair plan the protocol accept
     assert.deepEqual(validateJsonSchemaValue(tool.parameters, { action: 'delegate', plan }, 'args'), []);
   } finally {
     await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
+test('I: audit remediation uses the real DSH_HOME when dataRoot is configured separately', async (t) => {
+  const home = await tempHome(t);
+  const customRoot = path.join(home, 'operator-configured-root');
+  await writePublishedRecord(home, {}, customRoot);
+  const services = liveHostServices();
+  const { tool } = mount(home, {
+    dataRoot: customRoot,
+    spawn: () => { throw new Error('audit must not launch the Desktop application'); },
+    get: (name) => services[name] ?? null,
+  });
+  const result = await tool.execute({ action: 'audit' }, {});
+  assert.equal(result.ok, true);
+  const action = result.selfEvolution.nextActions.find((row) => typeof row.code === 'string' && row.code.startsWith('usage-projection-'));
+  assert.ok(action, `expected a usage projection action: ${JSON.stringify(result.selfEvolution.nextActions)}`);
+  for (const command of [action.command, action.templateCommand]) {
+    assert.equal(typeof command, 'string');
+    assert.ok(command.includes(`--home '${home}'`), `the remediation must bind the actual home: ${command}`);
+    assert.equal(command.includes(`--home '${path.dirname(path.dirname(customRoot))}'`), false,
+      'guessing home by two dirnames from a custom dataRoot must not happen');
+    assert.ok(command.includes(`--data-root '${customRoot}'`));
+  }
+});
+
+test('R: audit includes bounded local failure memory in planning and survives a damaged file', async (t) => {
+  const home = await tempHome(t);
+  const memoryDir = path.join(home, 'storages', 'evolution');
+  const memoryPath = path.join(memoryDir, 'evolution-memory.json');
+  await fs.mkdir(memoryDir, { recursive: true });
+  const memory = {
+    schema: 1,
+    entries: [{
+      signature: 'sig-read-memory',
+      problem: 'tool read',
+      experiment: { target: 'tool:read' },
+      result: { category: 'tool-failure' },
+      count: 3,
+    }],
+  };
+  await fs.writeFile(memoryPath, `${JSON.stringify(memory)}\n`);
+  const { tool } = mount(home);
+  const result = await tool.execute({ action: 'audit' }, {});
+  assert.equal(result.ok, true);
+  assert.equal(result.experience.selected?.problemKey, 'tool read',
+    'the ACP review must plan from the same local failure memory the Desktop plan reads');
+  assert.equal(result.experience.candidates.length >= 1, true);
+  assert.equal(result.experience.sources.failureMemory, 1);
+
+  // A damaged file is not loaded, quarantined, rewritten or allowed to throw.
+  await fs.writeFile(memoryPath, '{not json');
+  const corruptedBytes = await fs.readFile(memoryPath, 'utf8');
+  const damaged = await tool.execute({ action: 'audit' }, {});
+  assert.equal(damaged.ok, true);
+  assert.equal(damaged.experience.selected, null);
+  assert.equal(damaged.experience.sources.failureMemory, 0);
+  assert.equal(await fs.readFile(memoryPath, 'utf8'), corruptedBytes);
+  assert.deepEqual((await fs.readdir(memoryDir)).filter((name) => name.includes('quarantine')), []);
+
+  // An oversized file is not read into memory and still leaves bytes intact.
+  const oversized = Buffer.alloc(2 * 1024 * 1024 + 1, 0x20);
+  await fs.writeFile(memoryPath, oversized);
+  const tooLarge = await tool.execute({ action: 'audit' }, {});
+  assert.equal(tooLarge.ok, true);
+  assert.equal(tooLarge.experience.selected, null);
+  assert.equal((await fs.readFile(memoryPath)).equals(oversized), true);
+});
+
+test('D: concurrent delegates for one taskId let exactly one plan win and never overwrite it', async (t) => {
+  const home = await tempHome(t);
+  await writeReady(home);
+  const { tool: firstTool } = mount(home, { delegateTimeoutMs: 80, statePollMs: 5 });
+  const { tool: secondTool } = mount(home, { delegateTimeoutMs: 80, statePollMs: 5 });
+  const secondPlan = structuredClone(PLAN);
+  secondPlan.proposal.why = 'A different concurrent plan for the same task id.';
+  secondPlan.composition.name = 'desktop-client-smoke-tool-b';
+  const taskId = 'desktop-task-concurrent-1';
+  const results = await Promise.all([
+    firstTool.execute({ action: 'delegate', plan: PLAN, taskId }, {}),
+    secondTool.execute({ action: 'delegate', plan: secondPlan, taskId }, {}),
+  ]);
+  const codes = results.map((row) => row.code).sort();
+  assert.deepEqual(codes, ['E_DESKTOP_TASK_ID_CONFLICT', 'E_DESKTOP_TASK_SLOW']);
+  const winnerPlan = results[0].code === 'E_DESKTOP_TASK_SLOW' ? PLAN : secondPlan;
+  const stored = await readJson(path.join(taskChannelPaths(home).inbox, `${taskId}.json`));
+  assert.deepEqual(stored.plan, winnerPlan, 'the request on disk must stay the winner plan, never the loser');
+
+  const idempotentTaskId = 'desktop-task-concurrent-2';
+  const repeated = await Promise.all([
+    firstTool.execute({ action: 'delegate', plan: PLAN, taskId: idempotentTaskId }, {}),
+    secondTool.execute({ action: 'delegate', plan: PLAN, taskId: idempotentTaskId }, {}),
+  ]);
+  assert.deepEqual(repeated.map((row) => row.code), ['E_DESKTOP_TASK_SLOW', 'E_DESKTOP_TASK_SLOW'],
+    'an identical retry is idempotent and never reports a task-id conflict');
+  const idempotent = await readJson(path.join(taskChannelPaths(home).inbox, `${idempotentTaskId}.json`));
+  assert.deepEqual(idempotent.plan, PLAN);
+});
+
+test('K: delegate preserves an unreadable or corrupted existing inbox request instead of overwriting it', async (t) => {
+  const home = await tempHome(t);
+  await writeReady(home);
+  const inbox = taskChannelPaths(home).inbox;
+  await fs.mkdir(inbox, { recursive: true });
+  const corruptId = 'desktop-task-corrupt-request-1';
+  const corruptFile = path.join(inbox, `${corruptId}.json`);
+  const corruptBytes = '{"schemaVersion":1,"taskId":"' + corruptId + '","broken":';
+  await fs.writeFile(corruptFile, corruptBytes);
+  const { tool } = mount(home);
+  const result = await tool.execute({ action: 'delegate', plan: PLAN, taskId: corruptId }, {});
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'E_DESKTOP_TASK_ID_CONFLICT');
+  assert.match(result.message, /unreadable|malformed|preserved/i);
+  assert.equal(await fs.readFile(corruptFile, 'utf8'), corruptBytes, 'corrupted bytes must be preserved');
+  assert.equal(await readJson(path.join(taskChannelPaths(home).state, `${corruptId}.json`)), null);
+});
+
+test('J: delegate rejects an invalid plan before resolving or spawning the Desktop host', async (t) => {
+  const home = await tempHome(t);
+  let spawnCalls = 0;
+  const { tool } = mount(home, {
+    platform: 'darwin',
+    spawn: () => { spawnCalls += 1; return { unref() {}, on() {} }; },
+  });
+  const invalid = structuredClone(PLAN);
+  invalid.composition.code.client = 'return { name: "client-half" };';
+  const result = await tool.execute({ action: 'delegate', plan: invalid, taskId: 'desktop-task-invalid-before-host' }, {});
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'E_DESKTOP_TASK_INVALID');
+  assert.equal(spawnCalls, 0, 'an invalid plan must not launch Desktop as a side effect');
+  assert.deepEqual(await listJsonFiles(taskChannelPaths(home).inbox), []);
+});
+
+test('L: confirm requires a legal non-empty unique requestedTargetProfiles scope in the awaiting state', async (t) => {
+  const home = await tempHome(t);
+  await writeReady(home);
+  const { tool } = mount(home);
+  const sourceSha256 = candidateSourceDigest('scope-check candidate');
+  const cases = [
+    ['missing', { requestedTargetProfiles: undefined }],
+    ['empty', { requestedTargetProfiles: [] }],
+    ['duplicate', { requestedTargetProfiles: ['acp', 'acp'] }],
+    ['invalid', { requestedTargetProfiles: ['desktop'] }],
+    ['non-array', { requestedTargetProfiles: 'acp' }],
+  ];
+  for (const [index, [label, patch]] of cases.entries()) {
+    const taskId = `desktop-task-confirm-scope-${index}`;
+    const experimentId = `experiment-confirm-scope-${index}`;
+    await writeState(home, makeState(taskId, 'awaiting-owner-confirmation', {
+      host: matchingHost(), experimentId, candidateSourceSha256: sourceSha256, ...patch,
+    }));
+    await writeClaim(home, taskId);
+    const result = await tool.execute({
+      action: 'confirm', taskId, experimentId, sourceSha256,
+      confirmation: true, confirmationText: 'Owner explicitly approved this candidate.',
+    }, {});
+    assert.equal(result.ok, false, label);
+    assert.equal(result.code, 'E_DESKTOP_APPROVAL_MISMATCH', label);
+    assert.equal(await readJson(path.join(taskChannelPaths(home).approvals, `${taskId}.json`)), null,
+      `${label}: no approval may be written`);
   }
 });

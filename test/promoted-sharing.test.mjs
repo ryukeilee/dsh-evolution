@@ -28,6 +28,7 @@ import {
   scanStableShareCandidates,
   setDisabledForProfile,
   sharingPaths,
+  SHARED_DOCUMENT_MAX_BYTES,
   SHARED_STATUS,
   validateSharedRecord,
   writeConsumerState,
@@ -590,4 +591,98 @@ test('toolsRegistry is the one catalogue reader, not a pinned method name', () =
     assert.equal(withToolCatalogueCapability(probed, ctx).toolsRegistry, probed.toolsRegistry);
   }
   assert.equal(withToolCatalogueCapability(caps({ fiber, tools: { getAll: () => [] } }), { fiber }).toolsRegistry, false);
+});
+
+test('P: readPromotedPlugin rejects an intermediate directory symlink escaping the plugin directory', async (t) => {
+  const env = await fixture(t);
+  const outside = await scratch('outside');
+  t.after(() => fs.rm(outside, { recursive: true, force: true }));
+  await fs.mkdir(path.join(outside, 'lib'), { recursive: true });
+  await fs.writeFile(path.join(outside, 'lib', 'index.js'), 'export const name = "escaped";\n');
+  await fs.symlink(outside, path.join(env.pluginDir, 'lib', 'linked'));
+  await assert.rejects(readPromotedPlugin(env.paths, {
+    ...env.durable,
+    entry: 'lib/linked/index.js',
+    moduleUrl: pathToFileURL(path.join(env.pluginDir, 'lib', 'linked', 'index.js')).href,
+  }), /symbolic link|reached through/i);
+
+  // A normal nested directory inside the plugin still passes the walk.
+  await fs.mkdir(path.join(env.pluginDir, 'lib', 'nested'), { recursive: true });
+  await fs.writeFile(path.join(env.pluginDir, 'lib', 'nested', 'index.js'), 'export const name = "nested";\n');
+  const nested = await readPromotedPlugin(env.paths, {
+    ...env.durable,
+    entry: 'lib/nested/index.js',
+    moduleUrl: pathToFileURL(path.join(env.pluginDir, 'lib', 'nested', 'index.js')).href,
+  });
+  assert.equal(nested.modulePath, path.join(env.pluginDir, 'lib', 'nested', 'index.js'));
+
+  // Dot segments and backslashes never form a legal entry path.
+  for (const entry of ['lib/./index.js', 'lib/../lib/index.js', 'lib\\index.js']) {
+    await assert.rejects(readPromotedPlugin(env.paths, { ...env.durable, entry }), /entry path is invalid|missing/);
+  }
+});
+
+test('N: one malformed revocation entry invalidates the whole table and is never rewritten away', async (t) => {
+  const env = await fixture(t);
+  const record = await buildRecord(env);
+  await publishSharedRecord(env.paths, record);
+  await setDisabledForProfile(env.paths, { pluginId: record.id, profile: 'acp', disabled: true });
+  const { disablePath } = sharingPaths(env.paths);
+  const document = JSON.parse(await fs.readFile(disablePath, 'utf8'));
+  document.entries.push({ pluginId: record.id, profile: 'web' });
+  const malformed = `${JSON.stringify(document, null, 2)}\n`;
+  await fs.writeFile(disablePath, malformed);
+  const state = await readDisableState(env.paths);
+  assert.equal(state.status, 'invalid');
+  assert.deepEqual(state.entries, [], 'a malformed entry must not be silently filtered from the revocation set');
+  await assert.rejects(
+    setDisabledForProfile(env.paths, { pluginId: record.id, profile: 'acp', disabled: false }),
+    /revocation table is invalid/,
+  );
+  assert.equal(await fs.readFile(disablePath, 'utf8'), malformed, 'the damaged table is preserved byte for byte');
+  const decision = await evaluateSharedRecord({
+    paths: env.paths,
+    record,
+    profile: 'acp',
+    host: { ...HOST, profile: 'acp' },
+    capabilities: CAPABILITIES,
+    services: { has: () => true, memberPresent: () => true },
+    mountedModuleUrls: [],
+    disableState: state,
+    previousState: null,
+  });
+  assert.equal(decision.status, SHARED_STATUS.INVALID);
+  assert.equal(decision.reason, 'disable-state-invalid');
+});
+
+test('X: shared publication documents are read through the bounded reader and fail closed when oversized', async (t) => {
+  const env = await fixture(t);
+  const record = await buildRecord(env);
+  await publishSharedRecord(env.paths, record);
+  await setDisabledForProfile(env.paths, { pluginId: record.id, profile: 'acp', disabled: true });
+  const state = consumerStateDocument({ profile: 'acp', host: HOST, indexUpdatedAt: '2026-01-01T00:00:00.000Z', compositionPath: null, plugins: [] });
+  await writeConsumerState(env.paths, 'acp', state);
+  const oversized = Buffer.alloc(SHARED_DOCUMENT_MAX_BYTES + 1, 0x20);
+  const shared = sharingPaths(env.paths);
+  await fs.writeFile(shared.indexPath, oversized);
+  await fs.writeFile(shared.disablePath, oversized);
+  await fs.writeFile(shared.statePath('acp'), oversized);
+
+  const index = await readSharedIndex(env.paths);
+  assert.equal(index.status, 'unreadable');
+  assert.deepEqual(index.records, []);
+  const disable = await readDisableState(env.paths);
+  assert.equal(disable.status, 'unreadable');
+  assert.deepEqual(disable.entries, []);
+  const consumer = await readConsumerState(env.paths, 'acp');
+  assert.equal(consumer.status, 'unreadable');
+  assert.equal(consumer.state, null);
+
+  // Missing documents remain `absent`, not unreadable.
+  await fs.rm(shared.indexPath);
+  await fs.rm(shared.disablePath);
+  await fs.rm(shared.statePath('acp'));
+  assert.equal((await readSharedIndex(env.paths)).status, 'absent');
+  assert.equal((await readDisableState(env.paths)).status, 'absent');
+  assert.equal((await readConsumerState(env.paths, 'acp')).status, 'absent');
 });

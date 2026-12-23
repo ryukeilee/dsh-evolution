@@ -158,3 +158,47 @@ test('a probe measurement takes precedence over the proposal applicability', (t)
   assert.deepEqual(h.writes[0].applicability, MEASURED);
   assert.equal(h.store.findConclusions({ target: TARGET, applicability: MEASURED }).matches[0].sameApplicability, true);
 });
+
+test('O: a restored canary conclusion keeps the live regression failureMode and does not conflict', (t) => {
+  const h = harness(t);
+  const proposal = {
+    target: TARGET,
+    strategy: 'complete read line',
+    strategyFingerprint: FINGERPRINT,
+    rootCause: 'read truncated a line',
+  };
+  const comparison = {
+    regression: true,
+    benefit: false,
+    controlStable: true,
+    repeatable: true,
+    beforeMetrics: { successRate: 0.5, errorCount: 4 },
+    afterMetrics: { successRate: 0.4, errorCount: 6 },
+  };
+  const decision = { kind: 'regression', source: 'canary', at: '2026-11-20T00:00:00.000Z' };
+  const live = h.orchestrator.publishConclusion({
+    id: 'exp-canary-failure-mode',
+    proposal,
+    probe: { versions: MEASURED, comparison },
+    decision,
+    runtimeRecovered: true,
+  }, 'regression', 'canary');
+  assert.equal(live?.committed, true);
+
+  // After a restart only `latestObservation.probe` survives; `probe` itself
+  // carries versions but no comparison. The recovered publisher must derive the
+  // same failureMode/identity as the live one, not throw E_EXPERIENCE_EVENT_CONFLICT.
+  const restored = h.orchestrator.publishConclusion({
+    id: 'exp-canary-failure-mode',
+    proposal: { ...proposal, applicability: MEASURED },
+    probe: { versions: MEASURED },
+    latestObservation: { probe: { versions: MEASURED, comparison } },
+    decision,
+    runtimeRecovered: true,
+  }, 'regression', 'canary');
+  assert.equal(restored?.duplicate, true);
+  assert.equal(h.store.stats().events, 1, 'the same regression identity is one fact, not a conflict');
+  const stored = h.store.findConclusions({ target: TARGET, applicability: MEASURED });
+  assert.equal(stored.matches.length, 1);
+  assert.equal(stored.matches[0].decision, 'regression');
+});

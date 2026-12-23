@@ -842,7 +842,7 @@ test('discover focus keeps single Han and alphanumeric tokens and rejects tokenl
     occurredAt: new Date().toISOString(),
   }, 'focus-test');
 
-  assert.equal(store.discover({ focus: 'a' }).records.length, 2, 'a single alphanumeric token is a real query');
+  assert.equal(store.discover({ focus: 'a' }).records.length, 1, 'a single alphanumeric token matches the fact text, not JSON keys');
   assert.equal(store.discover({ focus: '写' }).records.length, 1);
   assert.equal(store.discover({ focus: '写' }).records[0].scope, '工具 写');
   assert.deepEqual(store.discover({ focus: '无' }).records, []);
@@ -850,4 +850,30 @@ test('discover focus keeps single Han and alphanumeric tokens and rejects tokenl
   assert.equal(store.discover({ focus: '' }).records.length, 2);
   assert.equal(store.discover({ focus: '   ' }).records.length, 2);
   assert.equal(store.discover({}).records.length, 2);
+});
+
+test('T: discover focus matches projected fact fields, not JSON keys or counter names', t => {
+  const store = openSharedExperience(temporary(t));
+  t.after(() => store.close());
+  for (const [index, suffix] of ['one', 'two', 'three'].entries()) {
+    store.recordFailure({
+      id: experienceEventId('focus-projected-key', index),
+      type: 'tool/error', code: 'E_TOOL_FAILED', target: 'tool:edge-cache',
+    });
+    store.recordDegradation({
+      id: experienceEventId('focus-projected-loss', index),
+      target: 'tool:edge-cache', kind: 'line-truncated', recoveryTool: 'bash', recoveryCalls: 1,
+    });
+  }
+  // These substrings exist only as stored object key names / counters in the
+  // raw row body; matching the raw JSON made any long body hit every word.
+  for (const keyName of ['failurecount', 'successcount', 'knowledgekey', 'knowledgeKey', 'dimensions']) {
+    assert.deepEqual(store.discover({ window: 500, focus: keyName }).records, [], keyName);
+  }
+  // Real projected facts still match, and same-target state facts stay grouped.
+  const operation = store.discover({ window: 500, focus: 'operation' });
+  assert.ok(operation.records.length > 0);
+  assert.ok(operation.records.every((row) => row.scope === 'tool edge-cache'));
+  assert.ok(operation.records.some((row) => row.issueType === 'tool degradation'),
+    'a target selected by its failure fact keeps its same-target degradation rows');
 });
