@@ -943,3 +943,175 @@ test('migration CLI: --no-backup, --no-vacuum and refusal exit codes', () => {
     try { locker.exec('ROLLBACK'); } finally { locker.close(); }
   }
 });
+
+// ---------------------------------------------------------------------------
+// Reclamation reporting: reclaimable free pages vs pages actually reclaimed
+// ---------------------------------------------------------------------------
+
+/** Deterministically leave exactly `tables` free pages in a migrated store. */
+function addFreePages(root, tables = 63) {
+  raw(root, db => {
+    db.exec('BEGIN IMMEDIATE');
+    for (let index = 0; index < tables; index += 1) db.exec(`CREATE TABLE free_page_${index} (value)`);
+    db.exec('COMMIT');
+    db.exec('BEGIN IMMEDIATE');
+    for (let index = 0; index < tables; index += 1) db.exec(`DROP TABLE free_page_${index}`);
+    db.exec('COMMIT');
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  });
+}
+
+function freelistCount(root) {
+  return raw(root, db => Number(db.prepare('PRAGMA freelist_count').get().freelist_count));
+}
+
+function pageCount(root) {
+  return raw(root, db => Number(db.prepare('PRAGMA page_count').get().page_count));
+}
+
+test('reclamation report separates reclaimable pages from actual VACUUM reduction on a migrated store', () => {
+  const root = scratch();
+  seedSimple(root, 80);
+  assert.equal(migrateSharedExperience(root).migrated, true);
+  addFreePages(root, 63);
+  assert.equal(freelistCount(root), 65, 'fixture has exactly 65 reclaimable free pages');
+  const hashBefore = fileHash(dbFile(root));
+
+  const noVacuum = runCli(['--root', root, '--no-vacuum', '--json']);
+  assert.equal(noVacuum.status, 0, noVacuum.stderr);
+  const noVacuumReport = jsonStdout(noVacuum);
+  assert.equal(noVacuumReport.migrated, false);
+  assert.equal(noVacuumReport.alreadyMigrated, true);
+  assert.equal(noVacuumReport.reclaimed.vacuumed, false);
+  assert.equal(noVacuumReport.reclaimed.freedPages, 0, '--no-vacuum reclaims zero pages even with 65 free pages');
+  assert.equal(noVacuumReport.reclaimed.reclaimablePages, 65);
+  assert.equal(noVacuumReport.bytes.before.freelistCount, 65);
+  assert.equal(noVacuumReport.bytes.after.freelistCount, 65);
+  assert.equal(freelistCount(root), 65);
+  assert.equal(fileHash(dbFile(root)), hashBefore, '--no-vacuum leaves the main database byte-identical');
+
+  const noVacuumHuman = runCli(['--root', root, '--no-vacuum']);
+  assert.equal(noVacuumHuman.status, 0, noVacuumHuman.stderr);
+  assert.match(noVacuumHuman.stdout, /vacuumed: false/);
+  assert.match(noVacuumHuman.stdout, /reclaimable free pages: 65 \(not reclaimed\)/);
+  assert.doesNotMatch(noVacuumHuman.stdout, /reclaimed free pages/);
+
+  const vacuum = runCli(['--root', root, '--json']);
+  assert.equal(vacuum.status, 0, vacuum.stderr);
+  const vacuumReport = jsonStdout(vacuum);
+  assert.equal(vacuumReport.alreadyMigrated, true);
+  assert.equal(vacuumReport.reclaimed.vacuumed, true);
+  assert.equal(vacuumReport.reclaimed.reclaimablePages, 65);
+  assert.equal(vacuumReport.reclaimed.freedPages, 65);
+  assert.equal(vacuumReport.reclaimed.freedPages, vacuumReport.reclaimed.reclaimablePages);
+  assert.equal(vacuumReport.bytes.before.freelistCount, 65);
+  assert.equal(vacuumReport.bytes.after.freelistCount, 0);
+  assert.equal(freelistCount(root), 0);
+  assert.equal(pageCount(root), vacuumReport.bytes.after.pageCount);
+
+  // Human output for a successful VACUUM reports the same actual reduction.
+  const humanRoot = scratch();
+  seedSimple(humanRoot, 80);
+  assert.equal(migrateSharedExperience(humanRoot).migrated, true);
+  addFreePages(humanRoot, 63);
+  const vacuumHuman = runCli(['--root', humanRoot]);
+  assert.equal(vacuumHuman.status, 0, vacuumHuman.stderr);
+  assert.match(vacuumHuman.stdout, /vacuumed: true/);
+  assert.match(vacuumHuman.stdout, /reclaimed free pages: 65/);
+  assert.doesNotMatch(vacuumHuman.stdout, /not reclaimed/);
+
+  // A third default run with no free pages skips VACUUM and changes no byte.
+  const cleanHash = fileHash(dbFile(root));
+  const clean = runCli(['--root', root, '--json']);
+  assert.equal(clean.status, 0, clean.stderr);
+  const cleanReport = jsonStdout(clean);
+  assert.equal(cleanReport.reclaimed.vacuumed, false);
+  assert.equal(cleanReport.reclaimed.reclaimablePages, 0);
+  assert.equal(cleanReport.reclaimed.freedPages, 0);
+  assert.equal(cleanReport.bytes.before.freelistCount, 0);
+  assert.equal(cleanReport.bytes.after.freelistCount, 0);
+  assert.equal(fileHash(dbFile(root)), cleanHash, 'no free pages means no rewrite and no VACUUM');
+  const cleanHuman = runCli(['--root', root]);
+  assert.equal(cleanHuman.status, 0, cleanHuman.stderr);
+  assert.match(cleanHuman.stdout, /vacuumed: false/);
+  assert.doesNotMatch(cleanHuman.stdout, /reclaimed free pages|reclaimable free pages/);
+});
+
+test('reclamation report never claims pages were freed when VACUUM fails or is skipped', () => {
+  const root = scratch();
+  seedSimple(root, 80);
+  assert.equal(migrateSharedExperience(root).migrated, true);
+  addFreePages(root, 63);
+  assert.equal(freelistCount(root), 65);
+  const file = dbFile(root);
+  const bytesBefore = fs.readFileSync(file);
+  fs.chmodSync(file, 0o400);
+  try {
+    const json = runCli(['--root', root, '--json']);
+    assert.equal(json.status, 0, json.stderr);
+    const report = jsonStdout(json);
+    assert.equal(report.alreadyMigrated, true);
+    assert.equal(report.reclaimed.vacuumed, false);
+    assert.equal(report.reclaimed.freedPages, 0, 'a failed VACUUM reclaims zero pages');
+    assert.equal(report.reclaimed.reclaimablePages, 65);
+    assert.equal(report.bytes.before.freelistCount, 65);
+    assert.equal(report.bytes.after.freelistCount, 65);
+    assert.ok(report.warnings.some(warning => /VACUUM skipped/.test(warning)), 'JSON carries the VACUUM warning');
+    assert.equal(freelistCount(root), 65);
+    assert.deepEqual(fs.readFileSync(file), bytesBefore, 'failed VACUUM preserves the original database bytes');
+
+    const human = runCli(['--root', root]);
+    assert.equal(human.status, 0, human.stderr);
+    assert.match(human.stdout, /vacuumed: false/);
+    assert.match(human.stdout, /reclaimable free pages: 65 \(not reclaimed\)/);
+    assert.doesNotMatch(human.stdout, /reclaimed free pages/);
+    assert.match(human.stdout, /warning: VACUUM skipped/);
+  } finally {
+    fs.chmodSync(file, 0o600);
+  }
+});
+
+test('reclamation report is accurate on both the first migration and its --no-vacuum path', () => {
+  const noVacuumRoot = scratch();
+  const noVacuumSeed = seedSimple(noVacuumRoot, 100);
+  const noVacuum = runCli(['--root', noVacuumRoot, '--no-vacuum', '--json']);
+  assert.equal(noVacuum.status, 0, noVacuum.stderr);
+  const noVacuumReport = jsonStdout(noVacuum);
+  assert.equal(noVacuumReport.migrated, true);
+  assert.equal(noVacuumReport.reclaimed.vacuumed, false);
+  assert.equal(noVacuumReport.reclaimed.freedPages, 0, 'first migration --no-vacuum reclaims zero pages');
+  assert.equal(noVacuumReport.reclaimed.reclaimablePages, freelistCount(noVacuumRoot));
+  assert.equal(noVacuumReport.reclaimed.reclaimablePages, noVacuumReport.bytes.after.freelistCount);
+  assertV2MatchesV1(noVacuumRoot, noVacuumSeed);
+  assertBackupMatchesV1(noVacuumRoot, noVacuumSeed);
+
+  const humanRoot = scratch();
+  seedSimple(humanRoot, 100);
+  const firstHumanNoVacuum = runCli(['--root', humanRoot, '--no-vacuum']);
+  assert.equal(firstHumanNoVacuum.status, 0, firstHumanNoVacuum.stderr);
+  assert.match(firstHumanNoVacuum.stdout, /vacuumed: false/);
+  assert.doesNotMatch(firstHumanNoVacuum.stdout, /reclaimed free pages/);
+  if (noVacuumReport.reclaimed.reclaimablePages > 0) {
+    assert.match(firstHumanNoVacuum.stdout, /reclaimable free pages: \d+ \(not reclaimed\)/);
+  }
+
+  const vacuumRoot = scratch();
+  const vacuumSeed = seedSimple(vacuumRoot, 100);
+  const vacuum = runCli(['--root', vacuumRoot, '--json']);
+  assert.equal(vacuum.status, 0, vacuum.stderr);
+  const vacuumReport = jsonStdout(vacuum);
+  assert.equal(vacuumReport.migrated, true);
+  assert.equal(vacuumReport.reclaimed.vacuumed, true);
+  assert.equal(vacuumReport.bytes.after.freelistCount, 0);
+  assert.equal(vacuumReport.reclaimed.freedPages, vacuumReport.reclaimed.reclaimablePages);
+  assert.equal(freelistCount(vacuumRoot), 0);
+  assertV2MatchesV1(vacuumRoot, vacuumSeed);
+  assertBackupMatchesV1(vacuumRoot, vacuumSeed);
+
+  const vacuumHumanRoot = scratch();
+  seedSimple(vacuumHumanRoot, 100);
+  const vacuumHuman = runCli(['--root', vacuumHumanRoot]);
+  assert.equal(vacuumHuman.status, 0, vacuumHuman.stderr);
+  assert.match(vacuumHuman.stdout, /vacuumed: true/);
+  assert.doesNotMatch(vacuumHuman.stdout, /not reclaimed/);
+});

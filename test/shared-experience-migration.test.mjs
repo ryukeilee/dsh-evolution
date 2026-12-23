@@ -1029,3 +1029,454 @@ test('migration CLI --install-tool-scope-indexes is dry-run safe, idempotent and
   assert.equal(JSON.parse(install1.stdout).schemaVersion, 1);
   assert.equal(indexState(databaseFile(schema1)).userVersion, 1);
 });
+
+// --- Strict shape validation on inspection, migration and backup checks -----
+const MIGRATION_CLI = new URL('../scripts/migrate-experience-store.mjs', import.meta.url).pathname;
+function runMigrationCli(args) {
+  return spawnSync(process.execPath, ['--max-old-space-size=4096', MIGRATION_CLI, ...args], { encoding: 'utf8' });
+}
+
+function createRawStore(t, sql, statements = []) {
+  const root = temporary(t);
+  const file = databaseFile(root);
+  fs.writeFileSync(file, '');
+  fs.chmodSync(file, 0o600);
+  const db = new DatabaseSync(file);
+  try {
+    db.exec('PRAGMA journal_mode=WAL');
+    db.exec(sql);
+    for (const statement of statements) db.prepare(statement.sql).run(...statement.params);
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  } finally { db.close(); }
+  return root;
+}
+
+function schemaSnapshot(file) {
+  const db = readOnly(file);
+  try {
+    return db.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").all();
+  } finally { db.close(); }
+}
+
+test('inspection, dry run and migration strictly reject unknown store shapes before touching the database', t => {
+  const baseKnowledge = 'CREATE TABLE knowledge (key TEXT PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL);'
+    + 'CREATE INDEX knowledge_recent ON knowledge(revision);';
+  const baseClock = 'CREATE TABLE clock (value INTEGER NOT NULL); INSERT INTO clock VALUES (0);';
+  const schema1Events = 'CREATE TABLE events (id TEXT PRIMARY KEY, digest TEXT NOT NULL);';
+  const schema2Events = 'CREATE TABLE events (id BLOB PRIMARY KEY, digest BLOB NOT NULL, CHECK (length(id) = 32 AND length(digest) = 32)) STRICT, WITHOUT ROWID;';
+  const validId = 'a'.repeat(64);
+  const validDigest = 'b'.repeat(64);
+  const shapes = [
+    {
+      name: 'schema 1 events carries an extra note column',
+      sql: 'CREATE TABLE events (id TEXT PRIMARY KEY, digest TEXT NOT NULL, note TEXT);'
+        + baseKnowledge + baseClock + 'PRAGMA user_version=1;',
+      statements: [{ sql: 'INSERT INTO events VALUES (?,?,?)', params: [validId, validDigest, 'keep-note'] }],
+      check: (file) => {
+        const db = readOnly(file);
+        try {
+          assert.ok(db.prepare('PRAGMA table_info(events)').all().some(row => row.name === 'note'));
+          assert.equal(db.prepare('SELECT note FROM events').get().note, 'keep-note');
+        } finally { db.close(); }
+      },
+    },
+    {
+      name: 'schema 1 knowledge carries an extra column',
+      sql: schema1Events + 'CREATE TABLE knowledge (key TEXT PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL, note TEXT);'
+        + 'CREATE INDEX knowledge_recent ON knowledge(revision);' + baseClock + 'PRAGMA user_version=1;',
+      statements: [{ sql: 'INSERT INTO knowledge VALUES (?,?,?,?)', params: ['knowledge:note', '{}', 1, 'keep-knowledge-note'] }],
+    },
+    {
+      name: 'schema 1 clock carries an extra column',
+      sql: schema1Events + baseKnowledge + 'CREATE TABLE clock (value INTEGER NOT NULL, note TEXT);'
+        + "INSERT INTO clock VALUES (0, 'keep-clock-note'); PRAGMA user_version=1;",
+    },
+    {
+      name: 'schema 1 events has a wrong declared type',
+      sql: 'CREATE TABLE events (id TEXT PRIMARY KEY, digest INTEGER NOT NULL);'
+        + baseKnowledge + baseClock + 'PRAGMA user_version=1;',
+    },
+    {
+      name: 'schema 1 knowledge carries a generated column',
+      sql: schema1Events + 'CREATE TABLE knowledge (key TEXT PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL, '
+        + 'generated_length TEXT GENERATED ALWAYS AS (length(body)) VIRTUAL);'
+        + 'CREATE INDEX knowledge_recent ON knowledge(revision);' + baseClock + 'PRAGMA user_version=1;',
+      statements: [{ sql: 'INSERT INTO knowledge (key, body, revision) VALUES (?,?,?)', params: ['knowledge:gen', '{}', 1] }],
+    },
+    {
+      name: 'schema 1 events has the wrong STRICT layout',
+      sql: 'CREATE TABLE events (id TEXT PRIMARY KEY, digest TEXT NOT NULL) STRICT;'
+        + baseKnowledge + baseClock + 'PRAGMA user_version=1;',
+    },
+    {
+      name: 'schema 2 knowledge has the wrong STRICT layout',
+      sql: schema2Events
+        + 'CREATE TABLE knowledge (key TEXT PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL) STRICT;'
+        + 'CREATE INDEX knowledge_recent ON knowledge(revision);' + baseClock + 'PRAGMA user_version=2;',
+    },
+    {
+      name: 'schema 2 events lacks WITHOUT ROWID',
+      sql: 'CREATE TABLE events (id BLOB PRIMARY KEY, digest BLOB NOT NULL, CHECK (length(id) = 32 AND length(digest) = 32)) STRICT;'
+        + baseKnowledge + baseClock + 'PRAGMA user_version=2;',
+    },
+  ];
+  for (const shape of shapes) {
+    const root = createRawStore(t, shape.sql, shape.statements);
+    const file = databaseFile(root);
+    const beforeBytes = fs.readFileSync(file);
+    const beforeSchema = schemaSnapshot(file);
+    const assertRefused = (error) => {
+      assert.equal(error.code, 'E_EXPERIENCE_UNKNOWN_DATABASE', shape.name);
+      assert.match(error.message, /E_EXPERIENCE_UNKNOWN_DATABASE/, shape.name);
+      return true;
+    };
+    assert.throws(() => inspectSharedExperience(root), assertRefused, shape.name);
+    assert.throws(() => migrateSharedExperience(root, { dryRun: true }), assertRefused, shape.name);
+    assert.throws(() => migrateSharedExperience(root), assertRefused, shape.name);
+    assert.deepEqual(fs.readFileSync(file), beforeBytes, `${shape.name}: apply refusal changed the main database`);
+    assert.deepEqual(schemaSnapshot(file), beforeSchema, `${shape.name}: no column or table was removed`);
+    assert.equal(fs.existsSync(backupFile(root)), false, `${shape.name}: no backup was created`);
+    shape.check?.(file);
+
+    for (const args of [['--dry-run', '--json'], ['--json']]) {
+      const result = runMigrationCli(['--root', root, ...args]);
+      assert.equal(result.status, 1, `${shape.name}: ${result.stderr || result.stdout}`);
+      const report = JSON.parse(result.stdout);
+      assert.equal(report.code, 'E_EXPERIENCE_UNKNOWN_DATABASE', shape.name);
+      if (args.includes('--dry-run')) assert.equal(report.migrationPhase, null, `${shape.name}: dry-run has no apply phase`);
+      assert.deepEqual(fs.readFileSync(file), beforeBytes, `${shape.name}: CLI refusal changed the main database`);
+      assert.equal(fs.existsSync(backupFile(root)), false, `${shape.name}: CLI refusal wrote no backup`);
+    }
+  }
+});
+
+test('unknown user_version is refused consistently by dry run and apply without changing the store', t => {
+  const root = createRawStore(t,
+    'CREATE TABLE events (id TEXT PRIMARY KEY, digest TEXT NOT NULL);'
+    + 'CREATE TABLE knowledge (key TEXT PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL);'
+    + 'CREATE INDEX knowledge_recent ON knowledge(revision);'
+    + 'CREATE TABLE clock (value INTEGER NOT NULL); INSERT INTO clock VALUES (0); PRAGMA user_version=3;');
+  const file = databaseFile(root);
+  const beforeBytes = fs.readFileSync(file);
+  for (const action of [
+    () => inspectSharedExperience(root),
+    () => migrateSharedExperience(root, { dryRun: true }),
+    () => migrateSharedExperience(root),
+  ]) {
+    assert.throws(action, (error) => {
+      assert.equal(error.code, 'E_EXPERIENCE_SCHEMA');
+      assert.match(error.message, /E_EXPERIENCE_SCHEMA/);
+      return true;
+    });
+    assert.deepEqual(fs.readFileSync(file), beforeBytes);
+    assert.equal(fs.existsSync(backupFile(root)), false);
+  }
+  for (const args of [['--dry-run', '--json'], ['--json']]) {
+    const result = runMigrationCli(['--root', root, ...args]);
+    assert.equal(result.status, 1);
+    assert.equal(JSON.parse(result.stdout).code, 'E_EXPERIENCE_SCHEMA');
+    assert.deepEqual(fs.readFileSync(file), beforeBytes);
+    assert.equal(fs.existsSync(backupFile(root)), false);
+  }
+});
+
+test('zero-table stores refuse unknown non-zero user_version consistently and keep schema 0 uninitialized handling', t => {
+  for (const version of [3, 99]) {
+    const root = createRawStore(t,
+      `CREATE TABLE temporary_probe (value INTEGER); DROP TABLE temporary_probe; PRAGMA user_version=${version};`);
+    const file = databaseFile(root);
+    const beforeBytes = fs.readFileSync(file);
+    assert.ok(beforeBytes.length > 0, `fixture ${version}: file is non-zero`);
+    const read = readOnly(file);
+    try {
+      assert.equal(read.prepare('PRAGMA user_version').get().user_version, version);
+      assert.equal(read.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table'").get().n, 0);
+    } finally { read.close(); }
+    for (const action of [
+      () => inspectSharedExperience(root),
+      () => migrateSharedExperience(root, { dryRun: true }),
+      () => migrateSharedExperience(root),
+    ]) {
+      assert.throws(action, (error) => {
+        assert.equal(error.code, 'E_EXPERIENCE_SCHEMA');
+        assert.match(error.message, /E_EXPERIENCE_SCHEMA/);
+        return true;
+      }, `zero-table user_version=${version}`);
+      assert.deepEqual(fs.readFileSync(file), beforeBytes);
+      assert.equal(fs.existsSync(backupFile(root)), false);
+    }
+    for (const args of [['--dry-run', '--json'], ['--json']]) {
+      const result = runMigrationCli(['--root', root, ...args]);
+      assert.equal(result.status, 1, `zero-table user_version=${version}: ${result.stderr || result.stdout}`);
+      assert.equal(JSON.parse(result.stdout).code, 'E_EXPERIENCE_SCHEMA');
+      assert.deepEqual(fs.readFileSync(file), beforeBytes);
+      assert.equal(fs.existsSync(backupFile(root)), false);
+    }
+  }
+
+  // A zero-table store whose user_version really is 0 remains uninitialized.
+  const uninitialized = createRawStore(t, 'CREATE TABLE temporary_probe (value INTEGER); DROP TABLE temporary_probe; PRAGMA user_version=0;');
+  const uninitializedFile = databaseFile(uninitialized);
+  const uninitializedBytes = fs.readFileSync(uninitializedFile);
+  const view = inspectSharedExperience(uninitialized);
+  assert.equal(view.present, true);
+  assert.equal(view.schemaVersion, 0);
+  assert.equal(view.migrated, false);
+  assert.equal(view.pending, false);
+  const dry = runMigrationCli(['--root', uninitialized, '--dry-run', '--json']);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(JSON.parse(dry.stdout).schemaVersion, 0);
+  const apply = runMigrationCli(['--root', uninitialized, '--json']);
+  assert.equal(apply.status, 0, apply.stderr);
+  assert.equal(JSON.parse(apply.stdout).empty, true);
+  assert.deepEqual(fs.readFileSync(uninitializedFile), uninitializedBytes);
+  assert.equal(fs.existsSync(backupFile(uninitialized)), false);
+  // The existing zero-byte uninitialized path is unchanged too.
+  const zeroByte = temporary(t);
+  fs.writeFileSync(databaseFile(zeroByte), '');
+  fs.chmodSync(databaseFile(zeroByte), 0o600);
+  const zeroView = inspectSharedExperience(zeroByte);
+  assert.equal(zeroView.empty, true);
+  assert.equal(zeroView.schemaVersion, 0);
+});
+
+test('an existing backup with an unknown shape is refused instead of reused', t => {
+  const root = temporary(t);
+  const seed = openSharedExperienceV1Baseline(root);
+  seed.recordFailure(failure(1));
+  seed.close();
+  const file = databaseFile(root);
+  fs.copyFileSync(file, backupFile(root));
+  fs.chmodSync(backupFile(root), 0o600);
+  const backupDb = new DatabaseSync(backupFile(root));
+  backupDb.exec('ALTER TABLE events ADD COLUMN note TEXT');
+  backupDb.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  backupDb.close();
+  assert.equal(fs.existsSync(`${backupFile(root)}-wal`), false);
+  const beforeLive = rawLedger(file);
+  const beforeBackup = fs.readFileSync(backupFile(root));
+
+  assert.throws(() => migrateSharedExperience(root), (error) => {
+    assert.equal(error.code, 'E_EXPERIENCE_UNKNOWN_DATABASE');
+    assert.match(error.message, /E_EXPERIENCE_UNKNOWN_DATABASE/);
+    return true;
+  });
+  const afterLive = rawLedger(file);
+  assert.equal(afterLive.version, EXPERIENCE_LEGACY_SCHEMA_VERSION);
+  assert.deepEqual(afterLive.events, beforeLive.events);
+  assert.deepEqual(afterLive.knowledge, beforeLive.knowledge);
+  assert.deepEqual(fs.readFileSync(backupFile(root)), beforeBackup, 'the refused backup is left untouched');
+});
+
+// --- Index installation reports derive rollback from actual changes --------
+function installToolScopeFixture(root, presentNames) {
+  populatedToolScopeStore(root, 2);
+  if (presentNames.length === 0) return;
+  const db = new DatabaseSync(databaseFile(root));
+  try {
+    for (const name of presentNames) {
+      db.exec(name === TOOL_SCOPE_INDEX_NAME ? TOOL_SCOPE_INDEX_SQL : TOOL_SCOPE_IRREGULAR_INDEX_SQL);
+    }
+  } finally { db.close(); }
+}
+
+function executeStatements(file, statements) {
+  const db = new DatabaseSync(file);
+  try { db.exec(statements.join('; ')); } finally { db.close(); }
+}
+
+function humanUndoStatements(stdout) {
+  const line = stdout.split('\n').find(entry => entry.startsWith('undo: '));
+  assert.ok(line, `human output has an undo line:\n${stdout}`);
+  return line.slice('undo: '.length);
+}
+
+test('tool-scope install reports and human undo touch only the missing index in both directions', t => {
+  const specSql = {
+    [TOOL_SCOPE_INDEX_NAME]: TOOL_SCOPE_INDEX_SQL,
+    [TOOL_SCOPE_IRREGULAR_INDEX_NAME]: TOOL_SCOPE_IRREGULAR_INDEX_SQL,
+  };
+  for (const keep of [TOOL_SCOPE_INDEX_NAME, TOOL_SCOPE_IRREGULAR_INDEX_NAME]) {
+    const install = keep === TOOL_SCOPE_INDEX_NAME ? TOOL_SCOPE_IRREGULAR_INDEX_NAME : TOOL_SCOPE_INDEX_NAME;
+    const jsonRoot = temporary(t);
+    installToolScopeFixture(jsonRoot, [keep]);
+    const jsonFile = databaseFile(jsonRoot);
+    const jsonBefore = indexState(jsonFile);
+    const jsonResult = runMigrationCli(['--root', jsonRoot, '--install-tool-scope-indexes', '--json']);
+    assert.equal(jsonResult.status, 0, jsonResult.stderr);
+    const report = JSON.parse(jsonResult.stdout);
+    assert.equal(report.installed, true);
+    assert.deepEqual(report.installedIndexes, [install], `${keep}: installed only the missing index`);
+    assert.deepEqual(report.replacedIndexes, []);
+    assert.deepEqual(report.alreadyPresentIndexes, [keep]);
+    assert.deepEqual(report.rollback.dropIndexes, [install]);
+    assert.deepEqual(report.rollback.restoreIndexes, []);
+    assert.deepEqual(report.rollback.statements, [`DROP INDEX ${install}`]);
+    assert.equal(report.indexStates[install].installed, true);
+    assert.equal(report.indexStates[install].alreadyPresent, false);
+    assert.equal(report.indexStates[keep].alreadyPresent, true);
+    assert.equal(report.indexStates[keep].installed, false);
+    assert.deepEqual(indexState(jsonFile).indexes.find(row => row.name === install), { name: install, sql: specSql[install] });
+    executeStatements(jsonFile, report.rollback.statements);
+    assert.deepEqual(indexState(jsonFile).indexes, jsonBefore.indexes, `${keep}: rollback restores the pre-install index set`);
+
+    const humanRoot = temporary(t);
+    installToolScopeFixture(humanRoot, [keep]);
+    const humanFile = databaseFile(humanRoot);
+    const humanBefore = indexState(humanFile);
+    const humanResult = runMigrationCli(['--root', humanRoot, '--install-tool-scope-indexes']);
+    assert.equal(humanResult.status, 0, humanResult.stderr);
+    const undo = humanUndoStatements(humanResult.stdout);
+    assert.match(undo, new RegExp(`DROP INDEX ${install}`));
+    assert.doesNotMatch(undo, new RegExp(`DROP INDEX ${keep}`), `${keep}: undo must not drop an index that was already present`);
+    executeStatements(humanFile, [undo]);
+    assert.deepEqual(indexState(humanFile).indexes, humanBefore.indexes, `${keep}: human undo restores the exact pre-install state`);
+  }
+});
+
+test('tool-scope install reports no changes when both indexes are present and rolls back both when both were missing', t => {
+  const noChangeRoot = temporary(t);
+  installToolScopeFixture(noChangeRoot, [TOOL_SCOPE_INDEX_NAME, TOOL_SCOPE_IRREGULAR_INDEX_NAME]);
+  const noChangeFile = databaseFile(noChangeRoot);
+  const noChangeBefore = indexState(noChangeFile);
+  const noChangeBytes = fs.readFileSync(noChangeFile);
+  const noChangeJson = runMigrationCli(['--root', noChangeRoot, '--install-tool-scope-indexes', '--json']);
+  assert.equal(noChangeJson.status, 0, noChangeJson.stderr);
+  const noChangeReport = JSON.parse(noChangeJson.stdout);
+  assert.equal(noChangeReport.installed, false);
+  assert.deepEqual(noChangeReport.installedIndexes, []);
+  assert.deepEqual(noChangeReport.replacedIndexes, []);
+  assert.deepEqual(noChangeReport.rollback.statements, []);
+  const noChangeHuman = runMigrationCli(['--root', noChangeRoot, '--install-tool-scope-indexes']);
+  assert.equal(noChangeHuman.status, 0, noChangeHuman.stderr);
+  assert.match(noChangeHuman.stdout, /already present/);
+  assert.doesNotMatch(noChangeHuman.stdout, /undo:/);
+  assert.doesNotMatch(noChangeHuman.stdout, /DROP INDEX/);
+  assert.deepEqual(fs.readFileSync(noChangeFile), noChangeBytes, 'a no-change run leaves the database bytes unchanged');
+  assert.deepEqual(indexState(noChangeFile), noChangeBefore);
+
+  const missingRoot = temporary(t);
+  installToolScopeFixture(missingRoot, []);
+  const missingFile = databaseFile(missingRoot);
+  const missingBefore = indexState(missingFile);
+  const missingJson = runMigrationCli(['--root', missingRoot, '--install-tool-scope-indexes', '--json']);
+  assert.equal(missingJson.status, 0, missingJson.stderr);
+  const missingReport = JSON.parse(missingJson.stdout);
+  assert.deepEqual(missingReport.installedIndexes, [TOOL_SCOPE_INDEX_NAME, TOOL_SCOPE_IRREGULAR_INDEX_NAME]);
+  assert.deepEqual(missingReport.replacedIndexes, []);
+  assert.deepEqual(missingReport.alreadyPresentIndexes, []);
+  assert.deepEqual(missingReport.rollback.dropIndexes, [TOOL_SCOPE_INDEX_NAME, TOOL_SCOPE_IRREGULAR_INDEX_NAME]);
+  assert.deepEqual(missingReport.rollback.restoreIndexes, []);
+  assert.deepEqual(missingReport.rollback.statements, [
+    `DROP INDEX ${TOOL_SCOPE_INDEX_NAME}`, `DROP INDEX ${TOOL_SCOPE_IRREGULAR_INDEX_NAME}`,
+  ]);
+  const humanRoot = temporary(t);
+  installToolScopeFixture(humanRoot, []);
+  const humanFile = databaseFile(humanRoot);
+  const humanBefore = indexState(humanFile);
+  const humanInstall = runMigrationCli(['--root', humanRoot, '--install-tool-scope-indexes']);
+  assert.equal(humanInstall.status, 0, humanInstall.stderr);
+  const undo = humanUndoStatements(humanInstall.stdout);
+  assert.match(undo, new RegExp(`DROP INDEX ${TOOL_SCOPE_INDEX_NAME}`));
+  assert.match(undo, new RegExp(`DROP INDEX ${TOOL_SCOPE_IRREGULAR_INDEX_NAME}`));
+  executeStatements(humanFile, [undo]);
+  assert.deepEqual(indexState(humanFile).indexes, humanBefore.indexes, 'undo restores the state with both indexes missing');
+  executeStatements(missingFile, missingReport.rollback.statements);
+  assert.deepEqual(indexState(missingFile).indexes, missingBefore.indexes);
+});
+
+test('tool-scope legacy replacement reports the replacement and restores the legacy definition on undo', t => {
+  const setup = () => {
+    const root = temporary(t);
+    installToolScopeFixture(root, []);
+    const db = new DatabaseSync(databaseFile(root));
+    try {
+      db.exec(TOOL_SCOPE_INDEX_SQL);
+      db.exec(LEGACY_TOOL_SCOPE_IRREGULAR_INDEX_SQL);
+    } finally { db.close(); }
+    return root;
+  };
+
+  const dryRoot = setup();
+  const dryJson = runMigrationCli(['--root', dryRoot, '--install-tool-scope-indexes', '--dry-run', '--json']);
+  assert.equal(dryJson.status, 0, dryJson.stderr);
+  const dryReport = JSON.parse(dryJson.stdout);
+  assert.equal(dryReport.wouldInstall, true);
+  assert.equal(dryReport.wouldReplace, true);
+  assert.deepEqual(dryReport.wouldReplaceIndexes, [TOOL_SCOPE_IRREGULAR_INDEX_NAME]);
+  assert.deepEqual(dryReport.rollback.statements, []);
+  assert.equal(dryReport.indexStates[TOOL_SCOPE_INDEX_NAME].wouldInstall, false);
+  assert.equal(dryReport.indexStates[TOOL_SCOPE_IRREGULAR_INDEX_NAME].wouldReplace, true);
+  const dryHuman = runMigrationCli(['--root', dryRoot, '--install-tool-scope-indexes', '--dry-run']);
+  assert.equal(dryHuman.status, 0, dryHuman.stderr);
+  assert.match(dryHuman.stdout, /would replace/);
+  assert.doesNotMatch(dryHuman.stdout, /undo:/);
+
+  const jsonRoot = setup();
+  const jsonFile = databaseFile(jsonRoot);
+  const reportResult = runMigrationCli(['--root', jsonRoot, '--install-tool-scope-indexes', '--json']);
+  assert.equal(reportResult.status, 0, reportResult.stderr);
+  const report = JSON.parse(reportResult.stdout);
+  assert.equal(report.installed, true);
+  assert.deepEqual(report.installedIndexes, [TOOL_SCOPE_IRREGULAR_INDEX_NAME]);
+  assert.deepEqual(report.replacedIndexes, [TOOL_SCOPE_IRREGULAR_INDEX_NAME]);
+  assert.deepEqual(report.alreadyPresentIndexes, [TOOL_SCOPE_INDEX_NAME]);
+  assert.equal(report.indexStates[TOOL_SCOPE_INDEX_NAME].alreadyPresent, true);
+  assert.equal(report.indexStates[TOOL_SCOPE_INDEX_NAME].replaced, false);
+  assert.equal(report.indexStates[TOOL_SCOPE_IRREGULAR_INDEX_NAME].installed, true);
+  assert.equal(report.indexStates[TOOL_SCOPE_IRREGULAR_INDEX_NAME].replaced, true);
+  assert.deepEqual(report.rollback.dropIndexes, [TOOL_SCOPE_IRREGULAR_INDEX_NAME]);
+  assert.deepEqual(report.rollback.restoreIndexes, [{ name: TOOL_SCOPE_IRREGULAR_INDEX_NAME, sql: LEGACY_TOOL_SCOPE_IRREGULAR_INDEX_SQL }]);
+  assert.deepEqual(report.rollback.statements, [
+    `DROP INDEX ${TOOL_SCOPE_IRREGULAR_INDEX_NAME}`, LEGACY_TOOL_SCOPE_IRREGULAR_INDEX_SQL,
+  ]);
+  const afterInstall = indexState(jsonFile);
+  assert.deepEqual(afterInstall.indexes.find(row => row.name === TOOL_SCOPE_IRREGULAR_INDEX_NAME),
+    { name: TOOL_SCOPE_IRREGULAR_INDEX_NAME, sql: TOOL_SCOPE_IRREGULAR_INDEX_SQL });
+  const bytesAfterInstall = fs.readFileSync(jsonFile);
+  const repeat = runMigrationCli(['--root', jsonRoot, '--install-tool-scope-indexes', '--json']);
+  assert.equal(repeat.status, 0, repeat.stderr);
+  const repeatReport = JSON.parse(repeat.stdout);
+  assert.equal(repeatReport.alreadyPresent, true);
+  assert.deepEqual(repeatReport.installedIndexes, []);
+  assert.deepEqual(repeatReport.replacedIndexes, []);
+  assert.deepEqual(repeatReport.rollback.statements, []);
+  assert.deepEqual(fs.readFileSync(jsonFile), bytesAfterInstall, 'a repeated run is a byte no-op');
+
+  const humanRoot = setup();
+  const humanFile = databaseFile(humanRoot);
+  const beforeHuman = indexState(humanFile);
+  const humanResult = runMigrationCli(['--root', humanRoot, '--install-tool-scope-indexes']);
+  assert.equal(humanResult.status, 0, humanResult.stderr);
+  assert.match(humanResult.stdout, /replaced knowledge_tool_scope_irregular/);
+  const undo = humanUndoStatements(humanResult.stdout);
+  assert.doesNotMatch(undo, /DROP INDEX knowledge_tool_scope_recent/);
+  assert.match(undo, /knowledge_tool_scope_irregular/);
+  assert.match(undo, /CREATE INDEX knowledge_tool_scope_irregular/);
+  executeStatements(humanFile, [undo]);
+  assert.deepEqual(indexState(humanFile).indexes, beforeHuman.indexes,
+    'executing the reported undo restores the legacy index definition exactly');
+});
+
+test('conclusion index report rolls back only the installed index and has no undo when already present', t => {
+  const root = temporary(t);
+  populatedConclusionStore(root, 2);
+  const file = databaseFile(root);
+  const before = indexState(file);
+  const install = runMigrationCli(['--root', root, '--install-conclusion-index', '--json']);
+  assert.equal(install.status, 0, install.stderr);
+  const report = JSON.parse(install.stdout);
+  assert.deepEqual(report.rollback.statements, [`DROP INDEX ${CONCLUSION_INDEX_NAME}`]);
+  executeStatements(file, report.rollback.statements);
+  assert.deepEqual(indexState(file).indexes, before.indexes);
+  executeStatements(file, [CONCLUSION_INDEX_SQL]);
+  const noChangeBytes = fs.readFileSync(file);
+  const again = runMigrationCli(['--root', root, '--install-conclusion-index', '--json']);
+  assert.equal(again.status, 0, again.stderr);
+  assert.deepEqual(JSON.parse(again.stdout).rollback.statements, []);
+  const humanAgain = runMigrationCli(['--root', root, '--install-conclusion-index']);
+  assert.equal(humanAgain.status, 0, humanAgain.stderr);
+  assert.match(humanAgain.stdout, /already present/);
+  assert.doesNotMatch(humanAgain.stdout, /undo:|DROP INDEX/);
+  assert.deepEqual(fs.readFileSync(file), noChangeBytes);
+});

@@ -84,11 +84,15 @@ Options:
   --install-conclusion-index
                      idempotently install the conclusion partial index on a schema 1
                      or schema 2 store without converting, changing user_version,
-                     writing a backup or deleting data (undo with DROP INDEX)
+                     writing a backup or deleting data; the report gives exact
+                     rollback SQL for the index this run installed (none if unchanged)
   --install-tool-scope-indexes
                      idempotently install the tool failure/recovery scope lookup indexes
                      on a schema 1 or schema 2 store without converting, changing
-                     user_version, writing a backup or deleting data (undo with DROP INDEX)
+                     user_version, writing a backup or deleting data; the report gives
+                     exact rollback SQL for only the indexes this run installed or
+                     replaced (restoring a known legacy definition when replaced; none
+                     when unchanged)
   --dry-run          read-only report; does not modify the database or write a backup
   --json             machine-readable report
 `;
@@ -110,6 +114,18 @@ function percent(before, after) {
   return `${(100 * (start - end) / start).toFixed(1)}%`;
 }
 
+function reclaimLines(reclaimed) {
+  const lines = [];
+  const freed = Number(reclaimed?.freedPages ?? 0);
+  const reclaimable = Number(reclaimed?.reclaimablePages ?? 0);
+  if (freed > 0) {
+    lines.push(`reclaimed free pages: ${freed}${reclaimable > freed ? ` of ${reclaimable} reclaimable` : ''}`);
+  } else if (reclaimable > 0) {
+    lines.push(`reclaimable free pages: ${reclaimable} (not reclaimed)`);
+  }
+  return lines;
+}
+
 function humanReport(report, options, root) {
   const lines = [`store: ${root}`];
   if (report.present === false || (report.missing === true)) {
@@ -129,7 +145,8 @@ function humanReport(report, options, root) {
   if (report.empty) return lines.concat('the database is uninitialized; the next plugin start creates schema 2').join('\n') + '\n';
   if (report.alreadyMigrated) {
     lines.push(`already schema ${report.schemaVersion}; events ${report.events}, knowledge ${report.knowledge}`);
-    if (report.reclaimed?.freedPages) lines.push(`reclaimed free pages: ${report.reclaimed.freedPages}`);
+    lines.push(`vacuumed: ${report.reclaimed?.vacuumed === true}`);
+    lines.push(...reclaimLines(report.reclaimed));
     for (const warning of report.warnings || []) lines.push(`warning: ${warning}`);
     return lines.join('\n') + '\n';
   }
@@ -146,6 +163,7 @@ function humanReport(report, options, root) {
     lines.push(`WAL after conversion: ${megabytes(after.walBytes)}; free pages after conversion: ${after.freelistCount}`);
   }
   lines.push(`vacuumed: ${report.reclaimed?.vacuumed === true}`);
+  lines.push(...reclaimLines(report.reclaimed));
   if (report.backup) {
     lines.push(`schema 1 backup: ${report.backup.path} (${megabytes(report.backup.bytes)}${report.backup.reused ? ', reused' : ''})`);
     lines.push(`restore: stop all entries and replace the database with this backup file`);
@@ -187,7 +205,8 @@ function humanIndexReport(report, root) {
   if (report.bytes?.before && report.bytes?.after) {
     lines.push(`main database: ${megabytes(report.bytes.before.mainBytes)} -> ${megabytes(report.bytes.after.mainBytes)}`);
   }
-  lines.push(`undo: DROP INDEX ${report.index}`);
+  const undo = report.rollback?.statements ?? [];
+  if (undo.length > 0) lines.push(`undo: ${undo.join('; ')}`);
   return lines.join('\n') + '\n';
 }
 
@@ -199,7 +218,10 @@ function humanToolScopeIndexReport(report, root) {
     lines.push(`dry run, schema version: ${report.schemaVersion}`);
     for (const name of report.indexes) {
       const state = report.indexStates[name];
-      lines.push(`tool scope index ${name}: ${state.present ? 'present' : 'absent'}${state.present ? '' : ' (would install)'}`);
+      const detail = state.beforeDefinition === 'legacy'
+        ? 'absent (known legacy definition, would replace)'
+        : state.present ? 'present' : 'absent (would install)';
+      lines.push(`tool scope index ${name}: ${detail}`);
       if (state.indexBytes !== null && state.indexBytes !== undefined) lines.push(`index pages: ${megabytes(state.indexBytes)}`);
     }
     if (report.bytes) {
@@ -215,16 +237,29 @@ function humanToolScopeIndexReport(report, root) {
     }
     return lines.join('\n') + '\n';
   }
-  lines.push(`installed tool scope indexes on schema ${report.schemaVersion} in ${report.durationMs} ms`);
+  const replaced = report.replacedIndexes ?? [];
+  const newlyInstalled = report.installedIndexes.filter(name => !replaced.includes(name));
+  if (newlyInstalled.length > 0 && replaced.length === 0) {
+    lines.push(`installed tool scope indexes on schema ${report.schemaVersion} in ${report.durationMs} ms`);
+  } else if (newlyInstalled.length === 0 && replaced.length > 0) {
+    lines.push(`replaced tool scope index definitions on schema ${report.schemaVersion} in ${report.durationMs} ms`);
+  } else {
+    lines.push(`installed/replaced tool scope indexes on schema ${report.schemaVersion} in ${report.durationMs} ms`);
+  }
   lines.push(`user_version unchanged: ${report.userVersionBefore}; no schema conversion, backup or data deleted`);
   for (const name of report.indexes) {
+    const state = report.indexStates[name];
+    if (state.replaced) lines.push(`replaced ${name} (known legacy definition)`);
+    else if (state.installed) lines.push(`installed ${name}`);
+    else if (state.alreadyPresent) lines.push(`already present ${name}`);
     const bytes = report.indexBytes[name];
     if (bytes !== null && bytes !== undefined) lines.push(`${name} pages: ${megabytes(bytes)}`);
   }
   if (report.bytes?.before && report.bytes?.after) {
     lines.push(`main database: ${megabytes(report.bytes.before.mainBytes)} -> ${megabytes(report.bytes.after.mainBytes)}`);
   }
-  lines.push(`undo: DROP INDEX ${report.indexes.join('; DROP INDEX ')}`);
+  const undo = report.rollback?.statements ?? [];
+  if (undo.length > 0) lines.push(`undo: ${undo.join('; ')}`);
   return lines.join('\n') + '\n';
 }
 
