@@ -130,7 +130,7 @@ node --max-old-space-size=4096 scripts/acceptance/run-host-acceptance.mjs \
   --out docs/evidence/lifecycle-probe-hmr-readiness/acceptance-0.2.2-rc.1-no-hmr.json
 ```
 
-All 26 steps passed (`ok: true`). Both lifecycle disable and enable returned `hmrMode: "disabled"`,
+All 25 steps passed (`ok: true`). Both lifecycle disable and enable returned `hmrMode: "disabled"`,
 `application: "restart-required"`, `restartReason: "no-hmr"`, `liveApplyBefore: false`, `liveApplyAfter: false`; disable
 kept the live tree at mounted=true/toolCount=12 while selected=false, enable kept mounted=false/toolCount=0 while
 selected=true, and the following verify boot applied the saved selection. Evidence:
@@ -170,11 +170,39 @@ Reviewed the diff and merge commits `b111e1f5` (#173), `e232fafc` (#174), `99373
   evidence whitespace normalization aligned across protocol/producer/host; same-metric efficiency attribution and
   rollback-failed / unproven task evidence classification.
 
-No new release-blocking defect was found in the audited PRs. Residual known risks (not introduced by this audit):
-confirmation still has an inherent TOCTOU window between its final state read and approval write if the host disposes in
-that interval (the approval remains unconsumed, and the next host transition leaves the terminal task untouched); pid-based
-liveness/claims remain a same-host, non-reused-pid assumption; and the existing shadowing/cleanup edge cases documented in
-`AGENTS.md` remain unchanged.
+Audit result: **0 blocker, 0 major, 1 valid minor** (fixed in the follow-up commit on this branch):
+
+- Valid minor: `EvolutionOrchestrator.assertRuntimeAvailable()` reported the generic `revert or promote it` advice when
+  the runtime occupant was a terminal promotion with `promotionRollbackFailed === true`. In that state
+  `evolution_revert` refuses (state is not in `REVERTABLE_STATES`), `evolution_promote` refuses (state is not
+  `measured`), and a restart refuses the preserved `rollback-failed` journal, so the advice pointed at actions that
+  cannot succeed. The branch now keeps the target claim and scene untouched and returns a dedicated diagnostic naming
+  the preserved journal path and the offline resolution step, without suggesting revert or promote. The rollback-failed
+  claim regression now asserts this diagnostic and the absence of the misleading advice.
+
+Other non-blocking observations (not changed in this scope):
+
+- `desktop-only` publication status is not reachable through the normal validated flow (it is only reachable from a
+  state whose approval scope is empty, while the validated approval path requires a non-empty valid scope).
+- `evolution_plan` and the shared store's focused discovery scan slightly different field sets; the planner matches
+  effective failure facts and active loss kinds while the store scans row body text, so a focus query can be narrower or
+  broader at the boundary depending on where a token appears.
+- `confirm` has a very narrow TOCTOU window between its final state re-read and writing the approval if the host
+  disposes in that interval; the approval remains unconsumed and the terminal task is not re-run.
+- `docs/performance/task-benefit-validation.md` references `70436f31`, which was verified to exist on branch
+  `t3/task-benefit-fixture-runner`; it is not a missing commit and needs no change.
+
+Previously noted residual assumptions remain unchanged (pid-based liveness is same-host, and the existing
+shadowing/cleanup edge cases documented in `AGENTS.md` are out of scope).
+
+## Follow-up verification after audit
+
+The follow-up commit changes only the rollback-failed runtime-busy diagnostic, its regression assertion, and this
+record. Focused test
+`node --max-old-space-size=4096 --test test/review-fix-redaction-archive-cas-preservation.test.mjs` and full
+`NODE_OPTIONS=--max-old-space-size=4096 npm test` were rerun, followed by `npm run pack:check` after commit. The real-host
+acceptance evidence above belongs to the fix commit tarball (`9a022ab3...`, content `bbd2d94d...`) before this
+diagnostic-only change; no acceptance-path behavior was changed by the follow-up.
 
 ## Changed files
 
@@ -193,3 +221,9 @@ Fix commit `5d929b2`:
 Evidence added with this record (not in package `files`): this file and
 `docs/evidence/lifecycle-probe-hmr-readiness/acceptance-0.2.1-rc.2-run{1,2,3}.json`,
 `acceptance-0.2.2-rc.1-no-hmr.json`.
+
+Follow-up commit (audit minor):
+
+- `lib/orchestrator.js`
+- `test/review-fix-redaction-archive-cas-preservation.test.mjs`
+- `docs/evidence/lifecycle-probe-hmr-readiness.md`

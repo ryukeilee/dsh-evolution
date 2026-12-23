@@ -233,7 +233,15 @@ test('a rollback-failed promotion keeps the target claim and learns no strategy 
   const next = core.propose({ why: 'parallel hypothesis after failed rollback', target, impactScope: ['test'], successMetrics: ['errors'] }, exec);
   await assert.rejects(
     core.trial({ experimentId: next.experimentId, composition: { name: 'r2', purpose: 'r2', code: { host: HOST_CODE } } }, exec),
-    (caught) => caught?.code === 'E_EVOLUTION_RUNTIME_BUSY' && /another experiment occupies the runtime/.test(caught.message),
+    (caught) => {
+      assert.equal(caught?.code, 'E_EVOLUTION_RUNTIME_BUSY');
+      assert.match(caught.message, /another experiment occupies the runtime/);
+      assert.match(caught.message, /promotion rollback failed/);
+      assert.ok(caught.message.includes(journalFile), 'the diagnostic names the preserved journal path');
+      assert.doesNotMatch(caught.message, /revert or promote it/);
+      assert.doesNotMatch(caught.message, /evolution_revert|evolution_promote/);
+      return true;
+    },
   );
   assert.equal(core.experiments.get(next.experimentId).state, 'proposed');
   assert.equal(record.targetsAcquired, true);
