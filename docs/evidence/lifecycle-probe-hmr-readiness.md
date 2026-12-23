@@ -51,8 +51,9 @@ superseded at the top of that file.
   - `--no-hmr` (`disabled`) mode does not wait, rejects an unexpected HMR capability, requires
     `application === 'restart-required'` with `restartReason === 'no-hmr'`, and requires the live tree unchanged.
   - The action is still issued once; this is a readiness boundary, not a retry.
-  - Result records `hmrMode`, `liveApplyBefore`, `liveApplyAfter`; Evolution user-data bytes and `event-bridge.key` digest
-    remain asserted unchanged.
+  - Result records `hmrMode`, `liveApplyBefore`, `liveApplyAfter`; the Evolution memory file
+    (`storages/evolution/evolution-memory.json`) is asserted byte-identical before and after every action, and
+    `event-bridge.key` is checked for existence after every action (its bytes are not hashed by the probe).
 - `scripts/acceptance/run-host-acceptance.mjs` passes the HMR mode explicitly for lifecycle actions and the post-upgrade /
   post-rollback verify probes, and adds harness assertions for HMR-enabled `applied` + atomic live switch while keeping the
   `--no-hmr` assertions unchanged.
@@ -60,7 +61,7 @@ superseded at the top of that file.
   misses for a configured number of reads and the fake host throws the official diagnostic when the profile action is
   called before readiness. Twelve regressions cover HMR-enabled wait/atomic switch, `--no-hmr`, mid-window readiness,
   enable, bounded timeout diagnostic, unexpected HMR in no-hmr mode, capability disappearance, partial/unmatched live
-  trees, contradictory reports, byte-identical user data, and verify.
+  trees, contradictory reports, a byte-identical evolution memory file, and verify.
 - `scripts/acceptance/reproduce-hmr-startup.mjs` accepts `0.2.1-rc.2` so the controlled reproduction can target the
   failing host.
 - `RELEASE.md` §4 and `COMPATIBILITY.md` describe the HMR-enabled wait/`applied` contract and the unchanged `--no-hmr`
@@ -92,15 +93,21 @@ node --max-old-space-size=4096 --test test/lifecycle-probe-live-vs-selected.test
 # tests 12, pass 12, fail 0
 ```
 
-## Real-host acceptance (current-tree tarball)
+## Real-host acceptance (current-tree tarballs)
 
-`npm run release:pack` built the current tree tarball:
+The initial fix acceptance below used the tarball built from fix commit `5d929b2`:
 
 - `dist/dsh-evolution-0.4.1.tgz` sha256 `9a022ab3671507b0f0283af2035db76c9c4d4fd6b18152ddacf0fb1e6f0ad000`
 - content sha256 `bbd2d94ddf6879f3e892fc42a51d0ea78b6bf44e428a1bcb9d2b3db6183e3c46` (75 entries)
 
-All runs used isolated `--work` directories and the official runtime installed under `/tmp`; the real `~/.dsh` was never
-touched.
+The additional HMR-enabled matrix hosts at the end of this section were run against the tarball rebuilt after the
+rollback-failed diagnostic follow-up (`6a9f04d8`):
+
+- `dist/dsh-evolution-0.4.1.tgz` sha256 `577bc7eb0358f623393739a7c0fc8a0a3d158a0fbfdf77b5bc4005072639e105`
+- content sha256 `76189c662ac15e79cd821ef3a7b9f8292f2b9110c0fe36334046a5c04e9e9f51` (75 entries)
+
+All runs used isolated `--work` directories and official runtimes installed under `/tmp` or inside the isolated work
+directory; the real `~/.dsh` was never touched.
 
 ### 0.2.1-rc.2, HMR enabled, 3 runs
 
@@ -133,8 +140,32 @@ node --max-old-space-size=4096 scripts/acceptance/run-host-acceptance.mjs \
 All 25 steps passed (`ok: true`). Both lifecycle disable and enable returned `hmrMode: "disabled"`,
 `application: "restart-required"`, `restartReason: "no-hmr"`, `liveApplyBefore: false`, `liveApplyAfter: false`; disable
 kept the live tree at mounted=true/toolCount=12 while selected=false, enable kept mounted=false/toolCount=0 while
-selected=true, and the following verify boot applied the saved selection. Evidence:
-`acceptance-0.2.2-rc.1-no-hmr.json`.
+selected=true, and the following verify boot applied the saved selection. Evidence: `acceptance-0.2.2-rc.1-no-hmr.json`.
+
+### Additional HMR-enabled matrix hosts (review follow-up)
+
+The two remaining older HMR-enabled matrix hosts were run once each against the rebuilt tarball
+(`577bc7eb...`, content `76189c66...`) with fresh isolated workspaces that installed the official host into the work
+runtime:
+
+```sh
+node --max-old-space-size=4096 scripts/acceptance/run-host-acceptance.mjs \
+  --host 0.2.0-rc.2 --work /tmp/dsh-accept-lifecycle-020rc2 \
+  --out docs/evidence/lifecycle-probe-hmr-readiness/acceptance-0.2.0-rc.2.json
+node --max-old-space-size=4096 scripts/acceptance/run-host-acceptance.mjs \
+  --host 0.2.1-alpha.1 --work /tmp/dsh-accept-lifecycle-021alpha1 \
+  --out docs/evidence/lifecycle-probe-hmr-readiness/acceptance-0.2.1-alpha.1.json
+```
+
+- `0.2.0-rc.2`: all 21 steps passed (`ok: true`); all lifecycle results reported `hmrMode: "enabled"`,
+  `application: "applied"`, `restartReason: null`, `liveApplyBefore: true`, `liveApplyAfter: true`,
+  `memoryUnchanged: true`; disable switched mounted `true -> false` / tool count `12 -> 0`, enable switched
+  `false -> true` / `0 -> 12`; the official diagnostic appeared 0 times.
+- `0.2.1-alpha.1`: all 21 steps passed (`ok: true`); all lifecycle results reported the same `enabled` / `applied` /
+  `liveApplyBefore: true` / `liveApplyAfter: true` / `memoryUnchanged: true` state and atomic `12 -> 0 -> 12` switch;
+  the official diagnostic appeared 0 times.
+
+Evidence: `acceptance-0.2.0-rc.2.json`, `acceptance-0.2.1-alpha.1.json`.
 
 ## Full verification results
 
@@ -200,9 +231,14 @@ shadowing/cleanup edge cases documented in `AGENTS.md` are out of scope).
 The follow-up commit changes only the rollback-failed runtime-busy diagnostic, its regression assertion, and this
 record. Focused test
 `node --max-old-space-size=4096 --test test/review-fix-redaction-archive-cas-preservation.test.mjs` and full
-`NODE_OPTIONS=--max-old-space-size=4096 npm test` were rerun, followed by `npm run pack:check` after commit. The real-host
-acceptance evidence above belongs to the fix commit tarball (`9a022ab3...`, content `bbd2d94d...`) before this
-diagnostic-only change; no acceptance-path behavior was changed by the follow-up.
+`NODE_OPTIONS=--max-old-space-size=4096 npm test` were rerun, followed by `npm run pack:check` after commit. The initial
+real-host acceptance evidence above belongs to the fix commit tarball (`9a022ab3...`, content `bbd2d94d...`) before that
+diagnostic-only change; the additional `0.2.0-rc.2` and `0.2.1-alpha.1` runs used the rebuilt tarball (`577bc7eb...`,
+content `76189c66...`). No acceptance-path behavior was changed by the diagnostic follow-up.
+
+The final review follow-up changes only this evidence record and a comment in the non-shipped
+`scripts/acceptance/run-host-acceptance.mjs`; no runtime code or test changed, and `npm run pack:check` was rerun after
+commit.
 
 ## Changed files
 
@@ -220,10 +256,17 @@ Fix commit `5d929b2`:
 
 Evidence added with this record (not in package `files`): this file and
 `docs/evidence/lifecycle-probe-hmr-readiness/acceptance-0.2.1-rc.2-run{1,2,3}.json`,
-`acceptance-0.2.2-rc.1-no-hmr.json`.
+`acceptance-0.2.2-rc.1-no-hmr.json`, `acceptance-0.2.0-rc.2.json`, `acceptance-0.2.1-alpha.1.json`.
 
 Follow-up commit (audit minor):
 
 - `lib/orchestrator.js`
 - `test/review-fix-redaction-archive-cas-preservation.test.mjs`
 - `docs/evidence/lifecycle-probe-hmr-readiness.md`
+
+Review follow-up commit:
+
+- `docs/evidence/lifecycle-probe-hmr-readiness.md`
+- `scripts/acceptance/run-host-acceptance.mjs` (comment only, not shipped)
+- `docs/evidence/lifecycle-probe-hmr-readiness/acceptance-0.2.0-rc.2.json`
+- `docs/evidence/lifecycle-probe-hmr-readiness/acceptance-0.2.1-alpha.1.json`

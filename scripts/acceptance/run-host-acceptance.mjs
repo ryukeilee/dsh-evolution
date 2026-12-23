@@ -1189,8 +1189,8 @@ async function main() {
     });
     if (outcome.error) throw new Error(`lifecycle ${action} failed: ${outcome.error}`);
     if (options.noHmr && action !== 'verify') {
-      // The probe already derives the live tree from the capability; here the
-      // capability is absent for the whole run, so the report is not ambiguous.
+      // With HMR disabled the probe does not wait and explicitly requires the
+      // restart-required/no-hmr report with the live tree left unchanged.
       const result = outcome.result;
       if (result.application !== 'restart-required' || result.restartReason !== 'no-hmr') {
         throw new Error(`lifecycle ${action} reported application=${result.application} restartReason=${result.restartReason}, expected restart-required/no-hmr`);
