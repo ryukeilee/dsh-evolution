@@ -2030,17 +2030,18 @@ test('an old mount delayed in index read cannot reclaim a new host report', asyn
   const { dataRoot, paths, createRecord, writeIndex } = await fixture(t);
   await writeIndex([(await createRecord()).record]);
   const originalRead = fs.readFile;
+  const originalOpen = fs.open;
   let release, entered;
   const gate = new Promise(resolve => { release = resolve; });
   const started = new Promise(resolve => { entered = resolve; });
   let delayFirst = true;
-  fs.readFile = async (file, ...args) => {
-    if (file === paths.indexPath && delayFirst) {
+  fs.open = async (file, ...args) => {
+    if (String(file) === paths.indexPath && delayFirst) {
       delayFirst = false; entered(); await gate;
     }
-    return originalRead(file, ...args);
+    return originalOpen(file, ...args);
   };
-  t.after(() => { fs.readFile = originalRead; });
+  t.after(() => { fs.open = originalOpen; });
   const old = createConsumerSession({ ctx: await boot(), config: { dataRoot }, profile: 'acp' });
   const mounting = old.mount(); await started;
   const current = await mountSession(await boot(), dataRoot);

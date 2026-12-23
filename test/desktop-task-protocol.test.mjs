@@ -673,3 +673,187 @@ test('the client projection carries a bounded publication reason and never guess
   const nulled = projectTaskState({ ...base, publication: null });
   assert.equal(nulled.publication, null, 'an old state without publication stays null');
 });
+
+test('E: a client half in composition.code is rejected by name instead of silently dropped', () => {
+  const request = validRequest();
+  request.plan.composition.code.client = 'return { name: "client-half" };';
+  const result = validateTaskRequest(request);
+  assert.equal(result.ok, false);
+  assert.ok(result.issues.some((issue) => issue.includes('plan.composition.code.client')),
+    `the rejection must name the dropped field: ${result.issues.join('; ')}`);
+  // Host-only plans keep their existing acceptance.
+  assert.equal(validateTaskRequest(validRequest()).ok, true);
+});
+
+test('G: benefitModel accepts only kind and a bounded metric, rejecting unknown fields', () => {
+  const withModel = (benefitModel) => {
+    const request = validRequest();
+    request.plan.proposal.benefitModel = benefitModel;
+    return validateTaskRequest(request);
+  };
+  assert.equal(withModel({ kind: 'workflow' }).ok, true);
+  assert.equal(withModel({ kind: 'workflow', metric: 'failureRate' }).ok, true);
+  assert.equal(withModel({ kind: 'capability', metric: 'm'.repeat(1) }).ok, true);
+  assert.equal(withModel({ kind: 'workflow', metric: '' }).ok, false);
+  assert.equal(withModel({ kind: 'workflow', metric: 'm'.repeat(81) }).ok, false);
+  assert.equal(withModel({ kind: 'workflow', metric: 7 }).ok, false);
+  assert.equal(withModel({ kind: 'workflow', extra: 'x' }).ok, false);
+  assert.equal(withModel({ kind: 'other' }).ok, false);
+});
+
+test('M: requester fields and approval targetProfiles are closed and non-empty', () => {
+  const extraRequester = validRequest();
+  extraRequester.requester = { profile: 'acp', sessionId: 'session-1', role: 'owner' };
+  const requesterResult = validateTaskRequest(extraRequester);
+  assert.equal(requesterResult.ok, false);
+  assert.ok(requesterResult.issues.some((issue) => issue.includes('requester')));
+
+  const approval = {
+    schemaVersion: SCHEMA_VERSION,
+    protocol: PROTOCOL_VERSION,
+    taskId: mintTaskId(),
+    experimentId: 'exp-approval-scope-1',
+    sourceSha256: 'a'.repeat(64),
+    targetProfiles: ['acp'],
+    confirmation: true,
+    confirmationText: 'Owner explicitly approved this candidate.',
+    confirmedAt: new Date().toISOString(),
+  };
+  assert.equal(validateApproval(approval).ok, true);
+  assert.equal(validateApproval({ ...approval, targetProfiles: [] }).ok, false,
+    'an empty approved scope can never mean "all profiles" or default ACP');
+  assert.equal(validateApproval({ ...approval, targetProfiles: ['acp', 'acp'] }).ok, false);
+  assert.equal(validateApproval({ ...approval, targetProfiles: ['desktop'] }).ok, false);
+});
+
+test('B: projectTaskState bounds hostile strings, arrays, gates and nested functional checks', () => {
+  const base = createTaskState({ taskId: mintTaskId() });
+  const long = 'x'.repeat(3 * 1024 * 1024);
+  const gates = Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`gate_${index}_${'g'.repeat(80)}`, true]));
+  const functionalCheck = {
+    baseline: [{ label: long, tool: 'read', present: true, matched: false, resultSha256: 'a'.repeat(64), resultCharacters: 10 }],
+    trial: [null, long, { tool: 'read', matched: true }],
+    canary: [Array.from({ length: 1000 }, (_, index) => index % 2 === 0
+      ? { label: long, tool: 'read', matched: true, resultCharacters: 10, secret: long }
+      : [[[[[[{ label: long, tool: 'read', matched: true }]]]]]])],
+  };
+  const projected = projectTaskState({
+    ...base,
+    phase: 'awaiting-owner-confirmation',
+    createdAt: long,
+    updatedAt: long,
+    experimentId: long,
+    candidateSourceSha256: long,
+    requestedTargetProfiles: Array.from({ length: 1000 }, () => long).concat(['web', 'invalid']),
+    approval: {
+      experimentId: long,
+      sourceSha256: long,
+      targetProfiles: Array.from({ length: 1000 }, () => long),
+      confirmedAt: long,
+    },
+    publication: {
+      id: long,
+      pluginName: long,
+      status: 'published',
+      sourceSha256: long,
+      approvedProfiles: Array.from({ length: 1000 }, () => long),
+      reason: long,
+    },
+    decision: {
+      kind: long,
+      eligible: true,
+      reasons: Array.from({ length: 1000 }, () => long),
+    },
+    gates,
+    result: { summary: long, stable: true, observations: 2 },
+    error: { code: long, message: long },
+    revert: { ok: true, status: long },
+    unknownField: long,
+    functionalCheck,
+  });
+  assert.ok(projected);
+  assert.equal(projected.unknownField, undefined);
+  assert.ok(projected.createdAt.length <= 64);
+  assert.ok(projected.taskId.length <= 128);
+  assert.ok(projected.requestedTargetProfiles.length <= 8);
+  assert.ok(projected.requestedTargetProfiles.every((profile) => profile.length <= 64));
+  assert.ok(projected.approval.targetProfiles.length <= 8);
+  assert.ok(projected.publication.approvedProfiles.length <= 8);
+  assert.ok(Object.keys(projected.gates).length <= 32);
+  assert.ok(projected.decision.reasons.length <= 8);
+  assert.ok(projected.decision.reasons.every((reason) => reason.length <= 240));
+  assert.ok(projected.decision.kind.length <= 64);
+  assert.equal(projected.result.summary.length, 500);
+  assert.ok(projected.error.code.length <= 80);
+  assert.ok(projected.error.message.length <= 500);
+  assert.ok(projected.revert.status.length <= 80);
+  assert.ok(projected.functionalCheck.baseline.length <= 8);
+  assert.ok(projected.functionalCheck.canary.length <= 16);
+  const json = JSON.stringify(projected);
+  assert.ok(json.length < 32 * 1024, `projection must stay bounded, got ${json.length}`);
+  assert.equal(json.includes('"secret"'), false);
+  // The legal small projection shape is unchanged.
+  const normal = projectTaskState({
+    ...base,
+    phase: 'awaiting-owner-confirmation',
+    requestedTargetProfiles: ['web', 'invalid'],
+    publication: { status: 'desktop-only', approvedProfiles: ['acp'] },
+    gates: { benefit: true, eligible: true, extra: 'drop' },
+  });
+  assert.deepEqual(normal.requestedTargetProfiles, ['web', 'invalid']);
+  assert.equal(normal.gates.eligible, true);
+  assert.equal(normal.gates.extra, undefined);
+  assert.deepEqual(normal.publication.approvedProfiles, []);
+});
+
+test('C: workload steps and target tools that write, shell or drive the kernel are rejected', () => {
+  const withWorkload = (name, candidateName = undefined) => {
+    const request = validRequest();
+    request.plan.verification.workload = {
+      kind: 'workflow', id: 'wf-policy', repetitions: 1,
+      steps: [{
+        name,
+        ...(candidateName === undefined ? {} : { candidateName }),
+        role: 'target',
+        arguments: { text: 'abc' },
+        expected: { characters: 3, lines: 1 },
+      }],
+    };
+    return validateTaskRequest(request);
+  };
+  assert.equal(withWorkload('text_stats', 'text_stats').ok, true,
+    'a normal custom candidate tool is not caught by the write/shell policy');
+  // The official `read_image` tool is read-only and therefore stays allowed
+  // like `read`/`glob`/`grep`; the host still requires its definition to prove
+  // concurrency safety before executing it.
+  const readImage = validRequest();
+  readImage.plan.verification.targetTool = 'read_image';
+  for (const sample of readImage.plan.verification.samples) sample.tool = 'read_image';
+  readImage.plan.verification.workload = {
+    kind: 'workflow', id: 'wf-read-image', repetitions: 1,
+    steps: [{ name: 'read_image', candidateName: 'read_image', role: 'target', arguments: {}, expected: null }],
+  };
+  assert.equal(validateTaskRequest(readImage).ok, true);
+  for (const forbidden of ['bash', 'shell', 'exec', 'write', 'edit', 'apply_patch', 'run_code',
+    'str_replace_editor', 'str_replace_custom', 'pwsh', 'powershell',
+    'cordis_inspect', 'cordis_inspect_list', 'cordis_inspect_query', 'cordis_define', 'cordis_run',
+    'terminal', 'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list',
+    'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update', 'wait_agent', 'spawn_teammate',
+    'document_render', 'document_convert', 'document_recalculate',
+    'office_render', 'office_convert', 'office_recalculate',
+    'create_worktree', 'enter_worktree', 'exit_worktree',
+    'user_terminal_list', 'user_terminal_read',
+    'load_workspace_dependencies', 'lsp', 'run_code_diagnose', 'run_code_preflight',
+    'evolution_measure', 'subagent', 'web_search', 'session_trace', 'plugin_manager']) {
+    const result = withWorkload(forbidden, forbidden);
+    assert.equal(result.ok, false, `${forbidden} must be rejected`);
+    assert.ok(result.issues.some((issue) => /workload|must not|invalid/.test(issue)),
+      `${forbidden}: ${result.issues.join('; ')}`);
+  }
+  for (const forbidden of ['bash', 'write', 'str_replace_editor', 'pwsh', 'powershell', 'cordis_inspect', 'cordis_inspect_list', 'terminal_open', 'team_task_list', 'document_render', 'office_render', 'create_worktree', 'user_terminal_read', 'evolution_trial', 'run_code', 'subagent', 'session_trace']) {
+    const request = validRequest();
+    request.plan.verification.targetTool = forbidden;
+    request.plan.verification.samples[0].tool = forbidden;
+    assert.equal(validateTaskRequest(request).ok, false, `${forbidden} target must be rejected`);
+  }
+});

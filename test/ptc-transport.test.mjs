@@ -436,3 +436,16 @@ test('the shared probe program is statement-only and survives repeated default s
   assert.ok(failure);
   assert.equal(ptcWrappedEnvelope({ logs: failure.capturedLogs ?? [] }), null);
 });
+
+test('F: an underscore-prefixed tool name keeps the exact PTC refusal shape', () => {
+  // `_diag` is a legal tool identifier (leading underscore) but not a leading
+  // digit. It must bind the exact-name refusal just like `read`.
+  assert.notEqual(ptcDirectCallRefusal(refusal('_diag'), '_diag'), null);
+  assert.notEqual(ptcDirectCallRefusal(refusal('_diag', { wording: 'rc2' }), '_diag'), null);
+  assert.equal(ptcDirectCallRefusal(refusal('_diag'), 'read'), null);
+  assert.equal(ptcDirectCallRefusal(refusal('_diag'), '_other'), null);
+  // Names starting with a digit remain illegal identifiers.
+  assert.equal(ptcDirectCallRefusal(refusal('1diag'), '1diag'), null);
+  // The acceptance matcher re-exports the same rule.
+  assert.notEqual(isPtcDirectCallRefusalText(refusal('_diag'), '_diag'), null);
+});

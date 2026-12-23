@@ -1504,10 +1504,13 @@ function kernelHostContext(core, planValue, {
     signal: exec?.signal ?? new AbortController().signal,
   });
   const stats = (args) => ({ characters: args.text.length, lines: args.text.split('\n').length });
-  const instrument = (name, execute) => ({ execute: async (args, exec) => {
-    toolCalls?.push({ tool: name, arguments: structuredClone(args) });
-    return execute(args, exec);
-  } });
+  const instrument = (name, execute) => ({
+    isConcurrencySafe: () => true,
+    execute: async (args, exec) => {
+      toolCalls?.push({ tool: name, arguments: structuredClone(args) });
+      return execute(args, exec);
+    },
+  });
   const tools = new Map([
     ['evolution_canary_observe', { execute: (args, exec) => {
       canaryCalls?.push(structuredClone(args));

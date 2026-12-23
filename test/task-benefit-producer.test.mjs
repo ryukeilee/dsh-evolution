@@ -74,6 +74,14 @@ test('the task definition and expected values are bounded before any session run
   assert.deepEqual(parseExpectTokens('["a","b"]'), ['a', 'b']);
   assert.deepEqual(parseExpectTokens('sentinel-one'), ['sentinel-one']);
   assert.deepEqual(parseExpectTokens('[broken'), ['[broken']);
+  // H: a JSON array is all-or-nothing; a mixed, empty, blank or duplicate
+  // element invalidates the whole declared token list instead of filtering it.
+  for (const invalid of ['["a",123]', '["a",""]', '["a","  "]', '["a","a"]', '["a",null]', '[true]', '["a", " a "]']) {
+    assert.deepEqual(parseExpectTokens(invalid), [], invalid);
+    assert.equal(answerMatches('a', invalid), false, invalid);
+    assert.equal(answerMatches('a', JSON.parse(invalid)), false, `${invalid} direct array`);
+  }
+  assert.deepEqual(parseExpectTokens('[" a ","b"]'), ['a', 'b']);
   const task = normalizeTask({ id: 'read-long-line', prompt: 'read it', expect: '["sentinel-a","sentinel-b"]' });
   assert.deepEqual(task.tokens, ['sentinel-a', 'sentinel-b']);
   assert.throws(() => normalizeTask({ id: 'has space', prompt: 'p', expect: 'e' }), /task\.id/);
@@ -113,6 +121,10 @@ test('task expect parsing accepts and rejects the same forms in the protocol and
     ['["alpha","beta"]', { 'a.txt': 'alpha', 'b.txt': 'beta' }, true],
     ['[]', undefined, false],
     ['[123]', undefined, false],
+    ['["alpha",123]', undefined, false],
+    ['["alpha",""]', undefined, false],
+    ['["alpha","alpha"]', undefined, false],
+    ['["alpha"," beta "]', { 'a.txt': 'alpha', 'b.txt': 'beta' }, true],
   ]) {
     let producerAccepted = true;
     let producerError = null;

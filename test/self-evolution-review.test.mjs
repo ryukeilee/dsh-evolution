@@ -2017,3 +2017,51 @@ test('a profile revalidated alone keeps the other profile pending with its own e
   assert.equal(after.records[0].hostCompatible, true);
   assert.deepEqual(after.nextActions.filter((row) => row.action === REVIEW_ACTIONS.REVALIDATE), []);
 });
+
+test('Q: reviewExperience redacts focus like the kernel and does not truncate it at 120 characters', async (t) => {
+  const captured = [];
+  const fakeStore = { discover(options) { captured.push(options); return { records: [], truncated: false, considered: 0 }; } };
+  const versions = { dsh: '1.30.0', cordis: '4.1.0', evolution: '0.3.0' };
+  reviewExperience({ store: fakeStore, versions, focus: '  sk-1234567890abcdefghijklmnop  ', now: Date.now() });
+  assert.equal(captured.length, 1);
+  assert.doesNotMatch(captured[0].focus, /1234567890/);
+  assert.match(captured[0].focus, /redacted/);
+
+  const root = await scratch(t, 'experience-focus-long');
+  const store = openSharedExperience(root);
+  t.after(() => { try { store.close(); } catch { /* already closed */ } });
+  for (let index = 0; index < 3; index += 1) {
+    store.recordFailure({
+      id: sha256(`review-focus-long:${index}`),
+      type: 'tool/error', code: 'E_TOOL_FAILED', target: 'tool:edge-cache',
+    });
+  }
+  const longFocus = `${'edge '.repeat(30)}cache`;
+  assert.ok(longFocus.length > 120);
+  const result = reviewExperience({ store, versions, focus: longFocus, now: Date.now() + 60_000 });
+  assert.equal(result.selected?.problemKey, 'tool edge-cache',
+    'a token past the old 120-char cut must still reach the same bounded store read as the planner');
+});
+
+test('S: a malformed perStep field in a parseable evidence sidecar degrades provenance instead of throwing', async (t) => {
+  const env = await fixture(t, 'provenance-malformed-perstep');
+  await writeConsumers(env);
+  await writeEvidence(env, {
+    solvesProblem: true,
+    probe: {
+      scenarioId: 'malformed-perstep',
+      comparison: {
+        benefit: true,
+        before: { executions: 2, successes: 0, perStep: { not: 'an array' } },
+        after: { executions: 2, successes: 2, perStep: [null, 'broken'] },
+      },
+    },
+    observationWindow: 'probe:malformed-perstep',
+    benefitEvidence: 'probe malformed-perstep: candidate 2/2 vs baseline 0/2',
+  });
+  const result = await readPublishedPluginReview({ paths: env.paths, host: CURRENT_HOST });
+  const [record] = result.records;
+  assert.equal(record.value.benefitProvenance, 'unproven');
+  assert.equal(record.value.experimentBenefit, false);
+  assert.equal(result.status !== 'blocked' || Array.isArray(result.nextActions), true);
+});

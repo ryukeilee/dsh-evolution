@@ -20,6 +20,7 @@ import {
   candidateSourceDigest,
   createTaskState,
   mintTaskId,
+  readJson,
   taskChannelPaths,
   transitionTaskState,
   writeJson,
@@ -96,6 +97,15 @@ function workloadPlanFor() {
   return plan;
 }
 
+function customWorkloadPlan(controlTool) {
+  const plan = workloadPlanFor();
+  plan.plan.verification.workload.steps = [
+    { name: 'official_stats', candidateName: plan.tool, role: 'target', arguments: { text: 'abc' }, resultPath: ['characters'], expected: 3 },
+    { name: controlTool, role: 'control', arguments: { text: 'abc' }, expected: { characters: 3, lines: 1 } },
+  ];
+  return plan;
+}
+
 function workloadDescriptorInput(verification) {
   return {
     targetTool: verification.targetTool,
@@ -131,10 +141,13 @@ function publicWorkloadObligation(normalized) {
 }
 
 function statsTool(calls, name) {
-  return { execute: async (args) => {
-    if (calls) calls.push({ tool: name, arguments: structuredClone(args) });
-    return { characters: args.text.length, lines: args.text.split('\n').length };
-  } };
+  return {
+    isConcurrencySafe: () => true,
+    execute: async (args) => {
+      if (calls) calls.push({ tool: name, arguments: structuredClone(args) });
+      return { characters: args.text.length, lines: args.text.split('\n').length };
+    },
+  };
 }
 
 function expectedWorkloadObservationCalls(planValue) {
@@ -1416,9 +1429,9 @@ test('a restarted host replays the functional check instead of stranding a canar
   const taskId = mintTaskId();
   const check = { tool: 'read', arguments: { path: '/tmp/replay-fixture' }, resultPath: ['value'], expected: { transformed: true } };
   const plan = {
-    proposal: { why: 'context policy', target: 'plugin:replay', impactScope: ['runtime'], successMetrics: ['m'] },
+    proposal: { why: 'context policy', target: 'plugin:replay', impactScope: ['runtime'], successMetrics: ['m'], improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
     composition: { name: 'replay', purpose: 'replay', code: { host: 'return {};' } },
-    verification: { functionalCheck: check, observations: 1 },
+    verification: { functionalCheck: check, observations: 1, task: { id: 'replay-task', prompt: 'replay task', expect: 'ok', runs: 3 } },
     requestedTargetProfiles: ['acp'],
   };
   const observed = [];
@@ -1469,9 +1482,9 @@ test('a crash after the kernel write but before the canary state write is replay
   const taskId = mintTaskId();
   const check = { tool: 'read', arguments: { path: '/tmp/crash-window' }, resultPath: ['value'], expected: { ok: true } };
   const plan = {
-    proposal: { why: 'context policy', target: 'plugin:crash', impactScope: ['runtime'], successMetrics: ['m'] },
+    proposal: { why: 'context policy', target: 'plugin:crash', impactScope: ['runtime'], successMetrics: ['m'], improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
     composition: { name: 'crash', purpose: 'crash', code: { host: 'return {};' } },
-    verification: { functionalCheck: check, observations: 1 },
+    verification: { functionalCheck: check, observations: 1, task: { id: 'replay-task', prompt: 'replay task', expect: 'ok', runs: 3 } },
     requestedTargetProfiles: ['acp'],
   };
   const observed = [];
@@ -1510,9 +1523,9 @@ test('a failed canary replay is submitted as a kernel regression before the task
   const taskId = mintTaskId();
   const check = { tool: 'read', arguments: { path: '/tmp/replay-fail' }, resultPath: ['value'], expected: { ok: true } };
   const plan = {
-    proposal: { why: 'context policy', target: 'plugin:replay-fail', impactScope: ['runtime'], successMetrics: ['m'] },
+    proposal: { why: 'context policy', target: 'plugin:replay-fail', impactScope: ['runtime'], successMetrics: ['m'], improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
     composition: { name: 'replay-fail', purpose: 'replay-fail', code: { host: 'return {};' } },
-    verification: { functionalCheck: check, observations: 1 },
+    verification: { functionalCheck: check, observations: 1, task: { id: 'replay-task', prompt: 'replay task', expect: 'ok', runs: 3 } },
     requestedTargetProfiles: ['acp'],
   };
   const observed = [];
@@ -1550,9 +1563,9 @@ test('an unproven canary rollback keeps the task replayable for the next start',
   const taskId = mintTaskId();
   const check = { tool: 'read', arguments: { path: '/tmp/replay-timeout' }, resultPath: ['value'], expected: { ok: true } };
   const plan = {
-    proposal: { why: 'context policy', target: 'plugin:replay-timeout', impactScope: ['runtime'], successMetrics: ['m'] },
+    proposal: { why: 'context policy', target: 'plugin:replay-timeout', impactScope: ['runtime'], successMetrics: ['m'], improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
     composition: { name: 'replay-timeout', purpose: 'replay-timeout', code: { host: 'return {};' } },
-    verification: { functionalCheck: check, observations: 1 },
+    verification: { functionalCheck: check, observations: 1, task: { id: 'replay-task', prompt: 'replay task', expect: 'ok', runs: 3 } },
     requestedTargetProfiles: ['acp'],
   };
   const kernel = fakeKernel();
@@ -1584,9 +1597,9 @@ test('a definitively missing canary journal does not loop on every restart', asy
   const taskId = mintTaskId();
   const check = { tool: 'read', arguments: { path: '/tmp/no-journal' }, resultPath: ['value'], expected: { ok: true } };
   const plan = {
-    proposal: { why: 'context policy', target: 'plugin:no-journal', impactScope: ['runtime'], successMetrics: ['m'] },
+    proposal: { why: 'context policy', target: 'plugin:no-journal', impactScope: ['runtime'], successMetrics: ['m'], improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
     composition: { name: 'no-journal', purpose: 'no-journal', code: { host: 'return {};' } },
-    verification: { functionalCheck: check, observations: 1 },
+    verification: { functionalCheck: check, observations: 1, task: { id: 'replay-task', prompt: 'replay task', expect: 'ok', runs: 3 } },
     requestedTargetProfiles: ['acp'],
   };
   const kernel = fakeKernel();
@@ -1619,9 +1632,9 @@ test('a failed functional replay with a missing journal does not loop', async (t
   const taskId = mintTaskId();
   const check = { tool: 'read', arguments: { path: '/tmp/no-journal-failed-check' }, resultPath: ['value'], expected: { ok: true } };
   const plan = {
-    proposal: { why: 'context policy', target: 'plugin:no-journal-failed', impactScope: ['runtime'], successMetrics: ['m'] },
+    proposal: { why: 'context policy', target: 'plugin:no-journal-failed', impactScope: ['runtime'], successMetrics: ['m'], improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
     composition: { name: 'no-journal-failed', purpose: 'no-journal-failed', code: { host: 'return {};' } },
-    verification: { functionalCheck: check, observations: 1 },
+    verification: { functionalCheck: check, observations: 1, task: { id: 'replay-task', prompt: 'replay task', expect: 'ok', runs: 3 } },
     requestedTargetProfiles: ['acp'],
   };
   const kernel = fakeKernel();
@@ -1654,9 +1667,9 @@ test('a matching replay whose observation submission times out stays replayable'
   const taskId = mintTaskId();
   const check = { tool: 'read', arguments: { path: '/tmp/replay-timeout-after-match' }, resultPath: ['value'], expected: { ok: true } };
   const plan = {
-    proposal: { why: 'context policy', target: 'plugin:replay-timeout-match', impactScope: ['runtime'], successMetrics: ['m'] },
+    proposal: { why: 'context policy', target: 'plugin:replay-timeout-match', impactScope: ['runtime'], successMetrics: ['m'], improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
     composition: { name: 'replay-timeout-match', purpose: 'replay-timeout-match', code: { host: 'return {};' } },
-    verification: { functionalCheck: check, observations: 1 },
+    verification: { functionalCheck: check, observations: 1, task: { id: 'replay-task', prompt: 'replay task', expect: 'ok', runs: 3 } },
     requestedTargetProfiles: ['acp'],
   };
   const kernel = fakeKernel();
@@ -2752,19 +2765,26 @@ test('Desktop workload mounts the official preset, executes baseline before Tria
   } });
   let mounted = false;
   const toolCalls = [];
-  kernel.tools.set('official_stats', { execute: async (args) => {
-    toolCalls.push({ tool: 'official_stats', arguments: structuredClone(args) });
-    return { characters: args.text.length, lines: args.text.split('\n').length };
-  } });
+  kernel.tools.set('official_stats', {
+    isConcurrencySafe: () => true,
+    execute: async (args) => {
+      toolCalls.push({ tool: 'official_stats', arguments: structuredClone(args) });
+      return { characters: args.text.length, lines: args.text.split('\n').length };
+    },
+  });
   const ctx = fakeCtx(kernel, plan);
   const originalGet = ctx.tools.get.bind(ctx.tools);
   ctx.tools.get = (name) => {
     const tool = originalGet(name);
     if (!tool) return tool;
-    return { execute: async (args, exec) => {
+    const wrapped = { execute: async (args, exec) => {
       if (name === plan.tool) toolCalls.push({ tool: name, arguments: structuredClone(args) });
       return tool.execute(args, exec);
     } };
+    if (typeof tool.isConcurrencySafe === 'function') {
+      wrapped.isConcurrencySafe = (args) => tool.isConcurrencySafe(args);
+    }
+    return wrapped;
   };
   const scoped = {};
   ctx.get = (name) => name === 'agentPresets' ? {
@@ -3064,9 +3084,9 @@ test('restart functional verification pipeline no-result and timeout stay pendin
     const taskId = mintTaskId();
     const check = { tool: 'read', arguments: { path: '/tmp/replay-unavailable' }, resultPath: ['value'], expected: { ok: true } };
     const plan = {
-      proposal: { why: 'context policy', target: 'plugin:replay-unavailable', impactScope: ['runtime'], successMetrics: ['m'] },
+      proposal: { why: 'context policy', target: 'plugin:replay-unavailable', impactScope: ['runtime'], successMetrics: ['m'], improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
       composition: { name: 'replay-unavailable', purpose: 'replay-unavailable', code: { host: 'return {};' } },
-      verification: { functionalCheck: check, observations: 1 },
+      verification: { functionalCheck: check, observations: 1, task: { id: 'replay-task', prompt: 'replay task', expect: 'ok', runs: 3 } },
       requestedTargetProfiles: ['acp'],
     };
     const kernel = fakeKernel();
@@ -5026,4 +5046,381 @@ test('durable stable adoption with a verified record but no stable evidence dige
     assert.equal(kernel.state.confirmedPromotions, 0, name);
     assert.equal(kernel.state.reverts, 0, name);
   }
+});
+
+function repairWorkloadPlan() {
+  const check = {
+    tool: 'read',
+    arguments: { file_path: '/tmp/check', offset: 1, limit: 1 },
+    resultPath: ['lines', '0', 'text'],
+    expected: 'FULL-LINE',
+  };
+  return {
+    check,
+    plan: {
+      proposal: {
+        why: 'Complete a truncated line before the next step.',
+        target: 'plugin:repair-replay',
+        impactScope: ['runtime'],
+        successMetrics: ['a repair answers with the complete line'],
+        improvement: 'context-policy',
+        benefitModel: { kind: 'workflow' },
+      },
+      composition: {
+        name: 'repair-replay',
+        purpose: 'Complete a truncated read line before the next step.',
+        code: { host: 'return { name: "repair-replay", inject: ["tools"], apply() {} };' },
+      },
+      verification: {
+        observations: 1,
+        task: { id: 'read-repair', prompt: 'read the long line', expect: 'FULL-LINE', runs: 5, mode: 'repair' },
+        functionalCheck: check,
+        workload: {
+          kind: 'workflow',
+          id: 'repair-workload',
+          repetitions: 5,
+          steps: [
+            { name: 'read', role: 'target', arguments: { path: '/tmp/workload' }, resultPath: ['value'], expected: 'ok' },
+            { name: 'glob', role: 'control', arguments: { pattern: '*.ts' }, resultPath: ['matches'], expected: ['a.ts'] },
+          ],
+        },
+      },
+      requestedTargetProfiles: ['acp'],
+    },
+  };
+}
+
+test('A: context-policy repair recovery replays the declared workload before the functional check', async (t) => {
+  const home = temporary(t);
+  const taskId = mintTaskId();
+  const fixture = repairWorkloadPlan();
+  const calls = [];
+  const observed = [];
+  const kernel = fakeKernel();
+  kernel.tools.set('evolution_canary_observe', {
+    execute: async (args) => {
+      observed.push(args);
+      await factsWriter(home).write('exp-repair-work');
+      return { stable: true };
+    },
+  });
+  const readTool = {
+    execute: async (args) => {
+      calls.push({ tool: 'read', args });
+      if (args.path === '/tmp/workload') return { value: 'ok' };
+      return { path: args.file_path, offset: 1, lines: [{ number: 1, text: 'FULL-LINE' }], totalLines: 1 };
+    },
+  };
+  const globTool = {
+    execute: async (args) => {
+      calls.push({ tool: 'glob', args });
+      return { matches: ['a.ts'] };
+    },
+  };
+  const ctx = fakeCtx(kernel, fixture.plan, { read: readTool, glob: globTool });
+  await writeRecoveryTask(home, taskId, fixture.plan, 'canary-observing', {
+    kernel: normalizeCanaryVerification({ ...fixture.check, observations: 1 }),
+    check: fixture.check,
+    observations: 1,
+  }, 'exp-repair-work');
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, host);
+  assert.deepEqual(await host.internals.recoverPreviousTasks(), [taskId]);
+  const state = await waitForState(home, taskId, (value) => value.phase === 'stable');
+
+  const workloadReads = calls.filter((entry) => entry.tool === 'read' && entry.args.path === '/tmp/workload');
+  const workloadControls = calls.filter((entry) => entry.tool === 'glob');
+  const functionalReads = calls.filter((entry) => entry.tool === 'read' && entry.args.file_path === '/tmp/check');
+  assert.equal(workloadReads.length, 5, 'every declared repetition executed the workload target');
+  assert.equal(workloadControls.length, 5, 'every declared repetition executed the workload control');
+  assert.equal(functionalReads.length, 1, 'the functional check still ran after the workload');
+  assert.equal(calls.at(-1), functionalReads[0], 'the live order (workload then functional) is preserved on recovery');
+  assert.equal(observed.length, 1);
+  assert.equal(observed[0].metricRegression, false);
+  assert.equal(observed[0].verificationKind, 'functional');
+  assert.equal(observed[0].evidence.functionalCheck.matched, true);
+  assert.equal(state.error, null);
+});
+
+test('A/C: a failed repair workload on recovery submits a metricRegression observation and a non-safe definition is refused', async (t) => {
+  for (const mode of ['mismatch', 'unsafe-definition']) {
+    const home = temporary(t);
+    const taskId = mintTaskId();
+    const fixture = repairWorkloadPlan();
+    const calls = [];
+    const observed = [];
+    const kernel = fakeKernel();
+    kernel.tools.set('evolution_canary_observe', {
+      execute: async (args) => {
+        observed.push(args);
+        return { ok: false, phase: 'rolled-back', rollback: 'last-known-good' };
+      },
+    });
+    const readTool = {
+      ...(mode === 'unsafe-definition' ? { isConcurrencySafe: () => false } : {}),
+      execute: async (args) => {
+        calls.push({ tool: 'read', args });
+        return mode === 'mismatch' && args.path === '/tmp/workload' ? { value: 'wrong' } : { value: 'ok' };
+      },
+    };
+    const globTool = { execute: async (args) => { calls.push({ tool: 'glob', args }); return { matches: ['a.ts'] }; } };
+    const ctx = fakeCtx(kernel, fixture.plan, { read: readTool, glob: globTool });
+    await writeRecoveryTask(home, taskId, fixture.plan, 'canary-observing', {
+      kernel: normalizeCanaryVerification({ ...fixture.check, observations: 1 }),
+      check: fixture.check,
+      observations: 1,
+    }, 'exp-repair-failure');
+    const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+    stopHost(t, host);
+    assert.deepEqual(await host.internals.recoverPreviousTasks(), [taskId]);
+    await waitForState(home, taskId, (value) => value.phase === 'interrupted');
+    assert.equal(observed.length, 1, mode);
+    assert.equal(observed[0].metricRegression, true, mode);
+    assert.equal(observed[0].startupVerified, false, mode);
+    if (mode === 'mismatch') {
+      assert.equal(calls.filter((entry) => entry.args.path === '/tmp/workload').length, 1,
+        'the workload failure stops the remaining repetitions');
+      assert.equal(calls.some((entry) => entry.args.file_path === '/tmp/check'), false,
+        'the functional check must not run after a failed workload');
+    } else {
+      assert.equal(calls.length, 0, 'a definition that exposes isConcurrencySafe=false is never called');
+    }
+  }
+});
+
+test('A: missing, corrupt or mismatched replayed request keeps the repair workload obligation replayable', async (t) => {
+  for (const mode of ['missing', 'corrupt', 'taskId', 'improvement', 'workload-missing', 'workload-id']) {
+    const home = temporary(t);
+    const taskId = mintTaskId();
+    const fixture = repairWorkloadPlan();
+    const calls = [];
+    const kernel = fakeKernel();
+    kernel.tools.set('evolution_canary_observe', {
+      execute: async () => { calls.push('kernel'); return { stable: true }; },
+    });
+    const readTool = { execute: async (args) => { calls.push('read'); return { value: 'ok', lines: [{ text: 'FULL-LINE' }] }; } };
+    const globTool = { execute: async () => { calls.push('glob'); return { matches: ['a.ts'] }; } };
+    const ctx = fakeCtx(kernel, fixture.plan, { read: readTool, glob: globTool });
+    await writeRecoveryTask(home, taskId, fixture.plan, 'canary-observing', {
+      kernel: normalizeCanaryVerification({ ...fixture.check, observations: 1 }),
+      check: fixture.check,
+      observations: 1,
+    }, 'exp-repair-request');
+    const inboxFile = path.join(taskChannelPaths(home).inbox, `${taskId}.json`);
+    if (mode === 'missing') {
+      await fsp.rm(inboxFile);
+    } else if (mode === 'corrupt') {
+      await fsp.writeFile(inboxFile, '{"broken":');
+    } else {
+      const request = JSON.parse(await fsp.readFile(inboxFile, 'utf8'));
+      if (mode === 'taskId') request.taskId = mintTaskId();
+      else if (mode === 'improvement') {
+        request.plan.proposal.improvement = 'tool';
+        request.plan.proposal.benefitModel = undefined;
+        request.plan.verification.functionalCheck = undefined;
+        request.plan.verification.targetTool = 'repair_replay_tool';
+        request.plan.verification.samples = [
+          { label: 's', tool: 'repair_replay_tool', arguments: {}, expected: { ok: true } },
+        ];
+        request.plan.verification.observations = 2;
+      } else if (mode === 'workload-missing') {
+        request.plan.verification.task.mode = 'efficiency';
+        delete request.plan.verification.workload;
+      } else if (mode === 'workload-id') {
+        request.plan.verification.workload.id = 'other-workload';
+      }
+      await fsp.writeFile(inboxFile, `${JSON.stringify(request)}\n`);
+    }
+    if (mode === 'workload-missing' || mode === 'workload-id') {
+      const stateFile = path.join(taskChannelPaths(home).state, `${taskId}.json`);
+      const stateDocument = JSON.parse(await fsp.readFile(stateFile, 'utf8'));
+      stateDocument.workload = { scenarioId: 'repair-workload', scenarioDigest: 'sha256:repair' };
+      await fsp.writeFile(stateFile, `${JSON.stringify(stateDocument)}\n`);
+    }
+    const before = await fsp.readFile(inboxFile).catch(() => null);
+    const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+    stopHost(t, host);
+    assert.deepEqual(await host.internals.recoverPreviousTasks(), [], mode);
+    const state = JSON.parse(await fsp.readFile(path.join(taskChannelPaths(home).state, `${taskId}.json`), 'utf8'));
+    assert.equal(state.phase, 'canary-observing', `${mode}: the replay stays pending instead of skipping workload`);
+    assert.deepEqual(calls, [], `${mode}: no tool or workload step executed from incomplete evidence`);
+    const after = await fsp.readFile(inboxFile).catch(() => null);
+    assert.deepEqual(after, before, `${mode}: the durable request bytes were not rewritten`);
+  }
+});
+
+test('a restarted workload replay refuses an existing tool without a proven concurrency-safety contract', async (t) => {
+  for (const mode of ['missing-method', 'returns-false']) {
+    const home = temporary(t);
+    const toolName = `unsafe_control_${mode.replace('-', '_')}`;
+    const plan = customWorkloadPlan(toolName);
+    const taskId = mintTaskId();
+    const normalized = normalizeCanaryVerification({ workload: workloadDescriptorInput(plan.plan.verification), observations: 2 });
+    assert.ok(normalized && normalized.kind === 'candidate-workload');
+    const kernel = fakeKernel();
+    kernel.state.candidateVisible = true;
+    kernel.state.workloadObligation = { bindingDigest: normalized.bindingDigest, requiredObservations: 2 };
+    const toolCalls = [];
+    const customTool = {
+      ...(mode === 'returns-false' ? { isConcurrencySafe: () => false } : {}),
+      execute: async (args) => { toolCalls.push({ tool: toolName, arguments: structuredClone(args) }); return { characters: args.text.length, lines: args.text.split('\n').length }; },
+    };
+    const ctx = candidateCtx(kernel, plan, toolCalls);
+    const baseGet = ctx.tools.get;
+    ctx.tools.get = (name, agent) => name === toolName ? customTool : baseGet(name, agent);
+    await writeRecoveryTask(home, taskId, plan.plan, 'canary-observing', {
+      kernel: publicWorkloadObligation(normalized),
+      workload: normalized.descriptor,
+      observations: 2,
+    });
+    const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+    stopHost(t, host);
+    assert.deepEqual(await host.internals.recoverPreviousTasks(), [taskId], mode);
+    const state = await waitForState(home, taskId, (value) => value.phase === 'interrupted');
+    assert.equal(toolCalls.some((entry) => entry.tool === toolName), false, `${mode}: an unproven tool is never executed`);
+    const observations = kernel.calls.filter((row) => row.name === 'evolution_canary_observe');
+    assert.equal(observations.length, 1, mode);
+    assert.equal(observations[0].args.metricRegression, true, mode);
+    assert.equal(state.error.code, 'E_DESKTOP_HOST_LOST', mode);
+  }
+});
+
+test('a restarted workload replay runs an existing tool only after isConcurrencySafe proves true', async (t) => {
+  const home = temporary(t);
+  const toolName = 'proven_safe_control';
+  const plan = customWorkloadPlan(toolName);
+  const taskId = mintTaskId();
+  const normalized = normalizeCanaryVerification({ workload: workloadDescriptorInput(plan.plan.verification), observations: 2 });
+  assert.ok(normalized && normalized.kind === 'candidate-workload');
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  kernel.state.candidateVisible = true;
+  kernel.state.workloadObligation = { bindingDigest: normalized.bindingDigest, requiredObservations: 2 };
+  const toolCalls = [];
+  const safeTool = {
+    isConcurrencySafe: (args) => args.text === 'abc',
+    execute: async (args) => { toolCalls.push({ tool: toolName, arguments: structuredClone(args) }); return { characters: args.text.length, lines: args.text.split('\n').length }; },
+  };
+  const ctx = candidateCtx(kernel, plan, toolCalls);
+  const baseGet = ctx.tools.get;
+  ctx.tools.get = (name, agent) => name === toolName ? safeTool : baseGet(name, agent);
+  await writeRecoveryTask(home, taskId, plan.plan, 'canary-observing', {
+    kernel: publicWorkloadObligation(normalized),
+    workload: normalized.descriptor,
+    observations: 2,
+  });
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, host);
+  assert.deepEqual(await host.internals.recoverPreviousTasks(), [taskId]);
+  const state = await waitForState(home, taskId, (value) => value.phase === 'stable');
+  assert.equal(state.error, null);
+  const controlCalls = toolCalls.filter((entry) => entry.tool === toolName);
+  assert.equal(controlCalls.length, plan.plan.verification.workload.repetitions * 2,
+    'each observation runs every declared repetition after the definition proves safe');
+  assert.ok(controlCalls.every((entry) => entry.arguments.text === 'abc'));
+});
+
+test('a live workload regression refuses an existing tool without isConcurrencySafe and never calls it', async (t) => {
+  const home = temporary(t);
+  const toolName = 'live_unsafe_control';
+  const plan = customWorkloadPlan(toolName);
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  kernel.tools.set('evolution_probe', { execute: async (args) => {
+    kernel.calls.push({ name: 'evolution_probe', args });
+    return { scenarioId: 'paired-stats', scenarioDigest: 'sha256:paired', comparison: { benefit: true, workload: { sufficient: true } } };
+  } });
+  const toolCalls = [];
+  const customTool = { execute: async (args) => { toolCalls.push({ tool: toolName, arguments: structuredClone(args) }); return { characters: args.text.length, lines: args.text.split('\n').length }; } };
+  const ctx = candidateCtx(kernel, plan, toolCalls);
+  const baseGet = ctx.tools.get;
+  ctx.tools.get = (name, agent) => name === toolName ? customTool : baseGet(name, agent);
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId);
+  const failed = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(failed.error.code, 'E_DESKTOP_CANARY_REGRESSION');
+  assert.equal(toolCalls.some((entry) => entry.tool === toolName), false, 'the unsafe tool definition is never executed');
+  const regressions = kernel.calls.filter((row) => row.name === 'evolution_canary_observe' && row.args.metricRegression === true);
+  assert.equal(regressions.length, 1);
+});
+
+test('forbidden official write, shell and runtime-inspection tools are refused on live and recovery paths', async (t) => {
+  for (const toolName of ['str_replace_editor', 'pwsh', 'cordis_inspect', 'cordis_inspect_list', 'terminal_open', 'team_task_list', 'document_render', 'office_render', 'create_worktree', 'user_terminal_read']) {
+    for (const mode of ['live', 'recovery']) {
+      const home = temporary(t);
+      const plan = customWorkloadPlan(toolName);
+      const calls = [];
+      const forbiddenTool = {
+        isConcurrencySafe: () => true,
+        execute: async () => { calls.push(toolName); return { characters: 3, lines: 1 }; },
+      };
+      if (mode === 'live') {
+        const kernel = fakeKernel();
+        const ctx = fakeCtx(kernel, plan, { [toolName]: forbiddenTool });
+        const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+        stopHost(t, host);
+        const taskId = await submit(home, plan);
+        await host.start();
+        const failed = await waitForState(home, taskId, (value) => value.phase === 'failed');
+        assert.equal(failed.error.code, 'E_DESKTOP_TASK_INVALID', `${toolName}/${mode}`);
+        assert.deepEqual(calls, [], `${toolName}/${mode}: a forbidden tool must never execute`);
+        continue;
+      }
+      const taskId = mintTaskId();
+      const valid = workloadPlanFor();
+      const normalized = normalizeCanaryVerification({ workload: workloadDescriptorInput(valid.plan.verification), observations: 2 });
+      assert.ok(normalized && normalized.kind === 'candidate-workload');
+      const kernel = fakeKernel();
+      kernel.state.candidateVisible = true;
+      kernel.state.workloadObligation = { bindingDigest: normalized.bindingDigest, requiredObservations: 2 };
+      const ctx = fakeCtx(kernel, plan, { [toolName]: forbiddenTool });
+      const baseGet = ctx.tools.get;
+      ctx.tools.get = (name) => name === plan.tool ? { execute: async () => ({ characters: 3, lines: 1 }) } : baseGet(name);
+      await writeRecoveryTask(home, taskId, plan.plan, 'canary-observing', {
+        kernel: publicWorkloadObligation(normalized),
+        workload: normalized.descriptor,
+        observations: 2,
+      });
+      const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+      stopHost(t, host);
+      assert.deepEqual(await host.internals.recoverPreviousTasks(), [], `${toolName}/${mode}: the invalid request is not replayed`);
+      assert.deepEqual(calls, [], `${toolName}/${mode}: a forbidden tool must never execute`);
+      const state = await readJson(path.join(taskChannelPaths(home).state, `${taskId}.json`));
+      assert.equal(state.phase, 'canary-observing', `${toolName}/${mode}: the unproven request stays pending without execution`);
+    }
+  }
+});
+
+
+test('C: host workload preflight rejects a forbidden descriptor even when request validation is bypassed', async (t) => {
+  const home = temporary(t);
+  const plan = workloadPlanFor();
+  const kernel = fakeKernel();
+  const calls = [];
+  const forbiddenTool = {
+    isConcurrencySafe: () => true,
+    execute: async (args) => { calls.push({ tool: 'office_render', arguments: structuredClone(args) }); return { ok: true }; },
+  };
+  const ctx = fakeCtx(kernel, plan, { office_render: forbiddenTool });
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, host);
+  const descriptor = {
+    targetTool: plan.tool,
+    samples: [],
+    repetitions: 1,
+    steps: [{ name: 'office_render', role: 'control', arguments: { path: '/tmp/x' }, expected: { ok: true } }],
+  };
+  await assert.rejects(
+    () => host.internals.runCandidateVerification({ id: 'desktop-task-direct' }, descriptor, 'direct-host', true),
+    (error) => error?.code === 'E_DESKTOP_WORKLOAD_TOOL_FORBIDDEN',
+  );
+  assert.deepEqual(calls, [], 'the host second-line preflight must reject before calling a forbidden tool');
+  await assert.rejects(
+    () => host.internals.runCandidateVerification({ id: 'desktop-task-direct' }, {
+      targetTool: 'office_render', samples: [{ label: 's', arguments: {}, expected: null }], steps: [],
+    }, 'direct-host', false),
+    (error) => error?.code === 'E_DESKTOP_SAMPLE_TOOL',
+  );
+  assert.deepEqual(calls, [], 'the host sample path must reject a forbidden target tool before calling it');
 });

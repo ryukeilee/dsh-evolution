@@ -13,11 +13,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { sha256 } from '../lib/promoted-sharing.js';
 import {
+  CAPABILITY_USAGE_LIMITS,
+  classifyUsageProjection,
   createSessionCounter,
   readUsageProjection,
   summarizeCapabilityUsage,
   toolNamesFromSource,
   USAGE_PROJECTION_COVERAGE,
+  USAGE_PROJECTION_ISSUES,
 } from '../lib/capability-usage.js';
 import { readPublishedPluginReview } from '../lib/self-evolution-review.js';
 import { collectDiagnostics, resolveEvolutionPaths } from '../lib/diagnostics.js';
@@ -973,4 +976,81 @@ test('--template refuses the target of a dangling usage.json symlink', async (t)
   assert.notEqual(out.status, 0);
   assert.match(out.stderr, /must not target the usage projection/);
   assert.equal(fs.existsSync(target), false);
+});
+
+test('V: session symlink directories are reported as unreadable and never scanned outside sessionsRoot', (t) => {
+  const env = scratch(t);
+  writeRecord(env, { source: WIDGET_SOURCE });
+  fs.mkdirSync(path.join(env.root, 'sessions'), { recursive: true });
+  const outside = path.join(env.root, 'outside-sessions');
+  fs.mkdirSync(outside, { recursive: true });
+  const body = Buffer.from(JSON.stringify(call('widget_tool', 'outside-call')));
+  fs.writeFileSync(path.join(outside, 'session.v4.jsonl.zstd'), zlib.zstdCompressSync(body));
+  fs.symlinkSync(outside, path.join(env.root, 'sessions', 'linked-session'));
+  const { status, projection } = run(env.root);
+  assert.equal(status, 3);
+  assert.equal(projection.complete, false);
+  assert.deepEqual(projection.failures.unreadableSessions, [{ session: 'linked-session' }]);
+  assert.equal(projection.records[RECORD_ID].workflowInvocations, null);
+  assert.equal(projection.scannedToolCalls, 0, 'the symlinked session file was never read');
+});
+
+test('V: an intermediate symlink or oversized published source invalidates only that record', (t) => {
+  const env = scratch(t);
+  writeRecord(env, { source: WIDGET_SOURCE });
+  writeSession(env.root, 'one', [call('widget_tool', 'c1')]);
+  const pluginName = `dsh-${RECORD_ID}`;
+  const pluginDir = path.join(env.dataRoot, 'promoted', pluginName);
+  const outside = path.join(env.root, 'outside-source');
+  fs.mkdirSync(outside, { recursive: true });
+  fs.writeFileSync(path.join(outside, 'index.js'), WIDGET_SOURCE);
+  fs.rmSync(path.join(pluginDir, 'lib'), { recursive: true, force: true });
+  fs.symlinkSync(outside, path.join(pluginDir, 'lib'));
+  const linked = run(env.root);
+  assert.equal(linked.status, 3);
+  assert.equal(linked.projection.complete, true, 'session coverage itself is complete');
+  assert.equal(linked.projection.recordsComplete, false);
+  assert.deepEqual(linked.projection.failures.unreadableSources.map((row) => row.id), [RECORD_ID]);
+  assert.equal(linked.projection.records[RECORD_ID].workflowInvocations, null);
+
+  const large = scratch(t);
+  const oversizedSource = `// ${'x'.repeat(CAPABILITY_USAGE_LIMITS.maxSourceBytes + 1)}\n`;
+  writeRecord(large, { source: oversizedSource });
+  writeSession(large.root, 'one', [call('widget_tool', 'c1')]);
+  const tooLarge = run(large.root);
+  assert.equal(tooLarge.status, 3);
+  assert.equal(tooLarge.projection.recordsComplete, false);
+  assert.deepEqual(tooLarge.projection.failures.unreadableSources.map((row) => row.id), [RECORD_ID]);
+  assert.equal(tooLarge.projection.records[RECORD_ID].workflowInvocations, null);
+});
+
+test('W: a projection whose records table is missing or not an object reports every scoped record missing', () => {
+  for (const records of [null, undefined, [], 'not-an-object']) {
+    const verdict = classifyUsageProjection({
+      usage: {
+        source: 'session-evidence',
+        coverage: USAGE_PROJECTION_COVERAGE,
+        complete: true,
+        recordsComplete: true,
+        stale: false,
+        records,
+      },
+      status: 'ok',
+      recordIds: [RECORD_ID, SECOND_ID],
+    });
+    assert.equal(verdict.ok, false, String(records));
+    assert.ok(verdict.issues.includes(USAGE_PROJECTION_ISSUES.INCOMPLETE), String(records));
+    assert.equal(verdict.missingRecordCount, 2, String(records));
+  }
+  // An empty usable records object is still a complete zero-set for no ids,
+  // and a normal covered pair stays ok.
+  assert.equal(classifyUsageProjection({
+    usage: {
+      source: 'session-evidence', coverage: USAGE_PROJECTION_COVERAGE,
+      complete: true, recordsComplete: true, stale: false,
+      records: { [RECORD_ID]: { workflowInvocations: 0 } },
+    },
+    status: 'ok',
+    recordIds: [RECORD_ID],
+  }).ok, true);
 });

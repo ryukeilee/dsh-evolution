@@ -667,3 +667,38 @@ test('plan: recovery identity ignores newer unclassified generic rows beside act
   assert.equal(plan.candidates.length, 0, JSON.stringify(plan));
   assert.equal(plan.rejected.find((entry) => entry.problemKey === 'tool read')?.reason, 'already-resolved');
 });
+
+test('U: focus matches the recorded problem text without admitting caller-input facts', () => {
+  const now = BASE + DAY;
+  const actionable = record({
+    key: 'knowledge:read-long',
+    scope: 'tool:read',
+    problem: 'read truncates long lines',
+    issueType: 'tool failure',
+    failureMode: '',
+    failureCount: 3,
+    occurrences: 3,
+    lastSeen: iso(BASE),
+  });
+  const selected = planEvolutionCandidates({ knowledge: [actionable], versions: VERSIONS }, { now, focus: 'long' });
+  assert.equal(selected.selected?.problemKey, 'tool read');
+  assert.equal(selected.selected?.occurrences, 3);
+  const miss = planEvolutionCandidates({ knowledge: [actionable], versions: VERSIONS }, { now, focus: 'unrelated' });
+  assert.deepEqual(miss.candidates, []);
+  assert.equal(miss.selected, null);
+
+  // A caller-input failure fact still cannot be selected through its problem text.
+  const callerInput = record({
+    key: 'knowledge:caller-input',
+    scope: 'tool:read',
+    problem: 'official operation failure invalid args',
+    issueType: 'tool failure',
+    failureMode: '',
+    failureCount: 3,
+    occurrences: 3,
+    lastSeen: iso(BASE),
+  });
+  const excluded = planEvolutionCandidates({ knowledge: [callerInput], versions: VERSIONS }, { now, focus: 'invalid args' });
+  assert.deepEqual(excluded.candidates, []);
+  assert.equal(excluded.selected, null);
+});
