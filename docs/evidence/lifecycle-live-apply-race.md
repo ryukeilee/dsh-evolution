@@ -1,5 +1,10 @@
 # 宿主实时应用能力的竞态：`lifecycle-disable` 偶发失败与验收断言修正
 
+> 后续变更（当前 `lifecycle-probe.mjs`）：HMR 启用模式下探针现在会在任何事件动作前有界等待宿主
+> `hmr` 能力就绪，并要求 `application: "applied"` 与 live 状态原子切换；`restart-required` / `no-hmr`
+> 只用于 `--no-hmr` 形态。本文件记录的“调用期间能力出现/消失可接受为歧义结果”的旧断言已不再是当前
+> 行为，保留为基线 `36eec4f` 的历史记录，见 `docs/evidence/lifecycle-probe-hmr-readiness.md`。
+
 基线 `main` 的 `36eec4f`。本文件处理 `docs/performance/autonomous-restart/report.md` 里那句
 “未确定该不一致的根因”：它记录了 `docs/evidence/autonomous-restart-0.2.1-alpha.1-failed.json`
 的唯一失败步骤

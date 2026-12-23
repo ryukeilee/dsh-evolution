@@ -189,15 +189,16 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.1 --no-hmr --exp
 `--no-hmr` 在每个引导进程的官方 overlay 里加上 `- id: hmr` / `disabled: true`，并要求启用 / 禁用
 报告 `application: "restart-required"` / `restartReason: "no-hmr"`、调用期间观测不到 HMR 能力、
 保存的选择在下一次启动生效。`0.2.2-rc.1` 至 `0.2.2-rc.5` 上的 profile 变更在 HMR 可用前开始时会命中一个属于上游的
-`PluginManager` / HMR 事务缺口（只用官方 bundle 就能复现），所以这两个版本只验收这个部署形态；
+`PluginManager` / HMR 事务缺口（只用官方 bundle 就能复现），所以这五个版本只验收这个部署形态；
 根因、复现与证据范围见 `COMPATIBILITY.md` 的 “The upstream HMR transaction gap on 0.2.2-rc.1 through 0.2.2-rc.5”。
 `0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3` 与 `0.3.0-rc.4` 也用同一形态验收，但没有对这些版本的启动窗口做受控复现：那里的 `--no-hmr` 是沿用操作者实际部署形态，不是一条已证明的上游缺陷记录。
+未传 `--no-hmr` 的宿主（`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-rc.2`）保持 HMR 启用：探针在任何事件动作前有界等待 `hmr` 能力就绪，超时即明确失败，然后断言 `application: "applied"` 与 live 状态切换；已确认 `0.2.1-rc.2` 也存在同形的 `PluginManager` / `Hmr` 启动窗口（见 `docs/evidence/lifecycle-probe-hmr-readiness.md`）。
 
 脚本是自包含的：它在一个临时目录里用 pnpm 安装指定版本的官方 `@deepseek-ai/dsh`，在全新的 `$DSH_HOME` 里用官方 `dsh plugin --profile web add` 安装 tarball，然后驱动真实宿主完成 21 步（`--experience-evolution` 在 `0.2.2-rc.1` 以后的宿主上加 4 个独立进程 phase，共 25 步；`0.3.0-rc.3` 另加 `tool-visibility-standard-chat` 与 `ptc-default-persistent-scoped-repl` 两步，共 27 步；`0.3.0-rc.4` 保留这两步并增加 `bash-description-optional`，共 28 步；`--cross-entry` 再加 14 步，共 39 步）：
 
 1. 官方 CLI 只读诊断（`host.version` 必须是 `verified: true`，状态不得为 `blocked`）
 2. 核心流程：`runtime_inspect → propose → trial → measure → revert`，要求 `runtimeRecovered: true`，以及 12 个工具全部注册
-3. 官方 `pluginManager` 禁用 / 启用，断言 `applied` / `restart-required` 的实时与选中语义，且用户数据逐字节不变。宿主把 `application` 当作实时应用能力的快照报告，并在写入 profile 之后再次读取该能力来决定是否实时生效，所以探针记录调用前后的能力（`liveApplyBefore` / `liveApplyAfter`）：能力未变时回执必须与能力一致、live 树必须跟随回执；能力在调用期间出现或消失时，只有“回执早于那次转变”的组合可解释，其余仍必须到达回执承诺的 live 树，且切换必须保持原子（见 `docs/evidence/lifecycle-live-apply-race.md`）
+3. 官方 `pluginManager` 禁用 / 启用，断言 `applied` / `restart-required` 的实时与选中语义，且用户数据逐字节不变。HMR 启用时探针在事件动作前有界等待宿主 `hmr` 能力就绪（超时明确失败并给出诊断），随后要求回执为 `applied`、`liveApplyBefore` / `liveApplyAfter` 均为 `true`，且挂载服务与 12 个工具同时切换到选中状态；`--no-hmr` 时不等待 HMR，要求 `application: "restart-required"` / `restartReason: "no-hmr"` 且 live 树保持调用前状态
 4. 官方 CLI 卸载，官方宿主在插件缺席时仍能启动，再重新安装
 5. 重装后核心流程再次通过，且原有 memory 条目全部保留
 6. README 的升级与回滚流程：把同一棵树重打包成更高版本用官方 CLI 升级，再用当前 tarball 回滚；两步之后宿主仍注册 12 个工具且用户数据不变

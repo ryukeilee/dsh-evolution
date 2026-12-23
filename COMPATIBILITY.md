@@ -156,6 +156,16 @@ reproduction in `docs/evidence/hmr-022/` gives the same 3/3 diagnostic failure
 with the barrier and 3/3 success once HMR is visible; the rc.5 control is
 `docs/evidence/hmr-022/official-control-0.2.2-rc.5.json`.
 
+On HMR-enabled hosts the acceptance probe waits for the host's `hmr` capability
+to be observable (bounded, with an explicit timeout diagnostic) before issuing
+any lifecycle action, then requires `application: "applied"` and an atomic
+live switch. `0.2.1-rc.2` ships the same `PluginManager.configure()` / `reload()`
+sequence and the same `Hmr.reconcileProfile()` guard as the hosts below, so an
+HMR-enabled acceptance that issued a profile change during host startup could
+hit the same upstream gap; its run stays HMR-enabled because the probe now waits
+for readiness instead of modifying the profile in that window
+(`docs/evidence/lifecycle-probe-hmr-readiness.md`).
+
 ### Retention-floor compatibility between `0.2.19` and `0.2.20`
 
 Both versions keep the durable domain document at `schema: 1` and
