@@ -1,0 +1,54 @@
+✖ HMR that becomes ready during the old call window is waited for, not acted on early (9.992292ms)
+✖ enable waits for HMR readiness instead of issuing the profile change early (7.881042ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 0
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 94.1655
+
+✖ failing tests:
+
+test at test/lifecycle-probe-live-vs-selected.test.mjs:305:1
+✖ HMR that becomes ready during the old call window is waited for, not acted on early (9.992292ms)
+  AssertionError [ERR_ASSERTION]: the probe must wait for HMR readiness: Error: disable failed: {"stage":"enable","target":"dsh-evolution","enabled":false,"changed":true,"application":"failed","warnings":[],"error":{"code":"operation-error","diagnostic":"HMR profile reconciliation must run inside runExclusive"}}
+      at run (file://<worktree>/scripts/acceptance/probes/lifecycle-probe.mjs:99:78)
+  + actual - expected
+  
+  + 'Error: disable failed: {"stage":"enable","target":"dsh-evolution","enabled":false,"changed":true,"application":"failed","warnings":[],"error":{"code":"operation-error","diagnostic":"HMR profile reconciliation must run inside runExclusive"}}\n' +
+  +   '    at run (file://<worktree>/scripts/acceptance/probes/lifecycle-probe.mjs:99:78)'
+  - undefined
+  
+      at TestContext.<anonymous> (file://<worktree>/test/lifecycle-probe-live-vs-selected.test.mjs:326:10)
+      at async Test.run (node:internal/test_runner/test:1454:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 'Error: disable failed: {"stage":"enable","target":"dsh-evolution","enabled":false,"changed":true,"application":"failed","warnings":[],"error":{"code":"operation-error","diagnostic":"HMR profile reconciliation must run inside runExclusive"}}\n    at run (file://<worktree>/scripts/acceptance/probes/lifecycle-probe.mjs:99:78)',
+    expected: undefined,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/lifecycle-probe-live-vs-selected.test.mjs:338:1
+✖ enable waits for HMR readiness instead of issuing the profile change early (7.881042ms)
+  AssertionError [ERR_ASSERTION]: enable must wait for HMR readiness: Error: enable failed: {"stage":"enable","target":"dsh-evolution","enabled":true,"changed":true,"application":"failed","warnings":[],"error":{"code":"operation-error","diagnostic":"HMR profile reconciliation must run inside runExclusive"}}
+      at run (file://<worktree>/scripts/acceptance/probes/lifecycle-probe.mjs:99:78)
+  + actual - expected
+  
+  + 'Error: enable failed: {"stage":"enable","target":"dsh-evolution","enabled":true,"changed":true,"application":"failed","warnings":[],"error":{"code":"operation-error","diagnostic":"HMR profile reconciliation must run inside runExclusive"}}\n' +
+  +   '    at run (file://<worktree>/scripts/acceptance/probes/lifecycle-probe.mjs:99:78)'
+  - undefined
+  
+      at TestContext.<anonymous> (file://<worktree>/test/lifecycle-probe-live-vs-selected.test.mjs:359:10)
+      at async Test.run (node:internal/test_runner/test:1454:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1019:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 'Error: enable failed: {"stage":"enable","target":"dsh-evolution","enabled":true,"changed":true,"application":"failed","warnings":[],"error":{"code":"operation-error","diagnostic":"HMR profile reconciliation must run inside runExclusive"}}\n    at run (file://<worktree>/scripts/acceptance/probes/lifecycle-probe.mjs:99:78)',
+    expected: undefined,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

@@ -14,7 +14,9 @@
  *   4. core flow through the official tool registry (inspect/propose/trial/
  *      measure/revert) and memory persistence
  *   5. official pluginManager disable -> enable, asserting live-vs-selected
- *      semantics and unchanged user data (with `--no-hmr` the host must report
+ *      semantics and unchanged user data (with HMR enabled the probe waits for
+ *      the host's `hmr` capability to be ready, then requires `applied` and the
+ *      atomic live switch; with `--no-hmr` the host must report
  *      `restart-required` / `no-hmr` and apply the saved selection on restart)
  *   6. CLI uninstall, host boot with the bundle absent, CLI reinstall
  *   7. core flow again, proving the original user data was retained
@@ -1171,8 +1173,15 @@ async function main() {
 
   // 5. official pluginManager disable -> enable
   const lifecycleFile = path.join(PROBES, 'lifecycle-probe.mjs');
+  // The probe needs the deployment's HMR shape explicitly: with HMR enabled it
+  // waits for the host capability before acting and requires applied live
+  // changes; with --no-hmr it must not wait and requires restart-required/no-hmr.
+  const lifecycleEnv = (action) => ({
+    EVOLUTION_LIFECYCLE_ACTION: action,
+    EVOLUTION_LIFECYCLE_HMR: options.noHmr ? 'disabled' : 'enabled',
+  });
   for (const action of ['verify', 'disable', 'enable', 'verify']) {
-    const outcome = await bootProbe(`lifecycle-${action}-${evidence.steps.length}`, lifecycleFile, { EVOLUTION_LIFECYCLE_ACTION: action });
+    const outcome = await bootProbe(`lifecycle-${action}-${evidence.steps.length}`, lifecycleFile, lifecycleEnv(action));
     record(`lifecycle-${action}`, {
       ok: Boolean(outcome.result) && outcome.result.memoryUnchanged === true,
       result: outcome.result,
@@ -1180,14 +1189,28 @@ async function main() {
     });
     if (outcome.error) throw new Error(`lifecycle ${action} failed: ${outcome.error}`);
     if (options.noHmr && action !== 'verify') {
-      // The probe already derives the live tree from the capability; here the
-      // capability is absent for the whole run, so the report is not ambiguous.
+      // With HMR disabled the probe does not wait and explicitly requires the
+      // restart-required/no-hmr report with the live tree left unchanged.
       const result = outcome.result;
       if (result.application !== 'restart-required' || result.restartReason !== 'no-hmr') {
         throw new Error(`lifecycle ${action} reported application=${result.application} restartReason=${result.restartReason}, expected restart-required/no-hmr`);
       }
       if (result.liveApplyBefore || result.liveApplyAfter) {
         throw new Error(`lifecycle ${action} observed the HMR capability although the run disabled it`);
+      }
+    } else if (!options.noHmr && action !== 'verify') {
+      // HMR is enabled for this run: the probe waited for it to be ready, so
+      // the host must report applied and the live tree must switch atomically.
+      const result = outcome.result;
+      const expectMountedAfter = action === 'enable';
+      if (result.application !== 'applied' || result.restartReason !== null) {
+        throw new Error(`lifecycle ${action} reported application=${result.application} restartReason=${result.restartReason}, expected applied without restartReason`);
+      }
+      if (result.liveApplyBefore !== true || result.liveApplyAfter !== true) {
+        throw new Error(`lifecycle ${action} did not observe HMR ready before and after the call (liveApplyBefore=${result.liveApplyBefore}, liveApplyAfter=${result.liveApplyAfter})`);
+      }
+      if (result.mountedAfter !== expectMountedAfter || result.toolCount !== (expectMountedAfter ? EXPECTED_TOOL_COUNT : 0)) {
+        throw new Error(`lifecycle ${action} live state is mounted=${result.mountedAfter}, tools=${result.toolCount}, expected mounted=${expectMountedAfter}, tools=${expectMountedAfter ? EXPECTED_TOOL_COUNT : 0}`);
       }
     }
   }
@@ -1316,7 +1339,10 @@ async function main() {
   });
   if (upgraded.code !== 0) throw new Error(`dsh plugin add (upgrade) failed: ${upgraded.output.split('\n').slice(-8).join('\n')}`);
   if (installedBundleVersion() !== upgradeVersion) throw new Error(`upgrade left version ${installedBundleVersion()}`);
-  const upgradedLifecycle = await bootProbe('lifecycle-after-upgrade', path.join(PROBES, 'lifecycle-probe.mjs'), { EVOLUTION_LIFECYCLE_ACTION: 'verify' });
+  const upgradedLifecycle = await bootProbe('lifecycle-after-upgrade', path.join(PROBES, 'lifecycle-probe.mjs'), {
+    EVOLUTION_LIFECYCLE_ACTION: 'verify',
+    EVOLUTION_LIFECYCLE_HMR: options.noHmr ? 'disabled' : 'enabled',
+  });
   record('host-after-upgrade', {
     ok: Boolean(upgradedLifecycle.result) && upgradedLifecycle.result.toolCount === EXPECTED_TOOL_COUNT && upgradedLifecycle.result.memoryUnchanged === true,
     result: upgradedLifecycle.result,
@@ -1334,7 +1360,10 @@ async function main() {
   });
   if (rolledBack.code !== 0) throw new Error(`dsh plugin add (rollback) failed: ${rolledBack.output.split('\n').slice(-8).join('\n')}`);
   if (installedBundleVersion() !== manifest.version) throw new Error(`rollback left version ${installedBundleVersion()}`);
-  const rolledBackLifecycle = await bootProbe('lifecycle-after-rollback', path.join(PROBES, 'lifecycle-probe.mjs'), { EVOLUTION_LIFECYCLE_ACTION: 'verify' });
+  const rolledBackLifecycle = await bootProbe('lifecycle-after-rollback', path.join(PROBES, 'lifecycle-probe.mjs'), {
+    EVOLUTION_LIFECYCLE_ACTION: 'verify',
+    EVOLUTION_LIFECYCLE_HMR: options.noHmr ? 'disabled' : 'enabled',
+  });
   record('host-after-rollback', {
     ok: Boolean(rolledBackLifecycle.result) && rolledBackLifecycle.result.toolCount === EXPECTED_TOOL_COUNT && rolledBackLifecycle.result.memoryUnchanged === true,
     result: rolledBackLifecycle.result,

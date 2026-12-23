@@ -1,42 +1,32 @@
 /**
  * Acceptance probe: the official pluginManager enable/disable lifecycle.
  *
- * The probe asserts the live-vs-selected semantics itself: `applied` must
- * change the mounted service and the registered tool count immediately, while
- * `restart-required` must only change the saved selection. Evolution user data
- * must be byte-identical before and after every action.
+ * The probe asserts the live-vs-selected semantics itself: in HMR-enabled mode
+ * `applied` must change the mounted service and the registered tool count
+ * immediately and atomically, while with HMR disabled (`--no-hmr`)
+ * `restart-required` must change only the saved selection, keep
+ * `restartReason: 'no-hmr'`, and leave the live tree unchanged. Evolution user
+ * data must be byte-identical before and after every action.
  *
- * `restart-required` does not mean "the live tree did not change" in general:
- * the host reads the capability that decides a live application (`ctx.get('hmr')`)
- * more than once per call. `PluginManager.change()` snapshots it into
- * `application` before the profile write, while `configure()` and `reload()`
- * re-read it after that write to decide whether the change is applied live. The
- * HMR service becomes available only when its asynchronous init completes, so a
- * call that starts while the host is still starting up can straddle the
- * transition: the report is a snapshot older than the reload decision, and the
- * change is applied live even though the report says `restart-required`.
+ * HMR readiness is part of the acceptance boundary. The host reads
+ * `ctx.get('hmr')` more than once per profile change: `PluginManager.change()`
+ * snapshots it into `application` before the profile write, `configure()` reads
+ * it to choose `runExclusive()` or a direct call, and `reload()` reads it again
+ * to decide whether to call `Hmr.reconcileProfile()`. The HMR service appears
+ * only when its asynchronous init completes, so a change issued in that window
+ * can run `configure()` outside `runExclusive()` and then reach
+ * `reconcileProfile()`, whose official guard rejects with `HMR profile
+ * reconciliation must run inside runExclusive`. The probe therefore waits,
+ * with a bounded timeout, for the host HMR capability to be ready before any
+ * action in HMR-enabled mode, and fails explicitly if it never becomes ready.
+ * The action is still issued once; the wait is not a retry.
  *
- * The probe therefore records the capability immediately before and after the
- * call and derives the expected live tree from the capability the reload
- * decision used:
- *
- *   - capability unchanged across the call → the host read one value for the
- *     report and for the reload, so the report must match it exactly and the
- *     live tree must follow the report;
- *   - capability changed during the call → the report may be the older snapshot,
- *     so the outcome is ambiguous in exactly one direction per report value
- *     (see `outcomeIsAmbiguous` below); every other combination still has to
- *     reach the tree the report promises, and the switch must always be atomic
- *     (the service and the tool surface agree on one state).
- *
- * This is not a retry and adds no delay: the action is issued once, at the same
- * moment as before.
- *
- * With the `hmr` row disabled (the supported configuration for a host where a
- * profile change must wait for a restart) the capability is absent before and
- * after the call, so the report is never ambiguous: it must be
- * `restart-required` with `restartReason: 'no-hmr'`, and the live tree must stay
- * at the pre-call state until the harness restarts the host.
+ * `EVOLUTION_LIFECYCLE_HMR` is the explicit mode passed by the acceptance
+ * harness: `enabled` (default) or `disabled`. With `disabled` the host
+ * intentionally has no HMR service (the `--no-hmr` deployment shape), so the
+ * probe never waits for HMR and instead requires `restart-required` /
+ * `no-hmr` with an unchanged live tree. `EVOLUTION_LIFECYCLE_HMR_WAIT_MS`
+ * optionally overrides the bounded wait (used by the probe's own tests).
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -48,6 +38,8 @@ import { readToolCatalogue } from '../../../lib/cordis-compat.js';
 const EVOLUTION_TOOL_COUNT = 12;
 /** The host service whose availability decides a live profile application. */
 const LIVE_APPLY_SERVICE = 'hmr';
+/** Bounded wait for the host's asynchronous HMR init. */
+const HMR_READY_TIMEOUT_MS = 30000;
 
 export const inject = ['pluginManager', 'tools'];
 
@@ -74,8 +66,30 @@ export function apply(ctx) {
   /** Whether the host can apply a profile change to the live tree right now. */
   const liveApplyAvailable = () => ctx.get(LIVE_APPLY_SERVICE) !== undefined;
 
+  async function waitForHmrReady(action, waitMs) {
+    const deadline = Date.now() + waitMs;
+    while (!liveApplyAvailable() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    if (!liveApplyAvailable()) {
+      throw new Error(`${action}: host HMR capability (${LIVE_APPLY_SERVICE}) was not ready within ${waitMs} ms; refusing to change the profile before HMR readiness`);
+    }
+  }
+
   async function run() {
     const action = process.env.EVOLUTION_LIFECYCLE_ACTION || 'verify';
+    const hmrMode = process.env.EVOLUTION_LIFECYCLE_HMR || 'enabled';
+    if (!['enabled', 'disabled'].includes(hmrMode)) {
+      throw new Error(`unknown EVOLUTION_LIFECYCLE_HMR mode ${hmrMode}`);
+    }
+    const rawWait = process.env.EVOLUTION_LIFECYCLE_HMR_WAIT_MS;
+    const waitMs = rawWait === undefined || rawWait === ''
+      ? HMR_READY_TIMEOUT_MS
+      : Number(rawWait);
+    if (hmrMode === 'enabled' && (!Number.isFinite(waitMs) || waitMs <= 0)) {
+      throw new Error(`invalid EVOLUTION_LIFECYCLE_HMR_WAIT_MS ${rawWait}`);
+    }
+
     const expectMountedBefore = action !== 'enable' && action !== 'reinstall';
     const expectSelectedAfter = action !== 'disable' && action !== 'uninstall';
 
@@ -89,15 +103,56 @@ export function apply(ctx) {
       throw new Error(`${action}: startup state wrong (${format(liveState())})`);
     }
 
-    const before = await memorySha();
+    // HMR-enabled mode must not change the profile while the host's HMR
+    // capability is still initializing. `--no-hmr` intentionally has no such
+    // capability and must not wait for one.
+    if (hmrMode === 'enabled') await waitForHmrReady(action, waitMs);
+
     const liveApplyBefore = liveApplyAvailable();
+    if (hmrMode === 'enabled' && !liveApplyBefore) {
+      throw new Error(`${action}: host HMR capability (${LIVE_APPLY_SERVICE}) was not available before the action`);
+    }
+    if (hmrMode === 'disabled' && liveApplyBefore) {
+      throw new Error(`${action}: host HMR capability is available although this run disabled HMR`);
+    }
+
+    const before = await memorySha();
     let result = { application: 'applied', changed: false };
     if (action === 'disable') result = await ctx.pluginManager.setBundleEnabled('dsh-evolution', false);
     else if (action === 'enable') result = await ctx.pluginManager.setBundleEnabled('dsh-evolution', true);
     else if (action === 'verify') result = { application: 'applied', changed: false };
     else throw new Error(`unknown lifecycle action ${action}`);
-    if (!['applied', 'restart-required'].includes(result.application)) throw new Error(`${action} failed: ${JSON.stringify(result)}`);
     const liveApplyAfter = liveApplyAvailable();
+
+    if (action !== 'verify') {
+      if (!['applied', 'restart-required'].includes(result.application)) {
+        throw new Error(`${action} failed: ${JSON.stringify(result)}`);
+      }
+      if (hmrMode === 'enabled' && !liveApplyAfter) {
+        throw new Error(`${action}: host HMR capability disappeared during the call (live apply was true -> false)`);
+      }
+      if (hmrMode === 'disabled' && liveApplyAfter) {
+        throw new Error(`${action}: host HMR capability appeared during the call although this run disabled HMR`);
+      }
+      if (hmrMode === 'enabled' && result.application !== 'applied') {
+        throw new Error(`${action}: host reported application=${result.application} although live apply was available for the whole call`);
+      }
+      if (hmrMode === 'disabled') {
+        if (result.application !== 'restart-required') {
+          throw new Error(`${action}: host reported application=${result.application} although live apply was unavailable for the whole call`);
+        }
+        if (result.restartReason !== 'no-hmr') {
+          throw new Error(`${action}: host reported restartReason=${result.restartReason ?? null}, expected no-hmr`);
+        }
+      }
+    } else {
+      if (hmrMode === 'enabled' && !liveApplyAfter) {
+        throw new Error(`${action}: host HMR capability disappeared during the call (live apply was true -> false)`);
+      }
+      if (hmrMode === 'disabled' && liveApplyAfter) {
+        throw new Error(`${action}: host HMR capability appeared during the call although this run disabled HMR`);
+      }
+    }
 
     const selected = (await ctx.pluginManager.listBundles()).some((bundle) => bundle.name === 'dsh-evolution' && bundle.enabled);
     if (selected !== expectSelectedAfter) throw new Error(`${action}: saved selection is ${selected}, expected ${expectSelectedAfter}`);
@@ -110,33 +165,9 @@ export function apply(ctx) {
     if (action === 'verify') {
       if (!matches(liveBefore)) throw new Error(`verify: live state is ${format(observed)}, expected ${format(liveBefore)}`);
     } else {
-      // Only one combination per report value is ambiguous, because the report is
-      // the *earlier* read: `applied` says the snapshot already saw live apply, so
-      // the reload decision (read later, inside the operation body the host runs
-      // either way) must have seen it too — unless the capability disappeared
-      // during the call. `restart-required` says the snapshot did not see it, and
-      // the reload may have seen it when the capability appeared during the call.
-      const outcomeIsAmbiguous = result.application === 'applied'
-        ? liveApplyBefore && !liveApplyAfter
-        : !liveApplyBefore && liveApplyAfter;
-      if (outcomeIsAmbiguous) {
-        // The switch must still be all-or-nothing: the service and the tool
-        // surface agree on the pre-call state or on the selected one.
-        if (!matches(liveBefore) && !matches(liveSelected)) {
-          throw new Error(`${action}: live state is ${format(observed)}, neither the pre-call ${format(liveBefore)} nor the selected ${format(liveSelected)} state (live apply changed during the call: ${liveApplyBefore} -> ${liveApplyAfter})`);
-        }
-      } else {
-        if (liveApplyBefore === liveApplyAfter) {
-          // One stable capability value for the report and for the reload.
-          const expectedApplication = liveApplyAfter ? 'applied' : 'restart-required';
-          if (result.application !== expectedApplication) {
-            throw new Error(`${action}: host reported application=${result.application} although live apply was ${liveApplyAfter ? 'available' : 'unavailable'} for the whole call`);
-          }
-        }
-        const expected = result.application === 'applied' ? liveSelected : liveBefore;
-        if (!matches(expected)) {
-          throw new Error(`${action}: application=${result.application} but live state is ${format(observed)}, expected ${format(expected)}`);
-        }
+      const expected = result.application === 'applied' ? liveSelected : liveBefore;
+      if (!matches(expected)) {
+        throw new Error(`${action}: application=${result.application} but live state is ${format(observed)}, expected ${format(expected)}`);
       }
     }
     const after = await memorySha();
@@ -152,9 +183,9 @@ export function apply(ctx) {
       selected,
       toolCount: observed.tools,
       memoryUnchanged: true,
-      // The host's live-vs-selected decision input, recorded so a run that
-      // straddles its activation is visible in the evidence instead of looking
-      // like a plain `restart-required`.
+      // The mode and the host's live-apply capability around the call are
+      // recorded so a wrong deployment shape is visible in the evidence.
+      hmrMode,
       liveApplyBefore,
       liveApplyAfter,
     };
