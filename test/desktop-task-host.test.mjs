@@ -20,6 +20,7 @@ import {
   candidateSourceDigest,
   createTaskState,
   mintTaskId,
+  readJson,
   taskChannelPaths,
   transitionTaskState,
   writeJson,
@@ -96,6 +97,15 @@ function workloadPlanFor() {
   return plan;
 }
 
+function customWorkloadPlan(controlTool) {
+  const plan = workloadPlanFor();
+  plan.plan.verification.workload.steps = [
+    { name: 'official_stats', candidateName: plan.tool, role: 'target', arguments: { text: 'abc' }, resultPath: ['characters'], expected: 3 },
+    { name: controlTool, role: 'control', arguments: { text: 'abc' }, expected: { characters: 3, lines: 1 } },
+  ];
+  return plan;
+}
+
 function workloadDescriptorInput(verification) {
   return {
     targetTool: verification.targetTool,
@@ -131,10 +141,13 @@ function publicWorkloadObligation(normalized) {
 }
 
 function statsTool(calls, name) {
-  return { execute: async (args) => {
-    if (calls) calls.push({ tool: name, arguments: structuredClone(args) });
-    return { characters: args.text.length, lines: args.text.split('\n').length };
-  } };
+  return {
+    isConcurrencySafe: () => true,
+    execute: async (args) => {
+      if (calls) calls.push({ tool: name, arguments: structuredClone(args) });
+      return { characters: args.text.length, lines: args.text.split('\n').length };
+    },
+  };
 }
 
 function expectedWorkloadObservationCalls(planValue) {
@@ -2752,19 +2765,26 @@ test('Desktop workload mounts the official preset, executes baseline before Tria
   } });
   let mounted = false;
   const toolCalls = [];
-  kernel.tools.set('official_stats', { execute: async (args) => {
-    toolCalls.push({ tool: 'official_stats', arguments: structuredClone(args) });
-    return { characters: args.text.length, lines: args.text.split('\n').length };
-  } });
+  kernel.tools.set('official_stats', {
+    isConcurrencySafe: () => true,
+    execute: async (args) => {
+      toolCalls.push({ tool: 'official_stats', arguments: structuredClone(args) });
+      return { characters: args.text.length, lines: args.text.split('\n').length };
+    },
+  });
   const ctx = fakeCtx(kernel, plan);
   const originalGet = ctx.tools.get.bind(ctx.tools);
   ctx.tools.get = (name) => {
     const tool = originalGet(name);
     if (!tool) return tool;
-    return { execute: async (args, exec) => {
+    const wrapped = { execute: async (args, exec) => {
       if (name === plan.tool) toolCalls.push({ tool: name, arguments: structuredClone(args) });
       return tool.execute(args, exec);
     } };
+    if (typeof tool.isConcurrencySafe === 'function') {
+      wrapped.isConcurrencySafe = (args) => tool.isConcurrencySafe(args);
+    }
+    return wrapped;
   };
   const scoped = {};
   ctx.get = (name) => name === 'agentPresets' ? {
@@ -5227,4 +5247,180 @@ test('A: missing, corrupt or mismatched replayed request keeps the repair worklo
     const after = await fsp.readFile(inboxFile).catch(() => null);
     assert.deepEqual(after, before, `${mode}: the durable request bytes were not rewritten`);
   }
+});
+
+test('a restarted workload replay refuses an existing tool without a proven concurrency-safety contract', async (t) => {
+  for (const mode of ['missing-method', 'returns-false']) {
+    const home = temporary(t);
+    const toolName = `unsafe_control_${mode.replace('-', '_')}`;
+    const plan = customWorkloadPlan(toolName);
+    const taskId = mintTaskId();
+    const normalized = normalizeCanaryVerification({ workload: workloadDescriptorInput(plan.plan.verification), observations: 2 });
+    assert.ok(normalized && normalized.kind === 'candidate-workload');
+    const kernel = fakeKernel();
+    kernel.state.candidateVisible = true;
+    kernel.state.workloadObligation = { bindingDigest: normalized.bindingDigest, requiredObservations: 2 };
+    const toolCalls = [];
+    const customTool = {
+      ...(mode === 'returns-false' ? { isConcurrencySafe: () => false } : {}),
+      execute: async (args) => { toolCalls.push({ tool: toolName, arguments: structuredClone(args) }); return { characters: args.text.length, lines: args.text.split('\n').length }; },
+    };
+    const ctx = candidateCtx(kernel, plan, toolCalls);
+    const baseGet = ctx.tools.get;
+    ctx.tools.get = (name, agent) => name === toolName ? customTool : baseGet(name, agent);
+    await writeRecoveryTask(home, taskId, plan.plan, 'canary-observing', {
+      kernel: publicWorkloadObligation(normalized),
+      workload: normalized.descriptor,
+      observations: 2,
+    });
+    const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+    stopHost(t, host);
+    assert.deepEqual(await host.internals.recoverPreviousTasks(), [taskId], mode);
+    const state = await waitForState(home, taskId, (value) => value.phase === 'interrupted');
+    assert.equal(toolCalls.some((entry) => entry.tool === toolName), false, `${mode}: an unproven tool is never executed`);
+    const observations = kernel.calls.filter((row) => row.name === 'evolution_canary_observe');
+    assert.equal(observations.length, 1, mode);
+    assert.equal(observations[0].args.metricRegression, true, mode);
+    assert.equal(state.error.code, 'E_DESKTOP_HOST_LOST', mode);
+  }
+});
+
+test('a restarted workload replay runs an existing tool only after isConcurrencySafe proves true', async (t) => {
+  const home = temporary(t);
+  const toolName = 'proven_safe_control';
+  const plan = customWorkloadPlan(toolName);
+  const taskId = mintTaskId();
+  const normalized = normalizeCanaryVerification({ workload: workloadDescriptorInput(plan.plan.verification), observations: 2 });
+  assert.ok(normalized && normalized.kind === 'candidate-workload');
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  kernel.state.candidateVisible = true;
+  kernel.state.workloadObligation = { bindingDigest: normalized.bindingDigest, requiredObservations: 2 };
+  const toolCalls = [];
+  const safeTool = {
+    isConcurrencySafe: (args) => args.text === 'abc',
+    execute: async (args) => { toolCalls.push({ tool: toolName, arguments: structuredClone(args) }); return { characters: args.text.length, lines: args.text.split('\n').length }; },
+  };
+  const ctx = candidateCtx(kernel, plan, toolCalls);
+  const baseGet = ctx.tools.get;
+  ctx.tools.get = (name, agent) => name === toolName ? safeTool : baseGet(name, agent);
+  await writeRecoveryTask(home, taskId, plan.plan, 'canary-observing', {
+    kernel: publicWorkloadObligation(normalized),
+    workload: normalized.descriptor,
+    observations: 2,
+  });
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, host);
+  assert.deepEqual(await host.internals.recoverPreviousTasks(), [taskId]);
+  const state = await waitForState(home, taskId, (value) => value.phase === 'stable');
+  assert.equal(state.error, null);
+  const controlCalls = toolCalls.filter((entry) => entry.tool === toolName);
+  assert.equal(controlCalls.length, plan.plan.verification.workload.repetitions * 2,
+    'each observation runs every declared repetition after the definition proves safe');
+  assert.ok(controlCalls.every((entry) => entry.arguments.text === 'abc'));
+});
+
+test('a live workload regression refuses an existing tool without isConcurrencySafe and never calls it', async (t) => {
+  const home = temporary(t);
+  const toolName = 'live_unsafe_control';
+  const plan = customWorkloadPlan(toolName);
+  const kernel = fakeKernel({ facts: factsWriter(home) });
+  kernel.tools.set('evolution_probe', { execute: async (args) => {
+    kernel.calls.push({ name: 'evolution_probe', args });
+    return { scenarioId: 'paired-stats', scenarioDigest: 'sha256:paired', comparison: { benefit: true, workload: { sufficient: true } } };
+  } });
+  const toolCalls = [];
+  const customTool = { execute: async (args) => { toolCalls.push({ tool: toolName, arguments: structuredClone(args) }); return { characters: args.text.length, lines: args.text.split('\n').length }; } };
+  const ctx = candidateCtx(kernel, plan, toolCalls);
+  const baseGet = ctx.tools.get;
+  ctx.tools.get = (name, agent) => name === toolName ? customTool : baseGet(name, agent);
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+  stopHost(t, host);
+  const taskId = await submit(home, plan);
+  await host.start();
+  await approveWhenWaiting(home, taskId);
+  const failed = await waitForState(home, taskId, (value) => value.phase === 'failed');
+  assert.equal(failed.error.code, 'E_DESKTOP_CANARY_REGRESSION');
+  assert.equal(toolCalls.some((entry) => entry.tool === toolName), false, 'the unsafe tool definition is never executed');
+  const regressions = kernel.calls.filter((row) => row.name === 'evolution_canary_observe' && row.args.metricRegression === true);
+  assert.equal(regressions.length, 1);
+});
+
+test('forbidden official write, shell and runtime-inspection tools are refused on live and recovery paths', async (t) => {
+  for (const toolName of ['str_replace_editor', 'pwsh', 'cordis_inspect', 'cordis_inspect_list', 'terminal_open', 'team_task_list', 'document_render', 'office_render', 'create_worktree', 'user_terminal_read']) {
+    for (const mode of ['live', 'recovery']) {
+      const home = temporary(t);
+      const plan = customWorkloadPlan(toolName);
+      const calls = [];
+      const forbiddenTool = {
+        isConcurrencySafe: () => true,
+        execute: async () => { calls.push(toolName); return { characters: 3, lines: 1 }; },
+      };
+      if (mode === 'live') {
+        const kernel = fakeKernel();
+        const ctx = fakeCtx(kernel, plan, { [toolName]: forbiddenTool });
+        const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 10, approvalPollMs: 10, approvalTimeoutMs: 5000, settlePollMs: 1, settleSamples: 4, settleMaxPolls: 20 });
+        stopHost(t, host);
+        const taskId = await submit(home, plan);
+        await host.start();
+        const failed = await waitForState(home, taskId, (value) => value.phase === 'failed');
+        assert.equal(failed.error.code, 'E_DESKTOP_TASK_INVALID', `${toolName}/${mode}`);
+        assert.deepEqual(calls, [], `${toolName}/${mode}: a forbidden tool must never execute`);
+        continue;
+      }
+      const taskId = mintTaskId();
+      const valid = workloadPlanFor();
+      const normalized = normalizeCanaryVerification({ workload: workloadDescriptorInput(valid.plan.verification), observations: 2 });
+      assert.ok(normalized && normalized.kind === 'candidate-workload');
+      const kernel = fakeKernel();
+      kernel.state.candidateVisible = true;
+      kernel.state.workloadObligation = { bindingDigest: normalized.bindingDigest, requiredObservations: 2 };
+      const ctx = fakeCtx(kernel, plan, { [toolName]: forbiddenTool });
+      const baseGet = ctx.tools.get;
+      ctx.tools.get = (name) => name === plan.tool ? { execute: async () => ({ characters: 3, lines: 1 }) } : baseGet(name);
+      await writeRecoveryTask(home, taskId, plan.plan, 'canary-observing', {
+        kernel: publicWorkloadObligation(normalized),
+        workload: normalized.descriptor,
+        observations: 2,
+      });
+      const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+      stopHost(t, host);
+      assert.deepEqual(await host.internals.recoverPreviousTasks(), [], `${toolName}/${mode}: the invalid request is not replayed`);
+      assert.deepEqual(calls, [], `${toolName}/${mode}: a forbidden tool must never execute`);
+      const state = await readJson(path.join(taskChannelPaths(home).state, `${taskId}.json`));
+      assert.equal(state.phase, 'canary-observing', `${toolName}/${mode}: the unproven request stays pending without execution`);
+    }
+  }
+});
+
+
+test('C: host workload preflight rejects a forbidden descriptor even when request validation is bypassed', async (t) => {
+  const home = temporary(t);
+  const plan = workloadPlanFor();
+  const kernel = fakeKernel();
+  const calls = [];
+  const forbiddenTool = {
+    isConcurrencySafe: () => true,
+    execute: async (args) => { calls.push({ tool: 'office_render', arguments: structuredClone(args) }); return { ok: true }; },
+  };
+  const ctx = fakeCtx(kernel, plan, { office_render: forbiddenTool });
+  const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, host);
+  const descriptor = {
+    targetTool: plan.tool,
+    samples: [],
+    repetitions: 1,
+    steps: [{ name: 'office_render', role: 'control', arguments: { path: '/tmp/x' }, expected: { ok: true } }],
+  };
+  await assert.rejects(
+    () => host.internals.runCandidateVerification({ id: 'desktop-task-direct' }, descriptor, 'direct-host', true),
+    (error) => error?.code === 'E_DESKTOP_WORKLOAD_TOOL_FORBIDDEN',
+  );
+  assert.deepEqual(calls, [], 'the host second-line preflight must reject before calling a forbidden tool');
+  await assert.rejects(
+    () => host.internals.runCandidateVerification({ id: 'desktop-task-direct' }, {
+      targetTool: 'office_render', samples: [{ label: 's', arguments: {}, expected: null }], steps: [],
+    }, 'direct-host', false),
+    (error) => error?.code === 'E_DESKTOP_SAMPLE_TOOL',
+  );
+  assert.deepEqual(calls, [], 'the host sample path must reject a forbidden target tool before calling it');
 });

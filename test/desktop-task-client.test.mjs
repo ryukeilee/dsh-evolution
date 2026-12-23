@@ -25,6 +25,8 @@ import { consumerStateDocument, sha256 } from '../lib/promoted-sharing.js';
 import { USAGE_PROJECTION_COVERAGE, writeUsageProjection } from '../lib/capability-usage.js';
 import { evolutionPackageVersion } from '../lib/self-evolution-review.js';
 import { resolveEvolutionPaths } from '../lib/evolution-paths.js';
+import { EvolutionMemory } from '../lib/orchestrator.js';
+import { normalizeStoredMemoryEntries } from '../lib/evolution-memory-file.js';
 import {
   PROTOCOL_VERSION,
   SCHEMA_VERSION,
@@ -2356,4 +2358,101 @@ test('L: confirm requires a legal non-empty unique requestedTargetProfiles scope
     assert.equal(await readJson(path.join(taskChannelPaths(home).approvals, `${taskId}.json`)), null,
       `${label}: no approval may be written`);
   }
+});
+
+test('R: ACP audit ignores duplicate-key and non-preserving failure memory without rewriting bytes', async (t) => {
+  const home = await tempHome(t);
+  const memoryDir = path.join(home, 'storages', 'evolution');
+  const memoryPath = path.join(memoryDir, 'evolution-memory.json');
+  await fs.mkdir(memoryDir, { recursive: true });
+  const { tool } = mount(home);
+  const cases = [
+    ['duplicate-key', '{"schema":1,"entries":[{"signature":"sig-dup","problem":"first","problem":"second","result":{"category":"tool-failure"},"experiment":{"target":"tool:dup"},"count":9,"lastSeenAt":"2026-01-01T00:00:00.000Z"}]}'],
+    ['overflow-number', '{"schema":1,"entries":[{"signature":"sig-overflow","problem":"tool read","result":{"category":"tool-failure"},"experiment":{"target":"tool:read"},"count":1e999,"lastSeenAt":"2026-01-01T00:00:00.000Z"}]}'],
+    ['negative-zero', '{"schema":1,"entries":[{"signature":"sig-zero","problem":"tool read","result":{"category":"tool-failure"},"experiment":{"target":"tool:read"},"count":-0,"lastSeenAt":"2026-01-01T00:00:00.000Z"}]}'],
+  ];
+  for (const [name, content] of cases) {
+    await fs.writeFile(memoryPath, content);
+    const before = await fs.readFile(memoryPath);
+    const result = await tool.execute({ action: 'audit' }, {});
+    assert.equal(result.ok, true, name);
+    assert.equal(result.experience.selected, null, name);
+    assert.equal(result.experience.candidates.length, 0, name);
+    assert.equal(result.experience.sources.failureMemory, 0, name);
+    assert.equal((await fs.readFile(memoryPath)).equals(before), true, `${name}: bytes stay untouched`);
+    assert.deepEqual((await fs.readdir(memoryDir)).filter((entry) => entry.includes('quarantine')), [],
+      `${name}: ACP audit never quarantines local memory`);
+  }
+});
+
+test('R: ACP audit deduplicates by signature, keeps the newest 200 records and derives missing signatures like Desktop', async (t) => {
+  const home = await tempHome(t);
+  const memoryDir = path.join(home, 'storages', 'evolution');
+  const memoryPath = path.join(memoryDir, 'evolution-memory.json');
+  await fs.mkdir(memoryDir, { recursive: true });
+  const { tool } = mount(home);
+
+  // One stale record plus 205 recent records: retention must keep the newest
+  // 200 and drop the stale one before the planner sees the facts.
+  const entries = [{
+    signature: 'sig-old', problem: 'dropped history', experiment: { target: 'tool:old' },
+    result: { category: 'tool-failure' }, count: 99, lastSeenAt: '2000-01-01T00:00:00.000Z',
+  }];
+  const base = Date.parse('2026-01-01T00:00:00.000Z');
+  for (let index = 0; index < 205; index += 1) {
+    entries.push({
+      signature: `sig-${index}`, problem: 'tool read', experiment: { target: 'tool:read' },
+      result: { category: 'tool-failure' }, count: 1, lastSeenAt: new Date(base + index).toISOString(),
+    });
+  }
+  await fs.writeFile(memoryPath, JSON.stringify({ schema: 1, entries }));
+  const retentionBytes = await fs.readFile(memoryPath);
+  const retention = await tool.execute({ action: 'audit' }, {});
+  assert.equal(retention.ok, true);
+  assert.equal(retention.experience.sources.failureMemory, 200, 'only the newest 200 records are kept');
+  assert.equal(retention.experience.selected?.problemKey, 'tool read');
+  assert.equal(retention.experience.selected?.occurrences, 200, 'the stale 99-count record was dropped');
+  assert.equal((await fs.readFile(memoryPath)).equals(retentionBytes), true);
+  assert.deepEqual((await fs.readdir(memoryDir)).filter((entry) => entry.includes('quarantine')), []);
+
+  // Duplicate signatures collapse to the latest lastSeenAt even when it is
+  // earlier in the file and the older copy appears last.
+  const duplicateEntries = [
+    {
+      signature: 'sig-shared', problem: 'tool read', experiment: { target: 'tool:read' },
+      result: { category: 'tool-failure' }, count: 9, lastSeenAt: '2026-02-02T00:00:00.000Z',
+    },
+    {
+      signature: 'sig-shared', problem: 'tool read', experiment: { target: 'tool:read' },
+      result: { category: 'tool-failure' }, count: 1, lastSeenAt: '2026-02-01T00:00:00.000Z',
+    },
+  ];
+  await fs.writeFile(memoryPath, JSON.stringify({ schema: 1, entries: duplicateEntries }));
+  const deduped = await tool.execute({ action: 'audit' }, {});
+  assert.equal(deduped.experience.sources.failureMemory, 1);
+  assert.equal(deduped.experience.selected?.problemKey, 'tool read');
+  assert.equal(deduped.experience.selected?.occurrences, 9, 'the newest duplicate signature wins');
+
+  // A valid file with a missing signature derives the same identity in the
+  // Desktop loader and the ACP audit, and both report the same facts.
+  const missingSignatureEntry = {
+    problem: 'tool read', experiment: { target: 'tool:read' },
+    result: { category: 'tool-failure' }, count: 5, lastSeenAt: '2026-03-01T00:00:00.000Z',
+  };
+  const text = `${JSON.stringify({ schema: 1, entries: [missingSignatureEntry] })}\n`;
+  await fs.writeFile(memoryPath, text);
+  const desktop = new EvolutionMemory({ file: memoryPath });
+  assert.equal(desktop.quarantine, null);
+  const desktopEntries = desktop.snapshot().entries;
+  const normalized = normalizeStoredMemoryEntries(JSON.parse(text));
+  assert.equal(desktopEntries.length, 1);
+  assert.equal(typeof desktopEntries[0].signature, 'string');
+  assert.ok(desktopEntries[0].signature.length > 0);
+  assert.equal(normalized[0].signature, desktopEntries[0].signature,
+    'ACP derives the same missing signature as Desktop load');
+  const derived = await tool.execute({ action: 'audit' }, {});
+  assert.equal(derived.experience.sources.failureMemory, 1);
+  assert.equal(derived.experience.selected?.problemKey, 'tool read');
+  assert.equal(derived.experience.selected?.occurrences, 5);
+  assert.equal(await fs.readFile(memoryPath, 'utf8'), text, 'the valid memory file stays byte-identical');
 });

@@ -823,14 +823,34 @@ test('C: workload steps and target tools that write, shell or drive the kernel a
   };
   assert.equal(withWorkload('text_stats', 'text_stats').ok, true,
     'a normal custom candidate tool is not caught by the write/shell policy');
+  // The official `read_image` tool is read-only and therefore stays allowed
+  // like `read`/`glob`/`grep`; the host still requires its definition to prove
+  // concurrency safety before executing it.
+  const readImage = validRequest();
+  readImage.plan.verification.targetTool = 'read_image';
+  for (const sample of readImage.plan.verification.samples) sample.tool = 'read_image';
+  readImage.plan.verification.workload = {
+    kind: 'workflow', id: 'wf-read-image', repetitions: 1,
+    steps: [{ name: 'read_image', candidateName: 'read_image', role: 'target', arguments: {}, expected: null }],
+  };
+  assert.equal(validateTaskRequest(readImage).ok, true);
   for (const forbidden of ['bash', 'shell', 'exec', 'write', 'edit', 'apply_patch', 'run_code',
+    'str_replace_editor', 'str_replace_custom', 'pwsh', 'powershell',
+    'cordis_inspect', 'cordis_inspect_list', 'cordis_inspect_query', 'cordis_define', 'cordis_run',
+    'terminal', 'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list',
+    'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update', 'wait_agent', 'spawn_teammate',
+    'document_render', 'document_convert', 'document_recalculate',
+    'office_render', 'office_convert', 'office_recalculate',
+    'create_worktree', 'enter_worktree', 'exit_worktree',
+    'user_terminal_list', 'user_terminal_read',
+    'load_workspace_dependencies', 'lsp', 'run_code_diagnose', 'run_code_preflight',
     'evolution_measure', 'subagent', 'web_search', 'session_trace', 'plugin_manager']) {
     const result = withWorkload(forbidden, forbidden);
     assert.equal(result.ok, false, `${forbidden} must be rejected`);
     assert.ok(result.issues.some((issue) => /workload|must not|invalid/.test(issue)),
       `${forbidden}: ${result.issues.join('; ')}`);
   }
-  for (const forbidden of ['bash', 'write', 'evolution_trial', 'run_code', 'subagent', 'session_trace']) {
+  for (const forbidden of ['bash', 'write', 'str_replace_editor', 'pwsh', 'powershell', 'cordis_inspect', 'cordis_inspect_list', 'terminal_open', 'team_task_list', 'document_render', 'office_render', 'create_worktree', 'user_terminal_read', 'evolution_trial', 'run_code', 'subagent', 'session_trace']) {
     const request = validRequest();
     request.plan.verification.targetTool = forbidden;
     request.plan.verification.samples[0].tool = forbidden;
