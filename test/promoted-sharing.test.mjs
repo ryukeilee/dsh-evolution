@@ -558,7 +558,7 @@ test('consumerActivationRows discards malformed rows and keeps shaped activation
 // 第二份实现：在可读的 0.3.0-rc.1 宿主上返回 false，在会抛错的 `schemas()`
 // 宿主上返回 true。现在它复用 `lib/cordis-compat.js` 的唯一读取器。
 test('toolsRegistry is the one catalogue reader, not a pinned method name', () => {
-  const includeCapabilities = { entryResolver: true, treeAwait: true, liveRootEntries: true };
+  const includeCapabilities = { entryResolver: true, treeAwait: true, refresh: true, liveRootEntries: true };
   const fiber = { state: 'active', uid: 'u', inject: {}, inertia: null, store: {} };
   const caps = (ctx) => probeSharedCapabilities({ ctx, includeCapabilities });
 

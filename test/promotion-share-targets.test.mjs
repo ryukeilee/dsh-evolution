@@ -154,7 +154,7 @@ test('a stable promotion with approval publishes once and only after the canary 
     presetDir: paths.presetDir, pluginRoot, compositionPath: paths.compositionPath, evolutionPath: paths.evolutionPath,
     archiveDir: paths.archiveDir, promotionStateDir: paths.promotionStateDir, promotionLockPath: paths.promotionLockPath,
     eventBridgePath: paths.eventBridgePath, eventBridgeKey: paths.eventBridgeKey,
-    promotionRuntime: { ...unitPromotionRuntime(), capabilities: { entryResolver: true, treeAwait: true, liveRootEntries: true } },
+    promotionRuntime: { ...unitPromotionRuntime(), capabilities: { entryResolver: true, treeAwait: true, refresh: true, liveRootEntries: true } },
   });
   const sharedPaths = { dataRoot: paths.presetDir, pluginRoot };
   const before = await orchestrator.publishCrossEntryPlugin(record, null);
@@ -217,7 +217,7 @@ test('startup reconciliation republishes durable stable approvals through the ke
   };
   const result = await reconcileSharedPromotions({
     ctx, presetDir: paths.presetDir, pluginRoot: paths.pluginRoot, archiveDir: paths.archiveDir,
-    promotionRuntime: { ...unitPromotionRuntime(), capabilities: { entryResolver: true, treeAwait: true, liveRootEntries: true } },
+    promotionRuntime: { ...unitPromotionRuntime(), capabilities: { entryResolver: true, treeAwait: true, refresh: true, liveRootEntries: true } },
   });
   assert.equal(result.status, 'ok');
   assert.deepEqual(result.published.map((row) => row.id), [rowId]);
@@ -263,7 +263,7 @@ test('stable journal recovery keeps the approved scope and the verified publicat
   const newerHost = { ...HOST, dsh: '0.2.9-rc.9', cordis: '4.9.0', include: '1.9.0', node: 'v26.0.0' };
   const result = await reconcileSharedPromotions({ ctx: { get: (name) => name === 'profileContext' ? { name: 'desktop' } : name === 'pluginPackages' ? { packageOf: () => ({ version: '0.2.9-rc.9' }) } : undefined, fiber: { state: 2, uid: 1, inject: {}, inertia: undefined, store: {}, await: async () => {} } },
     presetDir: paths.presetDir, pluginRoot: paths.pluginRoot, archiveDir: paths.archiveDir,
-    promotionRuntime: { ...unitPromotionRuntime(), capabilities: { entryResolver: true, treeAwait: true, liveRootEntries: true } } });
+    promotionRuntime: { ...unitPromotionRuntime(), capabilities: { entryResolver: true, treeAwait: true, refresh: true, liveRootEntries: true } } });
   assert.equal(result.status, 'ok');
   assert.deepEqual(result.published.map((row) => row.id), [durable.rowId]);
   const index = await readSharedIndex({ dataRoot: paths.presetDir, pluginRoot: paths.pluginRoot });
@@ -298,7 +298,7 @@ test('a live publication without a verified identity stays Desktop-only', async 
   const orchestrator = new EvolutionOrchestrator(ctx, {
     presetDir: paths.presetDir, pluginRoot: paths.pluginRoot, archiveDir: paths.archiveDir,
     eventBridgePath: paths.eventBridgePath, eventBridgeKey: paths.eventBridgeKey,
-    promotionRuntime: { ...unitPromotionRuntime(), capabilities: { entryResolver: true, treeAwait: true, liveRootEntries: true } },
+    promotionRuntime: { ...unitPromotionRuntime(), capabilities: { entryResolver: true, treeAwait: true, refresh: true, liveRootEntries: true } },
   });
   const shared = await orchestrator.publishCrossEntryPlugin(record, null);
   assert.equal(shared.status, 'failed');

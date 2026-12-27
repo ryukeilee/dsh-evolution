@@ -49,14 +49,17 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Install the Include 1.1.0 compat fixture
         # The unit suite loads the real `@deepseek-ai/cordis-plugin-include` from
-        # two isolated install prefixes, because the two releases cannot share
-        # one tree: 1.1.0 needs cordis ~4.1.0 and 1.2.0 needs ~4.2.0, so a single
-        # prefix is an ERESOLVE conflict. Each prefix is its own `npm ci` so a
-        # failure names the version; the step is unconditional because the tests
-        # below require the fixture (`EVOLUTION_INCLUDE_FIXTURES=required`).
+        # three isolated install prefixes, because the releases cannot share
+        # one tree: 1.1.0 needs cordis ~4.1.0, 1.2.0 needs ~4.2.0 and 1.3.0
+        # needs ~4.3.0 with loader ~1.3.0, so a single prefix is an ERESOLVE
+        # conflict. Each prefix is its own `npm ci` so a failure names the
+        # version; the step is unconditional because the tests below require the
+        # fixtures (`EVOLUTION_INCLUDE_FIXTURES=required`).
         run: npm ci --prefix test/fixtures/include-compat/1.1.0 --ignore-scripts
       - name: Install the Include 1.2.0 compat fixture
         run: npm ci --prefix test/fixtures/include-compat/1.2.0 --ignore-scripts
+      - name: Install the Include 1.3.0 compat fixture
+        run: npm ci --prefix test/fixtures/include-compat/1.3.0 --ignore-scripts
       - name: Unit tests
         # `required` turns a missing fixture into a failure. Without it the four
         # real-package cases ("the old named import must not link on 1.2.0"
@@ -175,7 +178,10 @@ jobs:
         # runtime) on top of the same acceptance steps. `0.3.0-rc.4` keeps that
         # contract probe and adds the Bash optional-description step (omitted
         # and provided descriptions execute through the official tool
-        # pipeline).
+        # pipeline). `0.4.0-rc.1` keeps that boundary, proves the removed
+        # workflow tool is absent, and adds the custom preset / tool
+        # registration probe over the shipped fixture preset; its host module
+        # generation is Cordis 4.3.0 / Include 1.3.0 / loader 1.3.0.
         #
         # `node` is per host and defaults to `22.19.0` (the lowest Node this
         # bundle's own `engines` accepts). A host may override it when the host
@@ -187,7 +193,7 @@ jobs:
         # same floor; `0.3.0-rc.3` and `0.3.0-rc.4` declare it too. This is not an upstream
         # defect claim and it does not relax any check: the acceptance steps are
         # identical, only the Node the job runs on changes.
-        host: ['0.2.0-rc.2', '0.2.1-alpha.1', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4']
+        host: ['0.2.0-rc.2', '0.2.1-alpha.1', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.1']
         include:
           - host: '0.2.2-rc.1'
             acceptance_args: '--no-hmr --experience-evolution'
@@ -215,6 +221,12 @@ jobs:
           - host: '0.3.0-rc.4'
             acceptance_args: '--no-hmr --experience-evolution'
             # Same host engine floor as `0.3.0-rc.1` (^24.22.3 || >=26.13.1).
+            node: '24.x'
+          - host: '0.4.0-rc.1'
+            acceptance_args: '--no-hmr --experience-evolution'
+            # Same host engine floor as `0.3.0-rc.1` (^24.22.3 || >=26.13.1);
+            # the session-boundary probe additionally runs on this host and a
+            # second boot proves the custom preset/tool-registration contract.
             node: '24.x'
     steps:
       - uses: actions/checkout@v7

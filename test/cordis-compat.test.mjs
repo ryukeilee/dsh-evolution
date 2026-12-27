@@ -261,7 +261,7 @@ test('every recorded surface is classified and its class matches the shipped pac
   class Provider extends Service { constructor(c) { super(c, 'provider'); } }
   await ctx.plugin(Provider).await();
   const { probes, unavailable, advisoryUnavailable } = probeSurfaces(ctx, {
-    promotionRuntime: { capabilities: { entryResolver: true, treeAwait: true, liveRootEntries: true, entryYamlCodec: INCLUDE_ENTRY_YAML_CODEC.PARSE_ENTRY_YAML } },
+    promotionRuntime: { capabilities: { entryResolver: true, treeAwait: true, refresh: true, liveRootEntries: true, entryYamlCodec: INCLUDE_ENTRY_YAML_CODEC.PARSE_ENTRY_YAML } },
   });
 
   assert.equal(probes.length, recordedSurfaces().length);
@@ -320,7 +320,7 @@ test('every recorded surface is classified and its class matches the shipped pac
 test('a host that dropped a replaced private surface still reports it as satisfied', async () => {
   const ctx = new Context();
   Object.defineProperty(ctx.reflect, '_getImpl', { value: undefined, configurable: true });
-  const extra = { promotionRuntime: { capabilities: { entryResolver: true, treeAwait: true, liveRootEntries: true, entryYamlCodec: INCLUDE_ENTRY_YAML_CODEC.PARSE_ENTRY_YAML } } };
+  const extra = { promotionRuntime: { capabilities: { entryResolver: true, treeAwait: true, refresh: true, liveRootEntries: true, entryYamlCodec: INCLUDE_ENTRY_YAML_CODEC.PARSE_ENTRY_YAML } } };
   const { probes } = probeSurfaces(ctx, extra);
   const impl = probes.find((probe) => probe.api.includes('_getImpl'));
   assert.equal(impl.ok, true, 'the documented replacement must satisfy the surface on its own');
@@ -336,7 +336,7 @@ test('a host that dropped a replaced private surface still reports it as satisfi
   assert.deepEqual(strippedProbes.publicReplacements, [
     { api: 'ctx.reflect._getImpl() (service implementations)', replacement: 'ctx.reflect.store + Context.isolate' },
     {
-      api: 'official Include instance state (root.data, entry resolution, entry.fiber/options/disabled)',
+      api: 'official Include instance state (root.data, entry resolution, refresh(), entry.fiber/options/disabled)',
       replacement: 'EntryTree.resolve(rowId) instead of EntryTree.store[rowId]',
     },
   ]);
@@ -857,7 +857,7 @@ test('the entry-YAML codec binding is recorded at mount and reported by the surf
   const extra = (codec) => ({
     promotionRuntime: {
       capabilities: {
-        entryResolver: true, treeAwait: true, liveRootEntries: true,
+        entryResolver: true, treeAwait: true, refresh: true, liveRootEntries: true,
         ...(codec === undefined ? {} : { entryYamlCodec: codec }),
       },
     },
@@ -895,6 +895,38 @@ test('the entry-YAML codec binding is recorded at mount and reported by the surf
     .probes.find((probe) => probe.api.includes('entry-YAML codec'));
   assert.equal(live.ok, true);
   assert.equal(live.resolution.includes(`(${runtime.capabilities.entryYamlCodec})`), true);
+});
+
+test('the EventOptions listener surface is probed and object options are honored', async () => {
+  const ctx = new Context();
+  const probe = probeSurfaces(ctx).probes.find((entry) => entry.api.includes('ctx.on()/ctx.once()'));
+  assert.ok(probe, 'the listener registration surface must be recorded');
+  assert.equal(probe.kind, SURFACE_PUBLIC);
+  assert.equal(probe.owner, '@deepseek-ai/cordis');
+  assert.equal(probe.required, true);
+  assert.equal(probe.ok, true);
+
+  const order = [];
+  ctx.on('compat/probe-event', () => order.push('normal'));
+  ctx.on('compat/probe-event', () => order.push('prepend'), { prepend: true });
+  ctx.emit('compat/probe-event');
+  assert.deepEqual(order, ['prepend', 'normal'], 'Cordis 4.3 EventOptions object ordering must work');
+
+  let hits = 0;
+  ctx.once('compat/probe-once', () => { hits += 1; }, { global: true });
+  ctx.emit('compat/probe-once');
+  ctx.emit('compat/probe-once');
+  assert.equal(hits, 1, 'once() with EventOptions must dispose after its first delivery');
+});
+
+test('the Include state surface requires the refresh() commit seam', () => {
+  const ctx = new Context();
+  const stateProbe = (capabilities) => probeSurfaces(ctx, { promotionRuntime: { capabilities } })
+    .probes.find((entry) => entry.api.includes('Include instance state'));
+  const base = { entryResolver: true, treeAwait: true, liveRootEntries: true };
+  assert.equal(stateProbe(base).ok, false, 'a mount that cannot prove refresh() must not satisfy the Include surface');
+  assert.equal(stateProbe({ ...base, refresh: true }).ok, true);
+  assert.match(stateProbe({ ...base, refresh: true }).resolution, /refresh/);
 });
 
 test('the doctor CLI starts with no host package resolvable', async () => {
@@ -959,7 +991,7 @@ test('the promoted Include mount resolves and verifies through the documented lo
     ? INCLUDE_ENTRY_YAML_CODEC.PARSE_ENTRY_YAML
     : INCLUDE_ENTRY_YAML_CODEC.ENTRY_LIST_SCHEMA;
   assert.deepEqual(runtime.capabilities, {
-    entryResolver: true, treeAwait: true, liveRootEntries: true, entryYamlCodec: expectedIncludeCodec,
+    entryResolver: true, treeAwait: true, refresh: true, liveRootEntries: true, entryYamlCodec: expectedIncludeCodec,
   });
   assert.deepEqual(await runtime.verify(rowId, moduleUrl), { officialInclude: true, active: true });
   assert.deepEqual(await runtime.health(rowId, moduleUrl), { componentHealth: 'active', dependenciesPresent: true });

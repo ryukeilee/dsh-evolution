@@ -183,3 +183,8 @@ ACP 需要新 session，Web 需要重启入口（沙箱里用同一条 `dsh --pr
 ## DSH 0.3.0-rc.4 提示
 
 `0.3.0-rc.4` 的模块代际与 `0.3.0-rc.3` 相同（Cordis `4.2.1`、Include `1.2.1`、loader `1.2.1`，`js-yaml` 满足 `^4.3.2`），只改变内置 `bash` 工具执行时允许省略 `description`（schema 仍要求）与客户端 terminal-card 展示，不改变本插件记录的宿主身份判定、兼容性或撤销流程。已有 stable 记录若在升级后显示 `pending-revalidation`（例如 DSH 精确版本发生变化），仍按上面的隔离取证、人工审阅与显式采纳流程处理，不在正式 home 上试写；`bash` 属宿主内置工具，本 bundle 不调用、包装或覆盖它，只让宿主行为透传。真实 Desktop 与 T3 默认持久 ACP 的本机验收及既有六插件逐项证据属于本机私有验收，私有记录不得写入本仓库。
+
+
+## DSH 0.4.0-rc.1 提示
+
+`0.4.0-rc.1` 解析出 Cordis `4.3.0`、Include `1.3.0`、loader `1.3.0`、`dsh-tools` / `dsh-cordis-host-runner` `0.4.0-rc.1`，`js-yaml` `4.3.3` 满足 `^4.2.0`；宿主自身声明 `engines.node: ^24.22.3 || >=26.13.1`。它移除旧 PTC 执行器与工作流包（`dsh-tool-executor-ptc`、`dsh-workflow-ptc`、`dsh-tool-workflow` 及其 `workflow` 工具 / `workflowEngine`），官方 PTC 根为 `@deepseek-ai/dsh-tool-registry-ptc`（只保留 `scoped-repl` 模式）。本 bundle 精确追加 `0.4.0-rc.1`、Include `1.3.0` 与 Cordis `~4.3.0`，保持 `engines`、持久化 schema、12 个工具及参数、授权来源与八项门禁不变；`lib/cordis-compat.js` / `lib/promotion-include.js` / `lib/promoted-sharing.js` 记录并探测 Cordis 4.3 `EventOptions` 与 Include `refresh()`。已有 stable 记录若在升级后显示 `pending-revalidation`，仍按上面的隔离取证、人工审阅与显式采纳流程处理，不在正式 home 上试写；真实 Desktop/ACP 本机验收与私有证据仍留在仓库外，本仓库只记录隔离宿主验收 `docs/evidence/dsh-0.4.0-rc.1.json`。

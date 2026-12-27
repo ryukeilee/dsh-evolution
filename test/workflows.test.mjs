@@ -163,8 +163,8 @@ test('CI runs the unit tests, the package checks and both supported hosts', () =
   const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
   const declared = manifest.peerDependencies['@deepseek-ai/dsh'].split('||').map((value) => value.trim());
   assert.deepEqual([...jobs['host-acceptance'].strategy.matrix.host].sort(), [...declared].sort());
-  assert.equal(declared.length, 12, 'the matrix covers all twelve exact hosts including DSH 0.3.0-rc.3 and 0.3.0-rc.4');
-  for (const host of ['0.3.0-rc.3', '0.3.0-rc.4']) {
+  assert.equal(declared.length, 13, 'the matrix covers all thirteen exact hosts including DSH 0.3.0-rc.3, 0.3.0-rc.4 and 0.4.0-rc.1');
+  for (const host of ['0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.1']) {
     const row = matrixRows(jobs['host-acceptance']).find((entry) => entry.host === host);
     assert.equal(row?.acceptance_args, '--no-hmr --experience-evolution');
     assert.equal(row?.node, '24.x');
@@ -194,7 +194,7 @@ test('every host acceptance entry runs on a Node the host itself declares', () =
   const rows = matrixRows(job);
   const byHost = new Map(rows.map((row) => [row.host, row]));
   const DEFAULT_NODE = '22.19.0';
-  const HIGHER_FLOOR_HOSTS = ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4'];
+  const HIGHER_FLOOR_HOSTS = ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.1'];
   const nodeOf = (host) => byHost.get(host)?.node ?? DEFAULT_NODE;
 
   assert.deepEqual([...byHost.keys()].sort(), [...job.strategy.matrix.host].sort(),
@@ -232,10 +232,11 @@ test('the unit test job provisions both official-Include fixtures and requires t
   const lockfile = stepAt((step) => String(step.run).trim() === 'npm ci --ignore-scripts', 'the lockfile install');
   const unitTests = stepAt((step) => String(step.run).trim() === 'npm test', 'the unit suite');
 
-  // One step per prefix: the two releases cannot share a tree (1.1.0 wants
-  // cordis ~4.1.0, 1.2.0 wants ~4.2.0, which is an ERESOLVE conflict), and a
-  // separate step is what names the version when one fails to install.
-  const fixtures = ['1.1.0', '1.2.0'].map((version) => {
+  // One step per prefix: the releases cannot share a tree (1.1.0 wants
+  // cordis ~4.1.0, 1.2.0 wants ~4.2.0 and 1.3.0 wants ~4.3.0 + loader ~1.3.0,
+  // which is an ERESOLVE conflict), and a separate step is what names the
+  // version when one fails to install.
+  const fixtures = ['1.1.0', '1.2.0', '1.3.0'].map((version) => {
     const prefix = `--prefix test/fixtures/include-compat/${version}`;
     const index = stepAt((step) => String(step.run).includes(prefix), `the Include ${version} fixture`);
     const run = String(steps[index].run);

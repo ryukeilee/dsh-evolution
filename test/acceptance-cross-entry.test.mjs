@@ -46,14 +46,15 @@ test('run-host-acceptance documents --cross-entry and refuses it on older hosts'
   assert.match(refused.stderr, /refusing to run: --cross-entry/);
 });
 
-test('run-host-acceptance admits the rc.3 and rc.4 hosts to the experience-evolution and cross-entry capability gates', () => {
-  // The gate is a capability allow-list, not a version rank: 0.3.0-rc.3 and
-  // 0.3.0-rc.4 have the official batch executor and Include consumer and run
-  // the session-boundary contract probe (rc.4 adds the Bash description
-  // step). They must pass both guards and fail only later because this
+test('run-host-acceptance admits the rc.3, rc.4 and 0.4.0-rc.1 hosts to the experience-evolution and cross-entry capability gates', () => {
+  // The gate is a capability allow-list, not a version rank: 0.3.0-rc.3,
+  // 0.3.0-rc.4 and 0.4.0-rc.1 have the official batch executor and Include
+  // consumer and run the session-boundary contract probe (rc.4 adds the Bash
+  // description step, 0.4.0-rc.1 adds the removed-workflow and custom-preset
+  // checks). They must pass both guards and fail only later because this
   // invocation names no tarball.
   const missing = path.join(os.tmpdir(), `dsh-rc3-gate-missing-${process.pid}.tgz`);
-  for (const host of ['0.3.0-rc.3', '0.3.0-rc.4']) {
+  for (const host of ['0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.1']) {
     for (const flag of ['--experience-evolution', '--cross-entry']) {
       const admitted = runNode([runHost, '--host', host, flag, '--tarball', missing]);
       assert.equal(admitted.status, 2, `${host} ${flag}: ${admitted.stdout}${admitted.stderr}`);
@@ -63,9 +64,9 @@ test('run-host-acceptance admits the rc.3 and rc.4 hosts to the experience-evolu
   }
 });
 
-test('run-host-acceptance runs the rc.3 contract probe on rc.3 and rc.4, adding the rc.4 Bash step only', () => {
+test('run-host-acceptance runs the rc.3 contract probe on rc.3, rc.4 and 0.4.0-rc.1, with host-specific extras only', () => {
   const source = fs.readFileSync(runHost, 'utf8');
-  assert.match(source, /const RC3_CONTRACT_HOSTS = Object\.freeze\(\['0\.3\.0-rc\.3', '0\.3\.0-rc\.4'\]\)/);
+  assert.match(source, /const RC3_CONTRACT_HOSTS = Object\.freeze\(\['0\.3\.0-rc\.3', '0\.3\.0-rc\.4', '0\.4\.0-rc\.1'\]\)/);
   assert.match(source, /if \(RC3_CONTRACT_HOSTS\.includes\(options\.host\)\)/);
   assert.match(source, /path\.join\(PROBES, 'rc3-contract-probe\.mjs'\)/);
   assert.match(source, /EVOLUTION_ACCEPTANCE_HOST: options\.host/);
@@ -76,10 +77,29 @@ test('run-host-acceptance runs the rc.3 contract probe on rc.3 and rc.4, adding 
   assert.equal(fs.existsSync(probePath), true);
   const probe = fs.readFileSync(probePath, 'utf8');
   assert.match(probe, /const BASH_DESCRIPTION_FIXTURE = 'evolution-rc4-bash-description-fixture'/);
+  assert.match(probe, /const O4_HOST = '0\.4\.0-rc\.1'/);
   assert.match(probe, /host === RC4_HOST \? await bashDescription\(\) : null/);
-  assert.match(probe, /omittedDescription/);
   assert.match(probe, /providedDescription/);
   assert.match(probe, /exitCode/);
+  assert.match(probe, /removedWorkflow/);
+  assert.match(probe, /engineAbsent/);
+
+  // The 0.4.0 custom preset/tool registration fixture and probe: shipped
+  // fixture uses the official registry package and no removed package names.
+  assert.match(source, /record\('o4-custom-preset-tool-registration'/);
+  assert.match(source, /options\.host === '0\.4\.0-rc\.1'/);
+  assert.match(source, /self-evolution-preset\.cordis\.patch\.yml/);
+  assert.equal(fs.existsSync(path.join(acceptance, 'probes', 'o4-preset-probe.mjs')), true);
+  const fixture = fs.readFileSync(path.join(acceptance, 'fixtures', 'self-evolution-preset.cordis.patch.yml'), 'utf8');
+  assert.match(fixture, /name: '@deepseek-ai\/dsh-tool-registry-ptc'/);
+  for (const removed of ['dsh-tool-executor-ptc', 'dsh-workflow-ptc', 'dsh-tool-workflow']) {
+    assert.equal(fixture.includes(removed), false, `the 0.4.0 preset fixture still names removed package ${removed}`);
+  }
+  const o4Probe = fs.readFileSync(path.join(acceptance, 'probes', 'o4-preset-probe.mjs'), 'utf8');
+  assert.match(o4Probe, /ctx\.tools\.register\(registeredTool\)/);
+  assert.match(o4Probe, /ctx\.agentPresets\.mount\(agentCtx, preset\)/);
+  assert.match(o4Probe, /ptcKernelCallProgram/);
+  assert.match(o4Probe, /CUSTOM_TOOL/);
 });
 
 test('the Desktop acceptance runs live, duplicate and restarted app on the same isolated Electron profile', () => {
@@ -116,7 +136,7 @@ test('existing acceptance call sites keep the original bootProbe form', () => {
   assert.match(source, /bootProbe\(`promotion-\$\{command\}`, promotionFile, \{/);
   assert.match(source, /bootProbe\(`experience-evolution-\$\{phase\}`, probeFile, \{/);
   // Extra overlay rows and alternate profiles are an additive option object.
-  assert.match(source, /function bootProbe\(name, probeFile, extraEnv = \{\}, \{ profile = 'web', rows = \[\], awaitExit = false \} = \{\}\)/);
+  assert.match(source, /function bootProbe\(name, probeFile, extraEnv = \{\}, \{ profile = 'web', rows = \[\], awaitExit = false, patchText = '' \} = \{\}\)/);
 });
 
 test('the publish and consumer probes share the marker vocabulary and the approval scope', () => {

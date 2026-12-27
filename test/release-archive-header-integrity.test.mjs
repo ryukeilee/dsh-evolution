@@ -446,7 +446,7 @@ function snapshot(dir) {
 
 /** The committed release set, hashed so a test can prove it was not written to. */
 function committedReleaseSnapshot() {
-  return Object.fromEntries(['manifest.json', FILENAME, 'SHA256SUMS'].map((name) => {
+  return Object.fromEntries(['manifest.json', pinned.filename, 'SHA256SUMS'].map((name) => {
     const file = path.join(REPO_ROOT, 'release', name);
     const stat = fs.lstatSync(file);
     return [name, stat.isFile() ? sha256Of(fs.readFileSync(file)) : `not-a-file:${stat.mode}`];

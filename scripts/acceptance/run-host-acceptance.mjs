@@ -29,7 +29,7 @@
  *      consumers mount it without the Evolution kernel: restart, incompatible
  *      plugin isolation, tampered source, operator revocation, simulated host
  *      upgrade/revalidation, and a real headless ACP consumer boot
- *  11. (on DSH 0.3.0-rc.3 / 0.3.0-rc.4) the rc.3 session-boundary contract: a
+ *  11. (on DSH 0.3.0-rc.3 / 0.3.0-rc.4 / 0.4.0-rc.1) the rc.3 session-boundary contract: a
  *      Standard session sees and executes the plugin tools, the built-in Chat
  *      session offers only web_search/web_fetch and rejects Evolution/run_code
  *      through the official pipeline, and the default persistent-in-memory
@@ -37,7 +37,11 @@
  *      transport, retained state, a rejected top-level return, and recovery
  *      after a failed nested tool call. On 0.3.0-rc.4 the same probe also
  *      runs the built-in Bash tool once with an omitted description and once
- *      with a provided description, requiring both calls to succeed.
+ *      with a provided description, requiring both calls to succeed. On
+ *      0.4.0-rc.1 the probe also proves the removed workflow tool is absent and
+ *      a separate boot loads the shipped custom preset fixture, registers a
+ *      tool through ctx.tools.register() and runs it through the official
+ *      tool-registry-ptc root.
  *  12. final doctor
  *
  * Usage:
@@ -93,18 +97,18 @@ const EXPECTED_TOOL_COUNT = 12;
  * substitute for it.
  */
 const EXPERIENCE_EVOLUTION_HOSTS = Object.freeze([
-  '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4',
+  '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.1',
 ]);
 const EXPERIENCE_EVOLUTION_PHASES = ['seed', 'invalid', 'restart', 'regression'];
 
 /**
  * Hosts whose session boundary exposes the rc.3 Standard/Chat preset split and
  * the built-in default scoped-REPL PTC preset; rc.4 additionally accepts the
- * built-in Bash tool with an omitted or provided description. The probe
- * asserts the host capability at runtime instead of relying on this list as a
- * substitute.
+ * built-in Bash tool with an omitted or provided description, and 0.4.0-rc.1
+ * keeps that boundary while removing the workflow tool. The probe asserts the
+ * host capability at runtime instead of relying on this list as a substitute.
  */
-const RC3_CONTRACT_HOSTS = Object.freeze(['0.3.0-rc.3', '0.3.0-rc.4']);
+const RC3_CONTRACT_HOSTS = Object.freeze(['0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.1']);
 
 function parseArgs(argv) {
   const options = { keep: false, timeoutMs: 180000, noHmr: false, experienceEvolution: false, crossEntry: false };
@@ -380,7 +384,7 @@ function runCli(args) {
  * rows (for example disabling the kernel row to boot a consumer-only entry) and
  * an alternate profile without changing any earlier step.
  */
-function bootProbe(name, probeFile, extraEnv = {}, { profile = 'web', rows = [], awaitExit = false } = {}) {
+function bootProbe(name, probeFile, extraEnv = {}, { profile = 'web', rows = [], awaitExit = false, patchText = '' } = {}) {
   const patchFile = path.join(work, `${name}.patch.yml`);
   // `--no-hmr` addresses the base bundle's `hmr` row in the official overlay
   // form ("id-targeted config overrides, disables, and insert lists"). It is the
@@ -391,7 +395,7 @@ function bootProbe(name, probeFile, extraEnv = {}, { profile = 'web', rows = [],
   const extraRows = rows
     .map((row) => `- id: ${row.id}\n  disabled: ${row.disabled === true}\n`)
     .join('');
-  fs.writeFileSync(patchFile, `${hmrRow}${extraRows}- insert:\n    - id: evolution-acceptance-${name}\n      name: '${pathToFileURL(probeFile).href}'\n`);
+  fs.writeFileSync(patchFile, `${hmrRow}${extraRows}${patchText}${patchText === '' ? '' : '\n'}- insert:\n    - id: evolution-acceptance-${name}\n      name: '${pathToFileURL(probeFile).href}'\n`);
   return new Promise((resolve) => {
     const child = fork(
       cliPath(),
@@ -1309,6 +1313,28 @@ async function main() {
       ptc: ptcContract,
       ...(bashContract ? { bashDescription: bashContract } : {}),
     };
+  }
+
+  // 7a2. On DSH 0.4.0-rc.1, prove the custom preset and tool-registration
+  //      contract against the shipped fixture preset: the fixture declares a
+  //      custom preset through the official AgentPreset package, registers a
+  //      live tool through ctx.tools.register(), and runs both through the
+  //      official tool-registry-ptc root. The removed workflow tool must stay
+  //      absent from the live runtime.
+  if (options.host === '0.4.0-rc.1') {
+    const fixturePatch = fs.readFileSync(path.join(HERE, 'fixtures', 'self-evolution-preset.cordis.patch.yml'), 'utf8');
+    const outcome = await bootProbe('o4-custom-preset', path.join(PROBES, 'o4-preset-probe.mjs'), {
+      EVOLUTION_ACCEPTANCE_CWD: work,
+    }, { patchText: fixturePatch });
+    const customPresetContract = outcome.result;
+    record('o4-custom-preset-tool-registration', {
+      ok: !outcome.error && Boolean(customPresetContract?.ok),
+      result: customPresetContract,
+      error: outcome.error,
+    });
+    if (outcome.error) throw new Error(`0.4.0 custom preset probe failed: ${outcome.error}`);
+    if (!customPresetContract?.ok) throw new Error(`0.4.0 custom preset/tool registration contract failed: ${JSON.stringify(customPresetContract)}`);
+    evidence.hostContract = { ...(evidence.hostContract ?? {}), customPreset: customPresetContract };
   }
 
   // 7b. the README upgrade and rollback flows, exercised for real: install a

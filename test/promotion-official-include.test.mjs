@@ -115,17 +115,18 @@ test('harness-defined tools promote with the runner sandbox helpers and register
 //
 // `@deepseek-ai/cordis-plugin-include` renamed its entry-YAML surface: `<= 1.1.0`
 // exports the js-yaml `entryListSchema` and no parse/serialize function, while
-// `1.2.0` removed `entryListSchema` and exports `parseEntryYaml()` /
-// `stringifyEntryYaml()`. Both versions cannot share one npm tree (1.1.0
-// requires cordis ~4.1.0, 1.2.0 requires ~4.2.0), so each lives in its own
-// install prefix under `test/fixtures/include-compat/`. The tests below import
-// those installed packages by their real entry file; nothing is mocked.
+// `1.2.0` and `1.3.0` removed `entryListSchema` and export `parseEntryYaml()` /
+// `stringifyEntryYaml()`. The releases cannot share one npm tree (1.1.0
+// requires cordis ~4.1.0, 1.2.0 requires ~4.2.0, 1.3.0 requires ~4.3.0 and
+// loader ~1.3.0), so each lives in its own install prefix under
+// `test/fixtures/include-compat/`. The tests below import those installed
+// packages by their real entry file; nothing is mocked.
 // ---------------------------------------------------------------------------
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.dirname(here);
 const fixtureRoot = path.join(here, 'fixtures', 'include-compat');
-const INCLUDE_FIXTURE_VERSIONS = ['1.1.0', '1.2.0'];
+const INCLUDE_FIXTURE_VERSIONS = ['1.1.0', '1.2.0', '1.3.0'];
 const installCommand = (version) => `npm ci --prefix test/fixtures/include-compat/${version}`;
 const fixturesRequired = process.env.EVOLUTION_INCLUDE_FIXTURES === 'required';
 
@@ -189,6 +190,11 @@ const officialCodecTests = {
     binding: 'parseEntryYaml()/stringifyEntryYaml()',
     surface: { entryListSchema: 'undefined', parseEntryYaml: 'function', stringifyEntryYaml: 'function', entryYamlErrorPosition: 'function' },
   },
+  '1.3.0': {
+    codec: '1.2',
+    binding: 'parseEntryYaml()/stringifyEntryYaml()',
+    surface: { entryListSchema: 'undefined', parseEntryYaml: 'function', stringifyEntryYaml: 'function', entryYamlErrorPosition: 'function' },
+  },
   '1.1.0': {
     codec: '1.1',
     binding: 'entryListSchema + js-yaml load/dump',
@@ -211,9 +217,9 @@ for (const version of INCLUDE_FIXTURE_VERSIONS) {
     // Old code on the new major: the named import of the removed export cannot
     // link. Both the direct entry URL and the bare specifier are checked, since
     // the adapter's source line used the bare one.
-    if (version === '1.2.0') {
+    if (version !== '1.1.0') {
       for (const [label, attempt] of [['direct entry URL', report.directNamedImport], ['bare specifier', report.bareNamedImport]]) {
-        assert.equal(attempt.linked, false, `${label}: importing entryListSchema must not link against 1.2.0`);
+        assert.equal(attempt.linked, false, `${label}: importing entryListSchema must not link against ${version}`);
         assert.equal(attempt.name, 'SyntaxError');
         assert.match(attempt.message, /does not provide an export named 'entryListSchema'/);
       }
@@ -227,6 +233,23 @@ for (const version of INCLUDE_FIXTURE_VERSIONS) {
     // lifecycle loads the row, the `!!js` dialect round-trips, and refresh keeps
     // the live tree equal to the file it validated.
     assert.equal(report.mount.capabilities.entryYamlCodec, expected.codec);
+    assert.equal(report.mount.capabilities.refresh, true, 'the mounted official adapter must detect Include refresh()');
+    if (version === '1.3.0') {
+      // The 0.4.0 module generation: Cordis 4.3 publishes committed/inertia/
+      // signal/task on fibers, accepts an EventOptions object, and normalizes
+      // legacy dot-separated associated service names to the colon spelling.
+      assert.equal(report.cordisSurface.version, '4.3.0');
+      assert.equal(report.cordisSurface.committedOnFiber, true);
+      assert.equal(report.cordisSurface.storeOnFiber, false);
+      assert.equal(report.cordisSurface.inertiaOnFiber, true);
+      assert.equal(report.cordisSurface.signalOnFiber, true);
+      assert.equal(report.cordisSurface.taskOnFiber, true);
+      assert.deepEqual(report.cordisSurface.eventOptionOrder, ['prepend', 'normal']);
+      assert.deepEqual(report.cordisSurface.normalizeServiceName, {
+        legacyDot: 'tools:ptc-only',
+        colon: 'tools:ptc-only',
+      });
+    }
     assert.deepEqual(report.mount.verify, { officialInclude: true, active: true });
     assert.deepEqual(report.mount.expressionRow, { __jsExpr: 'process.env.EVOLUTION_PROBE' });
     assert.deepEqual(report.mount.stringifyRoundTrip, [{ id: 'expression', name: { __jsExpr: 'process.env.EVOLUTION_PROBE' } }]);
@@ -282,13 +305,15 @@ test('a composition written for the 1.1 schema keeps its parsed identity under 1
     { id: 'evolution-promoted-bbbbbbbbbbbb', name: 'file:///tmp/second.js', disabled: true, config: { nested: [1, 'two'] }, expression: { __jsExpr: 'process.env.EVOLUTION_PROBE' } },
   ];
   const legacyCodec = resolveEntryYamlCodec(await includeNamespace('1.1.0'));
-  const modernCodec = resolveEntryYamlCodec(await includeNamespace('1.2.0'));
+  const modern12 = resolveEntryYamlCodec(await includeNamespace('1.2.0'));
+  const modern13 = resolveEntryYamlCodec(await includeNamespace('1.3.0'));
   // A file that the previously shipped adapter would have written.
   const text = legacyCodec.stringify(legacyRows);
   assert.match(text, /!!js process\.env\.EVOLUTION_PROBE/);
   const fromLegacy = legacyCodec.parse(text);
-  const fromModern = modernCodec.parse(text);
+  const fromModern = modern12.parse(text);
   assert.deepEqual(fromModern, fromLegacy, '1.2 must read an existing composition to the same entry list the 1.1 codec produced');
+  assert.deepEqual(modern13.parse(text), fromLegacy, '1.3 must read an existing composition to the same entry list');
   assert.deepEqual(fromModern, legacyRows);
 });
 
@@ -304,13 +329,13 @@ test('each codec fails on non-entry-list documents, broken YAML, unknown tags an
     // our "must be an entry list" refusal and not as a silent empty list.
     assert.throws(() => codec.parse('not: [a, b'), (error) => {
       assert.notEqual(error.message, 'Evolution promoted composition must be an entry list');
-      if (version === '1.2.0') assert.match(String(error?.constructor?.name), /^YAML/, 'the official parser must throw');
+      if (version !== '1.1.0') assert.match(String(error?.constructor?.name), /^YAML/, 'the official parser must throw');
       return true;
     }, `${version}: broken YAML`);
     // 1.2.0 treats warnings — an unknown tag — as a failure. Any fallback to a
     // default schema would accept this row instead of throwing.
     assert.throws(() => codec.parse('- id: a\n  name: !!evolutionUnknown x\n'), (error) => {
-      if (version === '1.2.0') {
+      if (version !== '1.1.0') {
         assert.equal(error?.constructor?.name, 'YAMLWarning', 'the official parser warning must be rethrown as its own failure');
         assert.match(error.message, /Unresolved tag/);
       } else {
@@ -320,7 +345,7 @@ test('each codec fails on non-entry-list documents, broken YAML, unknown tags an
     }, `${version}: unknown tag`);
     // An unresolved alias is a failure on both, with each package's own wording.
     assert.throws(() => codec.parse('- id: *nope\n'), (error) => {
-      assert.match(error.message, version === '1.2.0' ? /Unresolved alias/ : /unidentified alias/);
+      assert.match(error.message, version === '1.1.0' ? /unidentified alias/ : /Unresolved alias/);
       return true;
     }, `${version}: unresolved alias`);
   }
