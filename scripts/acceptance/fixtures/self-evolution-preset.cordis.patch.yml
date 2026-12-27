@@ -109,14 +109,6 @@
                 config:
                   provider: fork
                   toolName: subagent_fork
-              - id: workflow-ptc
-                disabled: true
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                disabled: true
-                name: '@deepseek-ai/dsh-tool-workflow'
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
             # 无人值守：ACP 与 Desktop 都禁用 ask_user_question。ACP 没有回答界面，
@@ -132,10 +124,12 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
-          # 官方 PTC（Programmatic Tool Calling）执行器：预设作用域唯一的执行器，
-          # 由一个 run_code 程序经生成的 TypeScript SDK 调用全部原有工具。
-          - id: tool-executor-ptc
-            name: '@deepseek-ai/dsh-tool-executor-ptc'
+          # 官方 PTC（Programmatic Tool Calling）根注册表：预设作用域唯一的
+          # 执行器入口，由一个 run_code 程序经生成的 TypeScript SDK 调用全部
+          # 原有工具。0.4.0 起官方包名与类型为 dsh-tool-registry-ptc，取代旧
+          # 的 PTC 执行器与工作流包；工作流工具本身在 0.4.0 已移除。
+          - id: tool-registry-ptc
+            name: '@deepseek-ai/dsh-tool-registry-ptc'
             config:
               # 并发安全子调用的并行上限，官方默认 10。它限制并发度，不是总调用
               # 次数；总调用额度仍由 maxSubCallsPerMinute（保持官方默认 1024）决定。

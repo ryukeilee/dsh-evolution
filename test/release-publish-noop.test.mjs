@@ -157,8 +157,9 @@ test('the committed release/ set passes the same inspection', () => {
   const artifact = releaseArtifactPath(pinned);
   const entries = readTarEntries(artifact);
   const problems = inspectPinnedRelease({
+    packageManifest: { ...packageManifest, name: pinned.name, version: pinned.version },
     expected: {
-      filename: FILENAME,
+      filename: pinned.filename,
       sha256: sha256Of(fs.readFileSync(artifact)),
       contentSha256: contentDigestOf(entries),
       entries: entries.length,

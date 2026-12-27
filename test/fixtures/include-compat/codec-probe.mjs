@@ -96,7 +96,39 @@ async function probe() {
   // 3. A real mount over a real composition with this prefix's Cordis, loader
   //    and Include: the codec has to work inside the official lifecycle, not
   //    only in isolation.
-  const { Context } = await import('@deepseek-ai/cordis');
+  const cordisNamespace = await import('@deepseek-ai/cordis');
+  const { Context, Service } = cordisNamespace;
+  // Record the Cordis generation surfaces this bundle relies on: fiber
+  // lifecycle fields (4.3's committed/signal/task beside inertia), EventOptions
+  // object handling, and associated service-name normalization ('.' -> ':').
+  // 1.1.0/1.2.0 fixtures run older Cordis releases, so only report what the
+  // installed package actually exposes.
+  {
+    const cordisProbe = new Context();
+    class ProbeService extends Service { constructor(c) { super(c, 'probeService'); } }
+    const fiber = cordisProbe.plugin(ProbeService);
+    await fiber.await();
+    const order = [];
+    cordisProbe.on('probe/event', () => order.push('normal'));
+    cordisProbe.on('probe/event', () => order.push('prepend'), { prepend: true });
+    cordisProbe.emit('probe/event');
+    const normalize = typeof cordisNamespace.normalizeServiceName === 'function'
+      ? cordisNamespace.normalizeServiceName : null;
+    const cordisManifest = JSON.parse(await fs.readFile(path.join(fixturePrefix, 'node_modules', '@deepseek-ai', 'cordis', 'package.json'), 'utf8'));
+    result.cordisSurface = {
+      version: cordisManifest.version,
+      committedOnFiber: 'committed' in fiber,
+      storeOnFiber: 'store' in fiber,
+      inertiaOnFiber: 'inertia' in fiber,
+      signalOnFiber: 'signal' in fiber,
+      taskOnFiber: typeof fiber.task === 'function',
+      eventOptionOrder: order,
+      normalizeServiceName: normalize === null ? null : {
+        legacyDot: normalize('tools.ptc-only'),
+        colon: normalize('tools:ptc-only'),
+      },
+    };
+  }
   const Loader = (await import('@deepseek-ai/cordis-plugin-loader')).default;
   const root = await fs.mkdtemp(path.join(os.tmpdir(), `include-codec-probe-${version}-`));
   try {

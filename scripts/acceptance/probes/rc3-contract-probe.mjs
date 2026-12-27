@@ -37,6 +37,7 @@ import { readToolCatalogue } from '../../../lib/cordis-compat.js';
 
 const RC3_EVOLUTION_TOOL_COUNT = 12;
 const RC4_HOST = '0.3.0-rc.4';
+const O4_HOST = '0.4.0-rc.1';
 const BASH_DESCRIPTION_FIXTURE = 'evolution-rc4-bash-description-fixture';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -120,6 +121,16 @@ async function runRc3Contract(ctx, { cwd = process.cwd(), host = '' } = {}) {
       }, 'chat-direct-run-code');
       const chatLookupEvolution = ctx.tools.get('evolution_runtime_inspect', chat.agent) === undefined;
       const chatLookupRunCode = ctx.tools.get('run_code', chat.agent) === undefined;
+      // 0.4.0 removed the workflow engine and its `workflow` tool. Prove the
+      // removal did not regress the plugin boundary: no removed tool is visible
+      // or resolvable, and no workflow service leaked into the live context.
+      const removedWorkflow = {
+        visible: !standardVisible.includes('workflow') && !chatVisible.includes('workflow'),
+        lookupUndefined: ctx.tools.get('workflow', standard.agent) === undefined && ctx.tools.get('workflow', chat.agent) === undefined,
+        engineAbsent: ctx.get?.('workflowEngine') === undefined,
+      };
+      const removedWorkflowOk = host !== O4_HOST
+        || (removedWorkflow.visible && removedWorkflow.lookupUndefined && removedWorkflow.engineAbsent);
 
       return {
         ok: standardEvolution.length === RC3_EVOLUTION_TOOL_COUNT
@@ -136,7 +147,9 @@ async function runRc3Contract(ctx, { cwd = process.cwd(), host = '' } = {}) {
           && errorCode(chatDirectEvolution) === 'UNKNOWN_TOOL'
           && chatDirectRunCode.isError === true
           && errorCode(chatDirectRunCode) === 'UNKNOWN_TOOL'
-          && ptcDirectCallRefusal(chatDirectEvolution, 'evolution_runtime_inspect') === null,
+          && ptcDirectCallRefusal(chatDirectEvolution, 'evolution_runtime_inspect') === null
+          && removedWorkflowOk,
+        ...(host === O4_HOST ? { removedWorkflow } : {}),
         standard: {
           visibleCount: standardVisible.length,
           evolutionTools: standardEvolution,

@@ -304,7 +304,7 @@ function fakeIncludeAdapter(config, { fiberFor, omitEntries = new Set() }) {
   };
   load();
   return {
-    capabilities: { entryResolver: true, treeAwait: true, liveRootEntries: true },
+    capabilities: { entryResolver: true, treeAwait: true, refresh: true, liveRootEntries: true },
     async refresh() { load(); },
     resolveEntry(rowId) {
       return entries.get(rowId) ?? null;
@@ -1681,7 +1681,7 @@ test('a first Include refresh failure does not keep the replacement sticky on th
 
   let refreshCalls = 0;
   const failingMount = async () => ({
-    capabilities: { entryResolver: true, treeAwait: true, liveRootEntries: true },
+    capabilities: { entryResolver: true, treeAwait: true, refresh: true, liveRootEntries: true },
     async refresh() {
       refreshCalls += 1;
       throw new Error('Include refresh unavailable');
