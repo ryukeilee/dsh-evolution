@@ -58,6 +58,38 @@ function runtimeFor(paths) {
   });
 }
 
+function runtimeWithRunner(paths) {
+  const ctx = orchestratorContext();
+  const components = [];
+  ctx.registry.values = () => components;
+  let installed = false;
+  ctx.dynamicCordisRunner = {
+    snapshot: () => installed ? [{ pluginId: 'candidate', packages: [] }] : [],
+    define: () => { installed = true; return { pluginId: 'candidate', packageId: 'package' }; },
+    run: async () => ({ ok: true, status: 'active' }),
+    stop: async () => ({ ok: true }),
+    undefine: async () => { installed = false; return { ok: true }; },
+  };
+  return new EvolutionOrchestrator(ctx, {
+    ...paths,
+    eventBridgeKey: KEY,
+    startupDrift: false,
+    eventBridge: { emit: () => ({}) },
+  });
+}
+
+function targetClaimLockDir(paths, target) {
+  return path.join(paths.ownershipDir, sha256(target) + '.json.claim-lock-target.append.lock');
+}
+
+function holdTargetClaimLock(paths, target) {
+  const lockDir = targetClaimLockDir(paths, target);
+  fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(lockDir, 'owner'), JSON.stringify({ token: 'other-writer', pid: process.pid,
+    hostname: os.hostname(), acquiredAt: Date.now() }));
+  return lockDir;
+}
+
 const claimPath = (paths, target) => path.join(paths.ownershipDir, `${sha256(target)}.json`);
 
 function writeClaim(paths, target, claim) {
@@ -415,6 +447,82 @@ test('a foreign-host claim blocks the acquisition and survives it', () => {
     /unsafe parallel experiment conflicts on plugin:foreign \(owned by exp-elsewhere\)/,
   );
   assert.equal(fs.readFileSync(file, 'utf8'), before);
+});
+
+// ---------------------------------------------------------------------------
+// partial multi-target acquisition: a blocked rollback keeps the record
+// ---------------------------------------------------------------------------
+
+async function partialAcquisitionFailure(name, { autonomous = false } = {}) {
+  const { paths } = initializedHome(name);
+  const core = runtimeWithRunner(paths);
+  const first = 'plugin:partial-a';
+  const second = 'plugin:partial-b';
+  writeClaim(paths, second, { schema: 1, target: second, experimentId: 'exp-other', ownerId: 'owner',
+    pid: process.pid, hostname: os.hostname(), acquiredAt: new Date().toISOString() });
+  const exec = { agent: { id: 'owner' }, signal: new AbortController().signal };
+  const proposed = core.propose({
+    why: 'partial acquisition', target: first, targets: { plugins: ['partial-a', 'partial-b'] },
+    impactScope: ['runtime'], successMetrics: ['no lost claim'],
+  }, exec);
+  const record = core.experiments.get(proposed.experimentId);
+  if (autonomous) record.autonomous = { patternKey: 'partial-pattern', strategyFingerprint: 'partial-fingerprint', idPrefix: 'partial' };
+  const original = core.withTargetClaimLock.bind(core);
+  let lockDir = null;
+  // Block the rollback release of the first target after its acquisition
+  // succeeded and the second target refused with a live conflict.
+  core.withTargetClaimLock = (dir, target, act) => {
+    const result = original(dir, target, act);
+    if (target === first && lockDir === null) lockDir = holdTargetClaimLock(paths, first);
+    return result;
+  };
+  await assert.rejects(
+    core.trial({ experimentId: record.id, composition: { name: 'partial', purpose: 'partial rollback', code: { host: 'return {};' } } }, exec),
+    /unsafe parallel experiment conflicts on plugin:partial-b \(owned by exp-other\)/,
+  );
+  assert.equal(record.state, 'proposed');
+  assert.equal(record.targetsAcquired, true, 'an unproven rollback keeps the acquired state');
+  assert.equal(core.targetOwners.get(first), record.id, 'the in-memory target owner survives the failed rollback');
+  assert.equal(JSON.parse(fs.readFileSync(claimPath(paths, first), 'utf8')).experimentId, record.id, 'the on-disk claim survives the failed rollback');
+  return { paths, core, record, exec, first, second, lockDir };
+}
+
+test('a partial target acquisition whose rollback release is blocked keeps the record retryable through cleanup', async () => {
+  const h = await partialAcquisitionFailure('partial-cleanup', { autonomous: true });
+  const retained = await h.core.cleanupAutonomousTrial(h.record.id, h.exec);
+  assert.equal(retained.status, 'not-recovered');
+  assert.equal(h.core.experiments.has(h.record.id), true, 'the record is kept while the release is unproven');
+  assert.equal(h.core.targetOwners.get(h.first), h.record.id);
+  assert.equal(fs.existsSync(claimPath(h.paths, h.first)), true);
+  assert.equal(JSON.parse(fs.readFileSync(claimPath(h.paths, h.second), 'utf8')).experimentId, 'exp-other', 'the other owner is untouched');
+
+  fs.rmSync(h.lockDir, { recursive: true, force: true });
+  const discarded = await h.core.cleanupAutonomousTrial(h.record.id, h.exec);
+  assert.equal(discarded.status, 'discarded');
+  assert.equal(h.core.experiments.has(h.record.id), false);
+  assert.equal(h.core.targetOwners.get(h.first), undefined);
+  assert.equal(fs.existsSync(claimPath(h.paths, h.first)), false);
+
+  const next = h.core.propose({ why: 'after release', target: h.first, impactScope: ['runtime'], successMetrics: ['works'] }, h.exec);
+  const trialed = await h.core.trial({ experimentId: next.experimentId, composition: { name: 'after', purpose: 'release proof', code: { host: 'return {};' } } }, h.exec);
+  assert.equal(trialed.phase, 'trial', 'the released target allows the next Trial');
+  assert.equal(h.core.targetOwners.get(h.first), next.experimentId);
+});
+
+test('proposal pruning keeps a proposed record whose partial acquisition still owns a target', async () => {
+  const h = await partialAcquisitionFailure('partial-prune');
+  // Even without the boolean flag, the live owner entry and claim prove the
+  // target is unreleased, so pruning must not discard the only retry basis.
+  h.record.targetsAcquired = undefined;
+  for (let index = 0; index < 201; index += 1) {
+    const id = `exp-partial-dummy-${index}`;
+    h.core.experiments.set(id, { id, state: 'proposed', ownerId: 'owner', proposalSource: 'explicit', targets: [] });
+  }
+  h.core.pruneProposedExperiments();
+  assert.equal(h.core.experiments.has(h.record.id), true, 'the record holding the partial target is not pruned');
+  assert.ok(h.core.experiments.size <= 200, 'unrelated proposals are still bounded');
+  assert.equal(h.core.targetOwners.get(h.first), h.record.id);
+  assert.equal(fs.existsSync(claimPath(h.paths, h.first)), true);
 });
 
 // ---------------------------------------------------------------------------
