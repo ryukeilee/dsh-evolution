@@ -2,6 +2,7 @@ import { test, assert, summary, registerCleanup } from './helpers.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { orchestratorContext, promotionPaths, unitPromotionRuntime, promotionExperiment, HOST_CODE } from './orchestrator-durability-fixtures.mjs';
 
 const mod = await import('file://' + new URL('../lib/orchestrator.js', import.meta.url).pathname);
@@ -125,14 +126,16 @@ await test('archive(): an interpolated proposal field cannot open a durable evid
   assert(parsed.observations.length === 0, `an interpolated field must not become an observation block (parsed ${JSON.stringify(parsed.observations)})`);
   assert(parsed.recoveryProof?.status === 'unrecovered', `the real recovery proof must win (parsed ${JSON.stringify(parsed.recoveryProof)})`);
   assert(parsed.runtimeRecovered === false, 'a forged proof must not claim a recovered runtime');
-  // The value itself survives, escaped onto the one line it is rendered on.
+  // The value itself survives, escaped onto the one line it is rendered on and
+  // decoded back by the metadata reader.
   const meta = await mod.readArchiveMdMetadata(core.paths.archiveDir, record.id);
-  assert(meta.proposal.why.startsWith('legit reason'), 'the field keeps its text');
-  assert(meta.proposal.why.includes('## Observations'), 'the field keeps the text it contained');
-  assert(!meta.proposal.why.includes('\n'), 'the field is rendered on one line');
+  assert(meta.proposal.why === injectedWhy, 'the field round-trips through readArchiveMdMetadata');
+  const archiveText = fs.readFileSync(path.join(core.paths.archiveDir, `${record.id}.md`), 'utf8');
+  assert(archiveText.split('\n').filter((line) => line === '## Observations').length === 1,
+    'the field is rendered on one line');
 });
 
-await test('renderExperimentArchive: a single-line field stays on one line and re-renders byte-identically', () => {
+await test('renderExperimentArchive: a single-line field stays on one line and re-renders byte-identically', async () => {
   const args = {
     id: 'exp-parse-4', state: 'reverted', reason: 'revert',
     proposal: { owner: 'owner-a', createdAt: '2026-01-01T00:00:00.000Z', why: injectedWhy, target: 'plugin:injected', impactScope: ['runtime'], successMetrics: ['m'] },
@@ -142,12 +145,15 @@ await test('renderExperimentArchive: a single-line field stays on one line and r
   const rendered = mod.renderExperimentArchive(args);
   const lines = rendered.split('\n');
   const whyLine = lines.find((line) => line.startsWith('- why: '));
-  const escaped = whyLine.slice('- why: '.length);
-  assert(!escaped.includes('\n'), 'the field is one line');
-  assert(escaped.includes('## Observations'), 'the field keeps the text it contained');
+  const encoded = whyLine.slice('- why: '.length);
+  assert(!encoded.includes('\n'), 'the field is one line');
+  assert(encoded.includes('## Observations'), 'the field keeps the text it contained');
   assert(lines.filter((line) => line === '## Observations').length === 1, 'the document keeps exactly one Observations section');
-  const rerendered = mod.renderExperimentArchive({ ...args, proposal: { ...args.proposal, why: escaped } });
-  assert(rerendered === rendered, 'a rendered field re-renders byte-identically (the escape is idempotent)');
+  fs.writeFileSync(path.join(scratch, 'exp-parse-4.md'), rendered);
+  const meta = await mod.readArchiveMdMetadata(scratch, 'exp-parse-4');
+  assert(meta.proposal.why === args.proposal.why, 'the field decodes to the original value');
+  const rerendered = mod.renderExperimentArchive({ ...args, proposal: meta.proposal });
+  assert(rerendered === rendered, 'a rendered field re-renders byte-identically after reading it back');
 });
 
 await test('writeDurablePromotion: a newline in a configured path cannot open its own section', async () => {
@@ -286,6 +292,168 @@ await test('writeDurablePromotion: replacing the pointer section removes every s
   assert((lines.includes('## Notes')), 'content after the pointer section is preserved');
   assert((lines.includes('keep this section')), 'the following section body is preserved');
   assert(text.indexOf('## 实验指针') < text.indexOf('## Notes'), 'the pointer section stays before the following section');
+});
+
+
+const TRICKY_PROPOSAL = {
+  owner: 'owner, "quoted"\nline',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  why: 'why, with comma; semicolon\nand "quotes"\r\nand \\ backslash\ttab',
+  target: 'plugin:comma,semicolon; "quote"\nline2',
+  impactScope: ['plain', 'comma, separated', '', 'line\nbreak', 'quote "item"', ' leading/trailing '],
+  successMetrics: ['errors; latency', 'semi;colon', '', 'line\r\nbreak', '"quoted"'],
+};
+
+await test('proposal metadata round-trips commas, semicolons, newlines, quotes and empty strings through render, read and replay', async () => {
+  const id = 'exp-roundtrip-special';
+  const args = {
+    id, state: 'stable', reason: 'stable-commit', proposal: TRICKY_PROPOSAL,
+    pluginId: 'none', packageId: 'none', observations: [], latestMeasurement: {},
+    recoveryProof: { status: 'unknown' }, recovered: false, failure: null,
+    memorySignature: 'sig', duplicateCount: 1, retention: 200,
+  };
+  const rendered = mod.renderExperimentArchive(args);
+  const lines = rendered.split('\n');
+  assert(lines.includes('- archive metadata format: json-v1'), 'the lossless metadata encoding is marked');
+  for (const prefix of ['- owner: ', '- created: ', '- why: ', '- target: ', '- impact: ', '- success metrics: ']) {
+    assert(lines.filter((line) => line.startsWith(prefix)).length === 1,
+      `the ${prefix.trim()} field stays on one line`);
+  }
+  const dir = path.join(scratch, 'roundtrip-special');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${id}.md`), rendered);
+  const meta = await mod.readArchiveMdMetadata(dir, id);
+  assert(meta, 'metadata is read');
+  assert(isDeepStrictEqual(meta.proposal, TRICKY_PROPOSAL), `proposal fields decode to the exact original values (got ${JSON.stringify(meta.proposal)})`);
+  assert(meta.owner === TRICKY_PROPOSAL.owner, 'owner decodes exactly');
+  assert(meta.created === TRICKY_PROPOSAL.createdAt, 'created decodes exactly');
+  assert(mod.renderExperimentArchive({ ...args, proposal: meta.proposal }) === rendered,
+    're-rendering the decoded proposal is byte-identical');
+
+  const emptyStrings = {
+    owner: 'owner-b',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    why: '',
+    target: '',
+    impactScope: [],
+    successMetrics: [],
+  };
+  const emptyRendered = mod.renderExperimentArchive({ ...args, id: 'exp-roundtrip-empty', proposal: emptyStrings });
+  assert(emptyRendered.split('\n').includes('- archive metadata format: json-v1'),
+    'explicit empty proposal strings are encoded instead of falling back on read');
+  fs.writeFileSync(path.join(dir, 'exp-roundtrip-empty.md'), emptyRendered);
+  const emptyMeta = await mod.readArchiveMdMetadata(dir, 'exp-roundtrip-empty');
+  assert(isDeepStrictEqual(emptyMeta.proposal, emptyStrings),
+    `explicit empty proposal strings decode exactly (got ${JSON.stringify(emptyMeta.proposal)})`);
+  assert(mod.renderExperimentArchive({ ...args, id: 'exp-roundtrip-empty', proposal: emptyMeta.proposal }) === emptyRendered,
+    'empty-string metadata re-renders byte-identically');
+
+  const replayDir = path.join(scratch, 'roundtrip-replay');
+  fs.mkdirSync(replayDir, { recursive: true });
+  fs.writeFileSync(path.join(replayDir, `${id}.md`), rendered);
+  await mod.replayExperimentEvidence({
+    archiveDir: replayDir,
+    eventBridgePath: path.join(replayDir, 'missing-events.jsonl'),
+    eventBridgeKey: 'k'.repeat(32),
+  }, id);
+  const sidecar = JSON.parse(fs.readFileSync(path.join(replayDir, `${id}.evidence.json`), 'utf8'));
+  assert(isDeepStrictEqual(sidecar.proposal, TRICKY_PROPOSAL), `replay persists the exact proposal (got ${JSON.stringify(sidecar.proposal)})`);
+  const replayMeta = await mod.readArchiveMdMetadata(replayDir, id);
+  assert(isDeepStrictEqual(replayMeta.proposal, TRICKY_PROPOSAL), `replayed archive metadata is exact (got ${JSON.stringify(replayMeta.proposal)})`);
+  assert(fs.readFileSync(path.join(replayDir, `${id}.md`), 'utf8') === rendered,
+    'replay reproduces the exact archive bytes');
+});
+
+await test('legacy archive metadata remains readable without the new encoding marker', async () => {
+  const id = 'exp-legacy-format';
+  const legacy = [
+    `# Evolution experiment ${id}`,
+    '',
+    '- state: stable',
+    '- terminal reason: stable-commit',
+    '- owner: legacy-owner',
+    '- created: 2026-01-01T00:00:00.000Z',
+    '- source package: none/none',
+    '',
+    '## Proposal',
+    '- why: legacy \\n why',
+    '- target: plugin:legacy',
+    '- impact: recall, memory',
+    '- success metrics: errors; latency',
+    '',
+    '## Observations',
+    '```json',
+    '[]',
+    '```',
+    '',
+    '## Latest measurement',
+    '```json',
+    '{}',
+    '```',
+    '',
+    '## Runtime recovery',
+    '- recovered: false',
+    '- proof: {"status":"unknown"}',
+    '',
+  ].join('\n');
+  const dir = path.join(scratch, 'legacy-format');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${id}.md`), legacy);
+  const meta = await mod.readArchiveMdMetadata(dir, id);
+  assert(meta, 'legacy metadata is read');
+  assert(meta.proposal.why === 'legacy \\n why', `legacy literal escape text is not reinterpreted as a line break (got ${JSON.stringify(meta.proposal.why)})`);
+  assert(isDeepStrictEqual(meta.proposal.impactScope, ['recall', 'memory']), 'legacy comma list remains readable');
+  assert(isDeepStrictEqual(meta.proposal.successMetrics, ['errors', 'latency']), 'legacy semicolon list remains readable');
+  assert(meta.proposal.target === 'plugin:legacy', 'legacy target remains readable');
+  assert(meta.proposal.owner === 'legacy-owner', 'legacy owner remains readable');
+});
+
+await test('archive() and writeDurablePromotion use the same lossless proposal metadata encoding', async () => {
+  const root = path.join(scratch, 'writer-sync');
+  fs.mkdirSync(root, { recursive: true });
+  const core = new mod.EvolutionOrchestrator(orchestratorContext(), {
+    presetDir: root,
+    startupDrift: false,
+    eventBridge: { emit: () => ({}) },
+    eventBridgePath: path.join(root, 'events.jsonl'),
+    eventBridgeKey: 'k'.repeat(32),
+    driftStatePath: path.join(root, 'drift.json'),
+    memoryPath: path.join(root, 'memory.json'),
+  });
+  fs.mkdirSync(core.paths.archiveDir, { recursive: true });
+  const record = {
+    id: 'exp-writer-archive',
+    ownerId: 'owner-a',
+    state: 'measured',
+    proposal: TRICKY_PROPOSAL,
+    observations: [],
+    latestObservation: {},
+    runtimeRecovered: false,
+  };
+  await core.archive(record, 'measured');
+  const archived = await mod.readArchiveMdMetadata(core.paths.archiveDir, record.id);
+  assert(isDeepStrictEqual(archived.proposal, TRICKY_PROPOSAL), `archive() round-trips the proposal (got ${JSON.stringify(archived.proposal)})`);
+
+  const promotionRoot = path.join(root, 'promotion');
+  fs.mkdirSync(promotionRoot, { recursive: true });
+  const paths = promotionPaths(promotionRoot);
+  paths.promotionRuntime = unitPromotionRuntime();
+  fs.writeFileSync(paths.compositionPath, '[]\n');
+  await mod.writeDurablePromotion({
+    experiment: {
+      id: 'exp-writer-promotion',
+      ownerId: 'owner-a',
+      state: 'promoting',
+      proposal: TRICKY_PROPOSAL,
+      runtimeRecovered: true,
+      observations: [],
+      latestObservation: {},
+    },
+    paths,
+    packageInspection: { code: { host: HOST_CODE } },
+  });
+  const promoted = await mod.readArchiveMdMetadata(paths.archiveDir, 'exp-writer-promotion');
+  assert(isDeepStrictEqual(promoted.proposal, TRICKY_PROPOSAL), `writeDurablePromotion round-trips the proposal (got ${JSON.stringify(promoted.proposal)})`);
 });
 
 summary();
