@@ -5,6 +5,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 import { onTeardown, tempDir } from './fixtures/temp-dir.mjs';
@@ -2324,6 +2325,177 @@ test('a claim owned by a live foreign process keeps the task queued and unexecut
   await approveWhenWaiting(home, taskId);
   const stable = await waitForState(home, taskId, (value) => value.phase === 'stable');
   assert.equal(stable.phase, 'stable');
+});
+
+test('concurrent stale-claim reclaimers in one process elect one owner and keep its claim', async (t) => {
+  const home = temporary(t);
+  const channel = taskChannelPaths(home);
+  await fsp.mkdir(channel.claims, { recursive: true });
+  const taskId = mintTaskId();
+  const claimFile = path.join(channel.claims, `${taskId}.lock`);
+  const staleBytes = `${JSON.stringify({
+    pid: 2 ** 30, instanceId: 'stale-owner', at: new Date().toISOString(), request: `${taskId}.json`,
+  })}\n`;
+  await fsp.writeFile(claimFile, staleBytes, { mode: 0o600 });
+  const plan = planFor(taskId);
+  const firstHost = createDesktopTaskHost(fakeCtx(fakeKernel(), plan), { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  const secondHost = createDesktopTaskHost(fakeCtx(fakeKernel(), plan), { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+  stopHost(t, firstHost);
+  stopHost(t, secondHost);
+  const requestPath = path.join(channel.inbox, `${taskId}.json`);
+  const originalUnlink = fsp.unlink;
+  let markPaused;
+  const paused = new Promise((resolve) => { markPaused = resolve; });
+  let releaseGate;
+  const gate = new Promise((resolve) => { releaseGate = resolve; });
+  let claimUnlinks = 0;
+  fsp.unlink = async function observedUnlink(file, ...args) {
+    if (path.resolve(String(file)) === claimFile) {
+      claimUnlinks += 1;
+      if (claimUnlinks === 1) {
+        // The first reclaimer holds the stale claim path between its stale
+        // read and its unlink while the second reclaimer tries the same task.
+        markPaused();
+        await gate;
+      }
+    }
+    return originalUnlink.call(this, file, ...args);
+  };
+  try {
+    const firstClaim = firstHost.internals.claim(taskId, requestPath);
+    await paused;
+    const secondClaimed = await secondHost.internals.claim(taskId, requestPath);
+    assert.equal(secondClaimed, false, 'the second reclaimer must lose while the reclaim guard is held');
+    releaseGate();
+    assert.equal(await firstClaim, true);
+  } finally {
+    releaseGate();
+    fsp.unlink = originalUnlink;
+  }
+  assert.equal(claimUnlinks, 1, 'the losing reclaimer must not unlink the claim path');
+  const owner = JSON.parse(await fsp.readFile(claimFile, 'utf8'));
+  assert.equal(owner.instanceId, firstHost.instanceId, 'the winner claim must survive the concurrent reclaim attempt');
+  assert.equal(typeof owner.token, 'string');
+  assert.equal(fs.existsSync(`${claimFile}.reclaim`), false, 'the reclaim guard is removed after use');
+});
+
+test('releaseClaim deletes only a claim carrying its own token', async (t) => {
+  const { host, channel } = harness(t);
+  const taskId = mintTaskId();
+  const requestPath = path.join(channel.inbox, `${taskId}.json`);
+  const claimFile = path.join(channel.claims, `${taskId}.lock`);
+
+  assert.equal(await host.internals.claim(taskId, requestPath), true);
+  const own = JSON.parse(await fsp.readFile(claimFile, 'utf8'));
+  assert.equal(typeof own.token, 'string');
+  await host.internals.releaseClaim(taskId);
+  await assert.rejects(fsp.readFile(claimFile), { code: 'ENOENT' });
+
+  assert.equal(await host.internals.claim(taskId, requestPath), true);
+  const successorTokenBytes = `${JSON.stringify({
+    pid: process.pid, instanceId: host.instanceId, token: 'successor-token', at: new Date().toISOString(), request: `${taskId}.json`,
+  })}\n`;
+  await fsp.writeFile(claimFile, successorTokenBytes, { mode: 0o600 });
+  await host.internals.releaseClaim(taskId);
+  assert.equal(await fsp.readFile(claimFile, 'utf8'), successorTokenBytes,
+    'release must not delete a same-instance claim carrying another token');
+
+  const otherTaskId = mintTaskId();
+  const otherClaimFile = path.join(channel.claims, `${otherTaskId}.lock`);
+  assert.equal(await host.internals.claim(otherTaskId, path.join(channel.inbox, `${otherTaskId}.json`)), true);
+  const successorBytes = `${JSON.stringify({
+    pid: process.pid, instanceId: 'successor-instance', token: 'foreign-token', at: new Date().toISOString(), request: `${otherTaskId}.json`,
+  })}\n`;
+  await fsp.writeFile(otherClaimFile, successorBytes, { mode: 0o600 });
+  await host.internals.releaseClaim(otherTaskId);
+  assert.equal(await fsp.readFile(otherClaimFile, 'utf8'), successorBytes,
+    'release must not delete a successor instance claim');
+});
+
+test('concurrent stale-claim reclaimers in different processes elect exactly one owner', async (t) => {
+  const home = temporary(t);
+  const channel = taskChannelPaths(home);
+  await fsp.mkdir(channel.claims, { recursive: true });
+  const taskId = mintTaskId();
+  const claimFile = path.join(channel.claims, `${taskId}.lock`);
+  await fsp.writeFile(claimFile, `${JSON.stringify({
+    pid: 2 ** 30, instanceId: 'stale-owner', at: new Date().toISOString(), request: `${taskId}.json`,
+  })}\n`, { mode: 0o600 });
+  const moduleUrl = new URL('../lib/desktop-task-host.js', import.meta.url).href;
+  const script = `
+    import fsp from 'node:fs/promises';
+    import path from 'node:path';
+    const [hostUrl, home, taskId, claimFile] = process.argv.slice(1);
+    const { createDesktopTaskHost } = await import(hostUrl);
+    const originalUnlink = fsp.unlink;
+    let paused = false;
+    const go = new Promise((resolve) => { process.once('message', resolve); });
+    fsp.unlink = async function observedUnlink(file, ...args) {
+      if (!paused && path.resolve(String(file)) === claimFile) {
+        paused = true;
+        process.send('ready-unlink');
+        await go;
+      }
+      return originalUnlink.call(this, file, ...args);
+    };
+    const host = createDesktopTaskHost({}, { dshHome: home, scanIntervalMs: 0 });
+    const claimed = await host.internals.claim(taskId, path.join(home, 'request.json'));
+    process.send({ claimed, instanceId: host.instanceId });
+    process.disconnect();
+  `;
+  const launch = () => {
+    const child = spawn(process.execPath,
+      ['--max-old-space-size=4096', '--input-type=module', '-e', script, moduleUrl, home, taskId, claimFile],
+      { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+    t.after(() => { try { child.kill(); } catch {} });
+    const state = { child, messages: [], exit: null, stderr: '' };
+    child.stderr.on('data', (chunk) => { state.stderr += chunk; });
+    child.on('message', (message) => { state.messages.push(message); });
+    child.on('exit', (code, signal) => { state.exit = { code, signal }; });
+    return state;
+  };
+  const first = launch();
+  const second = launch();
+  const hasResult = (child) => child.messages.some((message) => message !== null && typeof message === 'object');
+  const resultOf = (child) => child.messages.find((message) => message !== null && typeof message === 'object');
+  await waitForCondition(
+    () => [first, second].some((child) => child.messages.includes('ready-unlink')),
+    `no process reached the stale unlink: first=${JSON.stringify(first.messages)} second=${JSON.stringify(second.messages)} ${first.stderr} ${second.stderr}`,
+    10_000,
+  );
+  const pausedChild = first.messages.includes('ready-unlink') ? first : second;
+  const otherChild = pausedChild === first ? second : first;
+  await waitForCondition(
+    () => otherChild.messages.includes('ready-unlink') || hasResult(otherChild),
+    `the second reclaimer neither paused nor finished: ${JSON.stringify(otherChild.messages)} ${otherChild.stderr}`,
+    10_000,
+  );
+  const results = [];
+  if (otherChild.messages.includes('ready-unlink')) {
+    pausedChild.child.send('go');
+    await waitForCondition(() => hasResult(pausedChild),
+      `the first reclaimer did not finish: ${JSON.stringify(pausedChild.messages)} ${pausedChild.stderr}`, 10_000);
+    results.push(resultOf(pausedChild));
+    otherChild.child.send('go');
+    await waitForCondition(() => hasResult(otherChild),
+      `the second reclaimer did not finish: ${JSON.stringify(otherChild.messages)} ${otherChild.stderr}`, 10_000);
+    results.push(resultOf(otherChild));
+  } else {
+    results.push(resultOf(otherChild));
+    pausedChild.child.send('go');
+    await waitForCondition(() => hasResult(pausedChild),
+      `the first reclaimer did not finish: ${JSON.stringify(pausedChild.messages)} ${pausedChild.stderr}`, 10_000);
+    results.push(resultOf(pausedChild));
+  }
+  await waitForCondition(() => first.exit !== null && second.exit !== null,
+    'the reclaiming child processes did not exit', 10_000);
+  assert.equal(first.exit.code, 0, first.stderr);
+  assert.equal(second.exit.code, 0, second.stderr);
+  const winners = results.filter((result) => result.claimed === true);
+  assert.equal(winners.length, 1, `exactly one process must win the stale claim: ${JSON.stringify(results)}`);
+  const owner = JSON.parse(await fsp.readFile(claimFile, 'utf8'));
+  assert.equal(owner.instanceId, winners[0].instanceId, 'the losing process must not delete the winner claim');
+  assert.equal(typeof owner.token, 'string');
 });
 
 test('a live foreign host readiness document prevents this process from draining the queue', async (t) => {
