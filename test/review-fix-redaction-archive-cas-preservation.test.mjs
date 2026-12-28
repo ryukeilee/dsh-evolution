@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import { EvolutionOrchestrator } from '../lib/orchestrator.js';
+import { EvolutionOrchestrator, recoverInterruptedPromotion } from '../lib/orchestrator.js';
 import {
   scratchRoot, promotionPaths, unitPromotionRuntime, orchestratorContext, execFor, readJournal, exists,
   HOST_CODE,
@@ -279,6 +279,95 @@ test('a promotion commit failure with a proved rollback still releases the claim
   const trialed = await core.trial({ experimentId: next.experimentId, composition: { name: 'r2', purpose: 'r2', code: { host: HOST_CODE } } }, exec);
   assert.equal(trialed.phase, 'trial');
   assert.equal(core.targetOwners.get(target), next.experimentId);
+});
+
+test('a promotion sidecar write failure rolls back the journal so the failure archive stays recoverable', async (t) => {
+  const { paths, core, exec, experimentId, archive } = await measuredFixture(t, 'spec1-sidecar-failure');
+  const baseline = 'PREPARE BASELINE\n';
+  await fs.writeFile(archive, baseline);
+  const sidecar = path.join(paths.archiveDir, `${experimentId}.evidence.json`);
+  const originalRename = fs.rename;
+  let injected = false;
+  fs.rename = async function failingRename(from, to) {
+    if (!injected && String(to) === sidecar) {
+      injected = true;
+      await originalRename.call(this, from, to);
+      throw new Error('synthetic evidence sidecar write failure');
+    }
+    return originalRename.call(this, from, to);
+  };
+  let error;
+  try {
+    await core.promote({ experimentId, confirmation: true }, exec);
+  } catch (caught) {
+    error = caught;
+  } finally {
+    fs.rename = originalRename;
+  }
+  assert.ok(error, 'the promotion was refused');
+  assert.equal(injected, true, 'the sidecar write failed inside the promotion transaction');
+  assert.match(error.message, /synthetic evidence sidecar write failure/);
+  assert.equal(error.promotionCommitFailed, true);
+  assert.equal(error.promotionRollbackFailed, undefined);
+  assert.equal(error.promotionRuntimeRecovered, true);
+  const record = core.experiments.get(experimentId);
+  assert.equal(record.state, 'promotion-failed');
+  assert.equal(record.targetsAcquired, false, 'a proved rollback releases the target claim');
+  assert.equal(await exists(paths.promotionStateDir), false, 'no prepared journal remains');
+  assert.equal(await exists(sidecar), false, 'the failed sidecar write was cleaned up');
+  const failureArchive = await fs.readFile(archive, 'utf8');
+  assert.match(failureArchive, /- state: promotion-failed/);
+  assert.match(failureArchive, /- terminal reason: promotion-failed/);
+  assert.equal(await exists(path.join(paths.archiveDir, `${experimentId}.failure.json`)), false,
+    'the ordinary failure archive is written when no journal remains');
+  assert.deepEqual(await recoverInterruptedPromotion(paths), { recovered: false, status: 'none' });
+
+  // The failure did not wedge promotion: the same target can be measured and promoted again.
+  const next = core.propose({ why: 'retry after sidecar failure', target: 'plugin:review', impactScope: ['test'], successMetrics: ['errors'] }, exec);
+  await core.trial({ experimentId: next.experimentId, composition: { name: 'r2', purpose: 'r2', code: { host: HOST_CODE } } }, exec);
+  core.measure({ experimentId: next.experimentId, observation: OBSERVATION }, exec);
+  const durable = await core.promote({ experimentId: next.experimentId, confirmation: true }, exec);
+  assert.equal(durable.ok, true, 'the next promotion succeeds');
+});
+
+test('a preserved journal without a rollback-failed marker still routes the failure to a sidecar', async (t) => {
+  const { paths, core, exec, experimentId, archive } = await measuredFixture(t, 'spec1-residual-journal');
+  const baseline = 'RESTORED BASELINE\n';
+  await fs.writeFile(archive, baseline);
+  paths.promotionRuntime.verify = async () => { throw new Error('synthetic include verification failure'); };
+  const originalRename = fs.rename;
+  let injected = false;
+  fs.rename = async function failingRename(from, to) {
+    if (!injected && String(from) === paths.promotionStateDir) {
+      injected = true;
+      throw new Error('synthetic state directory cleanup failure');
+    }
+    return originalRename.call(this, from, to);
+  };
+  let error;
+  try {
+    await core.promote({ experimentId, confirmation: true }, exec);
+  } catch (caught) {
+    error = caught;
+  } finally {
+    fs.rename = originalRename;
+  }
+  assert.ok(error, 'the promotion was refused');
+  assert.equal(injected, true);
+  assert.match(error.message, /synthetic state directory cleanup failure/);
+  assert.equal(await exists(path.join(paths.promotionStateDir, 'journal.json')), true, 'the journal state directory remained');
+  assert.equal(await fs.readFile(archive, 'utf8'), baseline,
+    'the journal-owned archive is not overwritten by the terminal failure record');
+  const failureSidecar = path.join(paths.archiveDir, `${experimentId}.failure.json`);
+  assert.equal(await exists(failureSidecar), true, 'the failure record moved to a sidecar');
+  const evidence = JSON.parse(await fs.readFile(failureSidecar, 'utf8'));
+  assert.equal(evidence.promotionJournal.preserved, true);
+  assert.equal(evidence.promotionJournal.phase, 'committing');
+
+  // Recovery still rolls back against the untouched archive and removes the journal.
+  const recovered = await recoverInterruptedPromotion(paths);
+  assert.equal(recovered.status, 'rolled-back');
+  assert.equal(await exists(paths.promotionStateDir), false);
 });
 
 test('the normal promotion commit still writes its archive and no failure sidecar', async (t) => {
