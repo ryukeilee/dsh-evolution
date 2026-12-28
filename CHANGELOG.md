@@ -18,6 +18,21 @@ words `install` / `publish` (for example test file names) are allowed again,
 while real writes and irreversible operations stay denied. No host, persistence
 format, tool-surface shape or authorization source changes.
 
+## 0.5.1 — 稳定版
+
+`0.5.0` 的补丁后继：纳入 `v0.5.0` 之后 main 上合并的 PR #188（F1–F6）与 #189（A–C）缺陷修复。`0.5.0` 及更早的 tag、Release 与固定产物原样保留、未被覆盖。相对 `0.5.0` 固定产物，分发内容改 `lib/capability-usage.js`、`lib/desktop-task-client.js`、`lib/desktop-task-host.js`、`lib/orchestrator.js` 与 `lib/shared-experience.js`，加上版本号与四份随包文档（`README.md`、`COMPATIBILITY.md`、`CHANGELOG.md`、`RELEASE.md`）；不改变持久化 schema 与 schema 版本、12 个工具及参数结构、授权来源、八项无条件晋升门禁、Host-only 晋升、Cordis 信任根、`engines`、`peerDependencies`（十三个精确宿主）或 `package.json#files` 白名单。
+
+- **#188 F1：Desktop 任务宿主遵循 `config.dataRoot`。** host 把 `config.dataRoot` 传给 `resolveEvolutionPaths()`，数据根不再被忽略；任务通道路径仍从 `dshHome` 派生，两者不互相顶替。
+- **#188 F2：不可验证的 canary 义务保持可重放。** 重启时缺少、损坏或无法验证功能检查 / 工具 samples / workload 义务绑定的 canary 任务保留在 `canary-observing` / `promoting` 并给出阻塞警告，不再被终结为 `interrupted` / `E_DESKTOP_HOST_LOST`；每次重放仍重新读取并校验持久 inbox 请求与全部声明描述符，缺项或有篡改时保守停止。
+- **#188 F3：canonical row 的统一损坏边界。** 共享经验库的全部 canonical row 读取（`recall`、`discover`、`findConclusions`、工具失败 / 恢复查询）与写路径的上一行读取统一经 `parseCanonicalRow()`，损坏行以 `E_EXPERIENCE_CORRUPT_RECORD` fail-closed，而不是被跳过成空结果或把原始解析错误 / 正文带出边界。
+- **#188 F4：归档 metadata 的无损 JSON-v1 编码。** 当旧的分隔符 / 换行渲染会丢失 proposal metadata（例如列表分隔符、换行、首尾空白或显式空标量）时，实验归档 markdown metadata 改用无损 JSON-v1 编码并写入格式标记；旧档案没有该标记，继续按原 trim / split 规则读取，既有档案保持可读。
+- **#188 F5：畸形既有 Desktop 任务请求按冲突处理。** Desktop 任务客户端校验既有 inbox 请求（完整请求校验与文件名 `taskId` 一致），并在比较时核对 `protocol` / `taskId` / requester 字段；JSON 语法合法但畸形的请求视为冲突并保留原字节不变，不再被当成可覆盖或同一请求。
+- **#188 F6：缺失 coverage 与 legacy coverage 同判。** `classifyUsageProjection()` 把没有 coverage 标记的投影与 legacy coverage 同等分类，与 `readUsageProjection()` 和 `usageZerosTrusted()` 的判定对齐，零调用继续按未知处理。
+- **#189 A：Desktop 任务 claim 的 stale 回收竞态。** stale claim 回收在按任务的 reclaim guard 下串行化，持锁后重读 owner 并只在仍为 stale 时删除；claim 携带 per-claim token，`releaseClaim` 只删除仍带自己 token 的 claim，同实例遗留的旧 token claim 才可回收，另一存活实例的 claim 永不抢占。
+- **#189 B：部分回滚失败保留 target ownership。** 获取阶段回滚时若无法证明某个已获取 target 已释放，记录保留 `targetsAcquired` 标记；清理、prune 与运行时占用判定统一经 `hasUnreleasedTargetOwnership()` 同时检查该标记与进程内 owner，可重试的记录不会被丢弃或提前回收。
+- **#189 C：evidence sidecar 写入失败回滚 prepared journal。** 晋升证据 sidecar 的持久写入移入拥有 `rollbackPromotionJournal` 的事务内，失败时回滚 prepared journal 并幂等恢复本次尝试之前的 sidecar 状态；`promote()` 的失败处理在残留 promotion journal 或 state 目录时保留归档并以 `.failure.json` 记录失败证据，而不是覆盖 journal 拥有的档案。
+- **验证。** 本条目不预写未执行的验证结论；`0.5.1` 固定产物、十三宿主验收与仓库回归按 `RELEASE.md` 的发布流程执行，固定点与逐宿主证据以 `release/manifest.json` 与 `docs/evidence/dsh-<host>.json` 为准。
+
 ## 0.5.0 — 稳定版
 
 `0.4.2` 的稳定后继：新增对 DSH `0.4.0-rc.1` 的精确兼容（第十三个宿主，保留原十二个精确宿主与全部旧宿主兼容性），并纳入 `0.4.2` 之后已合并的 #184–#186 修复（未回退）。`0.4.2` 及更早的 tag、Release 与固定产物原样保留、未被覆盖。

@@ -117,6 +117,18 @@ post-`0.4.1` fixes already in `0.4.2` plus the new adapter audit are recorded in
 sides, while `0.2.2-rc.1` through `0.2.2-rc.5` and `0.3.0-rc.1` through
 `0.4.0-rc.1` keep the `--no-hmr` deployment shape.
 
+`0.5.1` is a patch release on top of `0.5.0`: it changes no host
+interface, compatibility range, declared host set, persistence schema, tool
+surface, authorization source or promotion gate. Its five changed `lib/`
+modules (`capability-usage`, `desktop-task-client`, `desktop-task-host`,
+`orchestrator`, `shared-experience`) carry the merged #188 (F1–F6) and #189
+(A–C) correctness fixes recorded in `CHANGELOG.md`; the PTC wrapper, tool
+surface and host probes are unchanged from `0.5.0`. The same thirteen exact
+hosts keep the same acceptance shape: the three HMR-enabled hosts
+(`0.2.0-rc.2`, `0.2.1-alpha.1`, `0.2.1-rc.2`) and the ten `--no-hmr` hosts
+(`0.2.2-rc.1` through `0.2.2-rc.5`, `0.3.0-rc.1` through `0.3.0-rc.4` and
+`0.4.0-rc.1`), with the pinned evidence paths unchanged.
+
 The acceptance is executable from this repository and its evidence is committed
 alongside it:
 
@@ -158,10 +170,11 @@ bytes it installed. `npm run pack:check` and `test/release-pin.test.mjs` keep th
 two records apart instead of comparing every file to the pin: a host the pin
 verified must still describe the pinned artifact (content *and* bytes), while a
 host the pin never covered must describe the content this tree builds, because an
-older build's record proves nothing about this one. `0.4.2` pins the previous
-twelve hosts; the `0.5.0` tree adds `0.4.0-rc.1` on the second lane until the
-release pin covers all thirteen hosts. This is why the next host's record moves
-from the added-host lane to the pinned lane only when a new pin is cut.
+older build's record proves nothing about this one. `0.4.2` pinned the previous
+twelve hosts; the `0.5.0` release added `0.4.0-rc.1` and pins all thirteen
+hosts, and the `0.5.1` release pin covers the same thirteen declared hosts.
+This is why a host's record moves from the added-host lane to the pinned lane
+only when a new pin is cut.
 The split is `release/manifest.json#verifiedHosts`, so it moves only when a new
 pin is cut, never when the working tree changes. The harness is self-contained: it installs the
 official host release itself, so a fresh checkout can re-derive every file. CI
@@ -254,7 +267,11 @@ Those cross-entry records belong to the `0.3.0` pinned artifact; `0.3.1`,
 `0.3.2`, `0.3.3`, `0.4.0`, `0.4.1` and `0.4.2` did not re-run `--cross-entry`.
 The `0.5.0` `0.4.0-rc.1` isolated acceptance did include `--cross-entry` in the
 same run (`docs/evidence/dsh-0.4.0-rc.1.json`, 42/42 steps), in addition to the
-base, experience-evolution and session-boundary steps.
+base, experience-evolution and session-boundary steps. `0.5.1` is a patch
+release with no host-interface change; its pinned artifact is accepted across
+the same thirteen hosts with the same base and `--experience-evolution` matrix
+described above and records the results in `release/manifest.json` and
+`docs/evidence/dsh-<host>.json`.
 
 ### Verified compatibility matrix
 
@@ -658,7 +675,7 @@ from its own asar-packed runtime, so on that path `host.modules` stays
 `not-evaluated` (`host-package-root-unavailable`) and `host.composition` stays
 `not-evaluated` (profile not fully initialized); the thirteen
 `docs/evidence/dsh-<host>.json` runs remain the module-level evidence. For
-`0.4.0`, `0.4.1`, `0.4.2` and `0.5.0`, real Desktop Standard positive / Chat
+`0.4.0`, `0.4.1`, `0.4.2`, `0.5.0` and `0.5.1`, real Desktop Standard positive / Chat
 restriction and real T3 ACP default-persistent acceptance are performed by the
 Lead's isolated on-site acceptance (with the private six-plugin evidence kept
 outside this public repository); this repository's `0.3.0-rc.3`, `0.3.0-rc.4`
