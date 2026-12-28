@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { once } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openSharedExperience, experienceEventId } from '../lib/shared-experience.js';
+import { safeErrorDto } from '../lib/error-boundary.js';
 import { planEvolutionCandidates } from '../lib/experience-plan.js';
 import { normalizeKnowledgeEvent, mergeKnowledgeEntry } from '../lib/dockyard-domain/knowledge.js';
 import { managedPatch, setupPlan } from '../scripts/setup-experience.mjs';
@@ -876,4 +878,86 @@ test('T: discover focus matches projected fact fields, not JSON keys or counter 
   assert.ok(operation.records.every((row) => row.scope === 'tool edge-cache'));
   assert.ok(operation.records.some((row) => row.issueType === 'tool degradation'),
     'a target selected by its failure fact keeps its same-target degradation rows');
+});
+
+const CORRUPT_MARKER = 'BODY_SENTINEL_F3_7d1e';
+
+function damageCanonicalBody(body) {
+  assert.ok(body.endsWith('}'), 'canonical bodies are JSON objects');
+  return `${body.slice(0, -1)},"damaged":${CORRUPT_MARKER}}`;
+}
+
+function assertCorruptRecord(fn) {
+  let error;
+  try { fn(); } catch (caught) { error = caught; }
+  assert.ok(error, 'a damaged canonical row must fail closed instead of being skipped');
+  assert.equal(error.message, 'E_EXPERIENCE_CORRUPT_RECORD');
+  assert.equal(error.message.includes(CORRUPT_MARKER), false, 'the error message must not echo stored body text');
+  const dto = safeErrorDto(error, 'shared-experience-test');
+  assert.equal(JSON.stringify(dto).includes(CORRUPT_MARKER), false, 'the error DTO must not echo stored body text');
+}
+
+test('a damaged canonical body fails closed across recall, record and latestToolFailure', (t) => {
+  const root = temporary(t);
+  let store = openSharedExperience(root);
+  t.after(() => { try { store.close(); } catch { /* already closed by the test */ } });
+  assert.equal(store.recordFailure(input(1)).committed, true);
+  const normalRecall = store.recall({ problem: 'read_file' });
+  const normalLatest = store.latestToolFailure('tool:read_file');
+  assert.equal(normalRecall.records.length, 1);
+  assert.equal(normalRecall.records[0].occurrences, 1);
+  assert.equal(normalLatest.id, input(1).id);
+  assert.equal(typeof normalLatest.occurredAt, 'string');
+  store.close();
+  store = openSharedExperience(root);
+  assert.deepEqual(store.recall({ problem: 'read_file' }), normalRecall, 'normal bodies keep every recall field unchanged');
+  assert.deepEqual(store.latestToolFailure('tool:read_file'), normalLatest, 'normal bodies keep every failure lookup field unchanged');
+  store.close();
+
+  const db = new DatabaseSync(path.join(root, 'experience.sqlite'));
+  t.after(() => { try { db.close(); } catch { /* closed by the test */ } });
+  const row = db.prepare('SELECT key,body FROM knowledge').get();
+  assert.ok(row?.body.includes('"issueType":"tool failure"'));
+  db.prepare('UPDATE knowledge SET body=? WHERE key=?').run(damageCanonicalBody(row.body), row.key);
+  db.close();
+
+  store = openSharedExperience(root);
+  assertCorruptRecord(() => store.recall({ problem: 'read_file' }));
+  assertCorruptRecord(() => store.latestToolFailure('tool:read_file'));
+  assertCorruptRecord(() => store.recordFailure(input(2)));
+  assert.deepEqual(store.stats(), { events: 1, knowledge: 1 }, 'the failed write leaves no partial event or row');
+});
+
+test('a damaged recovery body fails closed in the recovery lookup and the recovery write', (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    let store = openSharedExperience(root);
+    t.after(() => { try { store.close(); } catch { /* already closed by the test */ } });
+    assert.equal(store.recordFailure(input(1)).committed, true);
+    mock.timers.setTime(t0 + 1000);
+    assert.equal(store.recordToolRecovery({
+      id: experienceEventId('recovery', 1), target: 'tool:read_file', expectedFailureId: input(1).id,
+    }).committed, true);
+    assert.equal(store.latestToolFailure('tool:read_file'), null, 'the recorded recovery resolves the failure');
+    store.close();
+
+    const db = new DatabaseSync(path.join(root, 'experience.sqlite'));
+    t.after(() => { try { db.close(); } catch { /* closed by the test */ } });
+    const row = db.prepare('SELECT key,body FROM knowledge').all()
+      .find((entry) => entry.body.includes('"issueType":"tool recovery"'));
+    assert.ok(row, 'one canonical recovery row was written');
+    db.prepare('UPDATE knowledge SET body=? WHERE key=?').run(damageCanonicalBody(row.body), row.key);
+    db.close();
+
+    store = openSharedExperience(root);
+    assertCorruptRecord(() => store.latestToolFailure('tool:read_file'));
+    assertCorruptRecord(() => store.recordToolRecovery({
+      id: experienceEventId('recovery', 2), target: 'tool:read_file',
+    }));
+    assert.deepEqual(store.stats(), { events: 2, knowledge: 2 }, 'the failed recovery write leaves stored facts unchanged');
+  } finally {
+    mock.timers.reset();
+  }
 });

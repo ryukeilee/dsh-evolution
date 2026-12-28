@@ -393,8 +393,7 @@ async function submit(home, plan, taskId = mintTaskId()) {
   return taskId;
 }
 
-async function writeStableEvidence(home, experimentId, overrides = {}) {
-  const dataRoot = path.join(home, 'storages', 'evolution');
+async function writeStableEvidenceAt(dataRoot, experimentId, overrides = {}) {
   await fsp.mkdir(path.join(dataRoot, 'archive', 'experiments'), { recursive: true });
   const evidence = {
     experimentId,
@@ -408,6 +407,10 @@ async function writeStableEvidence(home, experimentId, overrides = {}) {
   };
   await fsp.writeFile(path.join(dataRoot, 'archive', 'experiments', `${experimentId}.evidence.json`), JSON.stringify(evidence));
   return evidence;
+}
+
+async function writeStableEvidence(home, experimentId, overrides = {}) {
+  return writeStableEvidenceAt(path.join(home, 'storages', 'evolution'), experimentId, overrides);
 }
 
 /** A complete shared publication record that passes validateSharedRecord. */
@@ -442,8 +445,7 @@ function sharedRecord(home, overrides = {}) {
   };
 }
 
-async function writeSharedIndex(home, plugins, overrides = {}) {
-  const dataRoot = path.join(home, 'storages', 'evolution');
+async function writeSharedIndexAt(dataRoot, plugins, overrides = {}) {
   await fsp.mkdir(path.join(dataRoot, 'shared-plugins'), { recursive: true });
   await fsp.writeFile(path.join(dataRoot, 'shared-plugins', 'published.json'), JSON.stringify({
     schemaVersion: 1,
@@ -452,6 +454,10 @@ async function writeSharedIndex(home, plugins, overrides = {}) {
     plugins,
     ...overrides,
   }));
+}
+
+async function writeSharedIndex(home, plugins, overrides = {}) {
+  return writeSharedIndexAt(path.join(home, 'storages', 'evolution'), plugins, overrides);
 }
 
 function factsWriter(home, options = {}) {
@@ -1696,6 +1702,67 @@ test('a matching replay whose observation submission times out stays replayable'
     'the kernel never confirmed the observation, so the next start must be able to retry');
 });
 
+test('unverifiable or incomplete restarted canary obligations stay replayable instead of interrupted', async (t) => {
+  for (const mode of ['missing-binding', 'missing-approval', 'corrupt-descriptor', 'observations-mismatch', 'replay-incomplete']) {
+    for (const phase of ['canary-observing', 'promoting']) {
+      const home = temporary(t);
+      const plan = planFor(mintTaskId());
+      const taskId = mintTaskId();
+      const normalized = normalizeCanaryVerification(samplesDescriptorInput(plan.plan.verification));
+      assert.ok(normalized && normalized.kind === 'candidate-samples');
+      const kernel = fakeKernel();
+      kernel.state.candidateVisible = true;
+      if (mode === 'replay-incomplete') {
+        kernel.tools.set('evolution_canary_observe', { execute: async (args) => {
+          kernel.calls.push({ name: 'evolution_canary_observe', args });
+          return { ok: true, phase: 'canary-observing', stable: false };
+        } });
+      }
+      const ctx = candidateCtx(kernel, plan, []);
+      const warnings = [];
+      ctx.logger.warn = (message) => { warnings.push(String(message)); };
+      const channel = taskChannelPaths(home);
+      await fsp.mkdir(channel.inbox, { recursive: true });
+      await fsp.mkdir(channel.state, { recursive: true });
+      await fsp.writeFile(path.join(channel.inbox, `${taskId}.json`), JSON.stringify(requestFor(taskId, plan.plan)));
+      const canaryVerification = {
+        kernel: { kind: 'candidate-samples', targetTool: normalized.targetTool, bindingDigest: normalized.bindingDigest, requiredObservations: 2 },
+        samples: normalized.descriptor,
+        observations: 2,
+      };
+      if (mode === 'missing-binding') delete canaryVerification.kernel.bindingDigest;
+      if (mode === 'corrupt-descriptor') canaryVerification.samples = { ...normalized.descriptor, samples: normalized.descriptor.samples.slice(0, 1) };
+      if (mode === 'observations-mismatch') canaryVerification.observations = 1;
+      const stateFile = path.join(channel.state, `${taskId}.json`);
+      await fsp.writeFile(stateFile, JSON.stringify({
+        schemaVersion: SCHEMA_VERSION, protocol: PROTOCOL_VERSION, taskId,
+        phase, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+        experimentId: 'exp-unverifiable', candidateSourceSha256: 'e'.repeat(64),
+        ...(mode === 'missing-approval' ? {} : { approval: { experimentId: 'exp-unverifiable', targetProfiles: ['acp'] } }),
+        canaryVerification,
+      }));
+      const before = await fsp.readFile(stateFile);
+      const host = createDesktopTaskHost(ctx, { dshHome: home, scanIntervalMs: 0, settlePollMs: 1 });
+      stopHost(t, host);
+      assert.deepEqual(await host.internals.recoverPreviousTasks(), [], `${mode}/${phase}: the task is not finalized`);
+      const after = await fsp.readFile(stateFile);
+      const state = JSON.parse(after.toString('utf8'));
+      assert.equal(state.phase, phase, `${mode}/${phase}: the replayable phase is preserved`);
+      assert.equal(state.error ?? null, null, `${mode}/${phase}: no terminal host-lost error is written`);
+      assert.notEqual(state.error?.code, 'E_DESKTOP_HOST_LOST', `${mode}/${phase}: no host-lost taxonomy is written`);
+      const observations = kernel.calls.filter((row) => row.name === 'evolution_canary_observe');
+      if (mode === 'replay-incomplete') {
+        assert.ok(observations.length > 0, `${phase}: the replay attempts observations up to its ceiling`);
+      } else {
+        assert.deepEqual(after, before, `${mode}/${phase}: the blocked state file is left unchanged`);
+        assert.equal(observations.length, 0, `${mode}/${phase}: no observation is submitted from unverified evidence`);
+      }
+      assert.ok(warnings.some((message) => message.includes('could not replay the canary verification')),
+        `${mode}/${phase}: the blocking reason is reported through the logger`);
+    }
+  }
+});
+
 test('a runtime-busy trial refusal finalizes the task and releases the queue', async (t) => {
   const home = temporary(t);
   const first = planFor(mintTaskId());
@@ -2918,9 +2985,10 @@ test('a restarted workload replay does not swallow an unrelated owner-session cr
     workload: normalized.descriptor,
     observations: 2,
   });
-  assert.deepEqual(await host.internals.recoverPreviousTasks(), [taskId]);
-  const state = await waitForState(home, taskId, (value) => value.phase === 'interrupted');
-  assert.equal(state.error.code, 'E_DESKTOP_HOST_LOST');
+  assert.deepEqual(await host.internals.recoverPreviousTasks(), []);
+  const state = JSON.parse(await fsp.readFile(path.join(taskChannelPaths(home).state, `${taskId}.json`), 'utf8'));
+  assert.equal(state.phase, 'canary-observing', 'an unproven owner-agent failure keeps the canary replayable');
+  assert.equal(state.error ?? null, null);
   assert.equal(resumeCalls, 0, 'only the official occupied-session error permits resume');
   assert.equal(toolCalls.length, 0);
 });
@@ -2949,9 +3017,10 @@ test('a tampered or incomplete restarted workload obligation is refused without 
       workload: descriptor,
       observations: 2,
     });
-    assert.deepEqual(await host.internals.recoverPreviousTasks(), [taskId]);
-    const state = await waitForState(home, taskId, (value) => value.phase === 'interrupted');
-    assert.equal(state.error.code, 'E_DESKTOP_HOST_LOST');
+    assert.deepEqual(await host.internals.recoverPreviousTasks(), []);
+    const state = JSON.parse(await fsp.readFile(path.join(taskChannelPaths(home).state, `${taskId}.json`), 'utf8'));
+    assert.equal(state.phase, 'canary-observing', `${variant}: an unproven obligation stays replayable`);
+    assert.equal(state.error ?? null, null, `${variant}: no terminal host-lost error is written`);
     assert.equal(toolCalls.length, 0, 'an unproven obligation is never executed');
     assert.equal(kernel.calls.filter((row) => row.name === 'evolution_canary_observe').length, 0);
   }
@@ -3930,11 +3999,12 @@ test('a tampered restart obligation with partial checks is refused instead of re
     approval: { experimentId: 'exp-replay-tampered' },
     canaryVerification: { kernel: kernelObligation, checks: [rawChecks[0]], observations: 1 },
   }));
-  await host.internals.recoverPreviousTasks();
+  assert.deepEqual(await host.internals.recoverPreviousTasks(), []);
   assert.equal(observed.length, 0, 'a partial descriptor set that does not match the kernel binding is not replayed');
   assert.equal(readTool.reads.length, 0);
   const state = JSON.parse(await fsp.readFile(path.join(channel.state, `${taskId}.json`), 'utf8'));
-  assert.equal(state.phase, 'interrupted');
+  assert.equal(state.phase, 'canary-observing', 'a partial descriptor set stays replayable until the kernel proves a terminal state');
+  assert.equal(state.error ?? null, null);
 });
 
 test('E9: task evidence mode binding rejects repair/efficiency mismatches and accepts matching repair', () => {
@@ -4658,6 +4728,59 @@ test('durable stable adoption with an empty approval scope and no index is deskt
   assert.equal(kernel.calls.length, 0);
   assert.equal(kernel.state.confirmedPromotions, 0);
   assert.equal(kernel.state.reverts, 0);
+});
+
+test('the Desktop task host reads stable facts and adopts durable stable evidence from a configured dataRoot', async (t) => {
+  const home = temporary(t);
+  const customRoot = path.join(home, 'operator-data-root');
+  const taskId = mintTaskId();
+  const experimentId = 'exp-custom-data-root';
+  const state = recoveryState(taskId, experimentId, { experimentId, targetProfiles: ['acp'] });
+  await writeStableEvidenceAt(customRoot, experimentId);
+  const record = sharedRecord(home, {
+    id: RECOVERED_RECORD_ID,
+    experimentId,
+    moduleUrl: pathToFileURL(path.join(customRoot, 'promoted', `dsh-${RECOVERED_RECORD_ID}`, 'lib', 'index.js')).href,
+  });
+  await writeSharedIndexAt(customRoot, [record]);
+  const kernel = fakeKernel();
+  const host = createDesktopTaskHost(fakeCtx(kernel, planFor(taskId)), {
+    dshHome: home, dataRoot: customRoot, scanIntervalMs: 0, settlePollMs: 1,
+  });
+  stopHost(t, host);
+
+  const facts = await host.internals.readStableFacts(experimentId, state);
+  assert.equal(facts.evidence?.experimentId, experimentId);
+  assert.equal(facts.record?.id, RECOVERED_RECORD_ID);
+  assert.equal(facts.kernelSourceSha256, KERNEL_SOURCE_SHA256);
+  assert.equal(facts.publication.status, 'published');
+  assert.equal(facts.publication.reason, null);
+  assert.equal(facts.publication.id, RECOVERED_RECORD_ID);
+  assert.deepEqual(facts.publication.approvedProfiles, ['acp']);
+
+  const adopted = await host.internals.adoptDurableStable(state);
+  assert.ok(adopted);
+  assert.equal(adopted.phase, 'stable');
+  assert.equal(adopted.error, null);
+  assert.equal(adopted.kernelSourceSha256, KERNEL_SOURCE_SHA256);
+  assert.equal(adopted.publication.status, 'published');
+  assert.equal(adopted.publication.id, RECOVERED_RECORD_ID);
+  assert.equal(kernel.calls.length, 0);
+
+  const defaultHost = createDesktopTaskHost(fakeCtx(kernel, planFor(taskId)), {
+    dshHome: home, scanIntervalMs: 0, settlePollMs: 1,
+  });
+  stopHost(t, defaultHost);
+  const defaultFacts = await defaultHost.internals.readStableFacts(experimentId, state);
+  assert.equal(defaultFacts.evidence, null);
+  assert.equal(defaultFacts.record, null);
+  assert.equal(defaultFacts.kernelSourceSha256, null);
+  assert.equal(defaultFacts.publication.status, 'unknown');
+  assert.equal(defaultFacts.publication.reason, 'index-missing');
+  assert.equal(defaultFacts.publication.id, null);
+  assert.deepEqual(defaultFacts.publication.approvedProfiles, []);
+  assert.equal(await defaultHost.internals.adoptDurableStable(state), null,
+    'omitting dataRoot keeps the default DSH_HOME/storages/evolution behavior');
 });
 
 test('durable stable adoption classifies Web publication, unknown and not-published without side effects', async (t) => {

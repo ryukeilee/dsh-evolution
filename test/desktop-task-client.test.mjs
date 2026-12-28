@@ -2314,6 +2314,137 @@ test('K: delegate preserves an unreadable or corrupted existing inbox request in
   assert.equal(await readJson(path.join(taskChannelPaths(home).state, `${corruptId}.json`)), null);
 });
 
+test('M: delegate rejects a syntactically valid but malformed same-name request and preserves its bytes', async (t) => {
+  const home = await tempHome(t);
+  await writeReady(home);
+  const inbox = taskChannelPaths(home).inbox;
+  await fs.mkdir(inbox, { recursive: true });
+  const base = () => ({
+    schemaVersion: SCHEMA_VERSION,
+    protocol: PROTOCOL_VERSION,
+    createdAt: new Date().toISOString(),
+    requester: { profile: 'acp' },
+    plan: structuredClone(PLAN),
+  });
+  const cases = [
+    ['wrong protocol', (taskId) => ({ ...base(), taskId, protocol: PROTOCOL_VERSION + 1 })],
+    ['mismatched taskId', () => ({ ...base(), taskId: 'desktop-task-another-name' })],
+    ['wrong requester profile', (taskId) => ({ ...base(), taskId, requester: { profile: 'web' } })],
+    ['invalid createdAt', (taskId) => ({ ...base(), taskId, createdAt: 'not-a-timestamp' })],
+    ['unexpected field', (taskId) => ({ ...base(), taskId, unexpected: true })],
+  ];
+  const { tool } = mount(home, { delegateTimeoutMs: 500 });
+  for (const [index, [label, build]] of cases.entries()) {
+    const taskId = `desktop-task-malformed-json-${index}`;
+    const file = path.join(inbox, `${taskId}.json`);
+    const bytes = `${JSON.stringify(build(taskId), null, 2)}\n`;
+    await fs.writeFile(file, bytes);
+    const result = await tool.execute({ action: 'delegate', plan: PLAN, taskId }, {});
+    assert.equal(result.ok, false, label);
+    assert.equal(result.code, 'E_DESKTOP_TASK_ID_CONFLICT', label);
+    assert.equal(await fs.readFile(file, 'utf8'), bytes, `${label}: bytes must be preserved`);
+    assert.equal(await readJson(path.join(taskChannelPaths(home).state, `${taskId}.json`)), null, label);
+  }
+});
+
+test('N: delegate keeps identical valid retries idempotent and still conflicts on different plan, cwd, or requester', async (t) => {
+  const home = await tempHome(t);
+  await writeReady(home);
+  const inbox = taskChannelPaths(home).inbox;
+  await fs.mkdir(inbox, { recursive: true });
+  const requestDocument = (taskId, overrides = {}) => ({
+    schemaVersion: SCHEMA_VERSION,
+    protocol: PROTOCOL_VERSION,
+    taskId,
+    createdAt: new Date().toISOString(),
+    requester: { profile: 'acp', sessionId: 'session-a' },
+    plan: structuredClone(PLAN),
+    cwd: home,
+    ...overrides,
+  });
+  const { tool } = mount(home, { delegateTimeoutMs: 40, statePollMs: 5 });
+  const identicalId = 'desktop-task-identical-retry-1';
+  const identicalFile = path.join(inbox, `${identicalId}.json`);
+  const identicalBytes = `${JSON.stringify(requestDocument(identicalId), null, 2)}\n`;
+  await fs.writeFile(identicalFile, identicalBytes);
+  const retried = await tool.execute(
+    { action: 'delegate', plan: PLAN, cwd: home, taskId: identicalId },
+    { agent: { id: 'session-a' } },
+  );
+  assert.equal(retried.ok, false);
+  assert.equal(retried.code, 'E_DESKTOP_TASK_SLOW', 'an identical valid retry reaches the normal state wait');
+  assert.equal(await fs.readFile(identicalFile, 'utf8'), identicalBytes);
+
+  const differentPlan = structuredClone(PLAN);
+  differentPlan.proposal.why = 'A different plan under the same task id.';
+  const conflictCases = [
+    {
+      label: 'different plan',
+      taskId: 'desktop-task-different-plan-1',
+      existing: (taskId) => requestDocument(taskId, { plan: differentPlan }),
+      args: (taskId) => ({ action: 'delegate', plan: PLAN, cwd: home, taskId }),
+    },
+    {
+      label: 'different cwd',
+      taskId: 'desktop-task-different-cwd-1',
+      existing: (taskId) => requestDocument(taskId),
+      args: (taskId) => ({ action: 'delegate', plan: PLAN, cwd: path.join(home, 'other'), taskId }),
+    },
+    {
+      label: 'different requester session',
+      taskId: 'desktop-task-different-session-1',
+      existing: (taskId) => requestDocument(taskId, { requester: { profile: 'acp', sessionId: 'session-b' } }),
+      args: (taskId) => ({ action: 'delegate', plan: PLAN, cwd: home, taskId }),
+    },
+  ];
+  for (const entry of conflictCases) {
+    const file = path.join(inbox, `${entry.taskId}.json`);
+    const bytes = `${JSON.stringify(entry.existing(entry.taskId), null, 2)}\n`;
+    await fs.writeFile(file, bytes);
+    const result = await tool.execute(entry.args(entry.taskId), { agent: { id: 'session-a' } });
+    assert.equal(result.ok, false, entry.label);
+    assert.equal(result.code, 'E_DESKTOP_TASK_ID_CONFLICT', entry.label);
+    assert.equal(await fs.readFile(file, 'utf8'), bytes, `${entry.label}: bytes must be preserved`);
+  }
+});
+
+test('O: createRequestIfAbsent reports a conflict when a malformed request wins the link race', async (t) => {
+  const home = await tempHome(t);
+  await writeReady(home);
+  const taskId = 'desktop-task-race-malformed-1';
+  const destination = path.join(taskChannelPaths(home).inbox, `${taskId}.json`);
+  const malformed = `${JSON.stringify({
+    schemaVersion: SCHEMA_VERSION,
+    protocol: PROTOCOL_VERSION + 1,
+    taskId,
+    createdAt: new Date().toISOString(),
+    requester: { profile: 'acp' },
+    plan: structuredClone(PLAN),
+  }, null, 2)}\n`;
+  const originalLink = fs.link;
+  let injected = false;
+  fs.link = async (existingPath, newPath) => {
+    if (!injected && newPath === destination) {
+      injected = true;
+      await fs.mkdir(path.dirname(newPath), { recursive: true });
+      await fs.writeFile(newPath, malformed);
+    }
+    return originalLink(existingPath, newPath);
+  };
+  t.after(() => { fs.link = originalLink; });
+  const { tool } = mount(home, { delegateTimeoutMs: 500 });
+  let result;
+  try {
+    result = await tool.execute({ action: 'delegate', plan: PLAN, taskId }, {});
+  } finally {
+    fs.link = originalLink;
+  }
+  assert.equal(injected, true, 'the link race was exercised');
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'E_DESKTOP_TASK_ID_CONFLICT');
+  assert.equal(await fs.readFile(destination, 'utf8'), malformed);
+});
+
 test('J: delegate rejects an invalid plan before resolving or spawning the Desktop host', async (t) => {
   const home = await tempHome(t);
   let spawnCalls = 0;
