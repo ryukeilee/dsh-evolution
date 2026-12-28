@@ -363,6 +363,115 @@ test('a legacy projection without scan coverage cannot prove a zero', async (t) 
   assert.equal(currentReview.records[0].value.invoked, false);
 });
 
+test('classifyUsageProjection: missing coverage is legacy-coverage', () => {
+  const verdict = classifyUsageProjection({
+    usage: {
+      source: 'session-evidence',
+      complete: true,
+      recordsComplete: true,
+      stale: false,
+      records: { [RECORD_ID]: { workflowInvocations: 0 } },
+    },
+    status: 'ok',
+    recordIds: [RECORD_ID],
+  });
+  assert.equal(verdict.ok, false);
+  assert.deepEqual(verdict.issues, [USAGE_PROJECTION_ISSUES.LEGACY_COVERAGE]);
+  assert.equal(verdict.primary, USAGE_PROJECTION_ISSUES.LEGACY_COVERAGE);
+});
+
+test('classifyUsageProjection: non-current coverage is legacy-coverage', () => {
+  for (const coverage of ['legacy', 'native-only-v0']) {
+    const verdict = classifyUsageProjection({
+      usage: {
+        source: 'session-evidence',
+        coverage,
+        complete: true,
+        recordsComplete: true,
+        stale: false,
+        records: { [RECORD_ID]: { workflowInvocations: 0 } },
+      },
+      status: 'ok',
+      recordIds: [RECORD_ID],
+    });
+    assert.equal(verdict.ok, false, coverage);
+    assert.deepEqual(verdict.issues, [USAGE_PROJECTION_ISSUES.LEGACY_COVERAGE], coverage);
+    assert.equal(verdict.primary, USAGE_PROJECTION_ISSUES.LEGACY_COVERAGE, coverage);
+  }
+});
+
+test('classifyUsageProjection: current coverage is ok', () => {
+  const verdict = classifyUsageProjection({
+    usage: {
+      source: 'session-evidence',
+      coverage: USAGE_PROJECTION_COVERAGE,
+      complete: true,
+      recordsComplete: true,
+      stale: false,
+      records: { [RECORD_ID]: { workflowInvocations: 0 } },
+    },
+    status: 'ok',
+    recordIds: [RECORD_ID],
+  });
+  assert.equal(verdict.ok, true);
+  assert.deepEqual(verdict.issues, []);
+  assert.equal(verdict.primary, null);
+});
+
+test('a missing-coverage legacy projection demands a rescan while positive counts stay facts', async (t) => {
+  const env = scratch(t);
+  writeRecord(env, { source: WIDGET_SOURCE });
+  const legacyUsage = (workflowInvocations) => ({
+    source: 'session-evidence',
+    capturedAt: new Date().toISOString(),
+    complete: true,
+    recordsComplete: true,
+    stale: false,
+    records: {
+      [RECORD_ID]: {
+        workflowInvocations,
+        verificationInvocations: 0,
+        unattributedInvocations: 0,
+        capabilityAssessment: 'self-contained',
+      },
+    },
+  });
+
+  const zeroReview = await readPublishedPluginReview({
+    paths: env.paths,
+    host: HOST,
+    usage: legacyUsage(0),
+    usageStatus: 'ok',
+  });
+  const zeroActions = zeroReview.nextActions.filter((row) => row.code === 'usage-projection-legacy-coverage');
+  assert.equal(zeroActions.length, 1, JSON.stringify(zeroReview.nextActions));
+  const [action] = zeroActions;
+  assert.equal(action.action, 'operator-action');
+  assert.deepEqual(action.issues, [USAGE_PROJECTION_ISSUES.LEGACY_COVERAGE]);
+  assert.equal(action.status, 'ok');
+  assert.match(action.command, /capability-usage\.mjs/);
+  assert.match(action.command, /--write/);
+  assert.match(action.command, /--assessments/);
+  assert.ok(action.command.includes(`--home '${env.root}'`), action.command);
+  assert.ok(action.command.includes(`--data-root '${env.dataRoot}'`), action.command);
+  assert.match(action.templateCommand, /--template/);
+  assert.equal(/\$\{/.test(action.command + action.templateCommand), false);
+  assert.equal(zeroReview.records[0].value.invoked, null);
+  assert.equal(zeroReview.retirementCandidates.length, 0);
+
+  const usedReview = await readPublishedPluginReview({
+    paths: env.paths,
+    host: HOST,
+    usage: legacyUsage(4),
+    usageStatus: 'ok',
+  });
+  assert.equal(usedReview.records[0].value.invoked, true);
+  assert.equal(usedReview.records[0].value.tier, 'in-use');
+  assert.equal(usedReview.records[0].value.workflowInvocations, 4);
+  assert.equal(usedReview.retirementCandidates.length, 0);
+  assert.equal(usedReview.nextActions.filter((row) => row.code === 'usage-projection-legacy-coverage').length, 1);
+});
+
 test('a damaged or oversized projection is reported, never guessed around', async (t) => {
   const env = scratch(t);
   writeRecord(env, { source: WIDGET_SOURCE });
