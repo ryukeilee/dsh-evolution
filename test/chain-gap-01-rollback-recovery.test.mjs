@@ -1339,7 +1339,7 @@ test('a restarted samples task with a journal missing its obligation follows the
   assert.equal(receipt.decision?.kind, 'benefit');
 });
 
-test('a tampered samples-only obligation exits without tools, stable commit, or successful learning', async (t) => {
+test('a tampered samples-only obligation stays replayable without tools, stable commit, or successful learning', async (t) => {
   const env = await createSamplesOnlyEnv(t);
   const plan = samplesOnlyTaskPlan();
   const taskId = mintTaskId();
@@ -1362,10 +1362,10 @@ test('a tampered samples-only obligation exits without tools, stable commit, or 
   const ctx = samplesOnlyHostContext(core, plan, { ownerId, taskId, toolCalls, canaryCalls });
   const host = createDesktopTaskHost(ctx, { dshHome: env.root, scanIntervalMs: 0, settlePollMs: 1 });
   t.after(() => host.dispose());
-  assert.deepEqual(await host.internals.recoverPreviousTasks(), [taskId]);
+  assert.deepEqual(await host.internals.recoverPreviousTasks(), [], 'an unverified obligation is not finalized');
   const state = await readJson(path.join(taskChannelPaths(env.root).state, `${taskId}.json`));
-  assert.equal(state.phase, 'interrupted');
-  assert.equal(state.error.code, 'E_DESKTOP_HOST_LOST');
+  assert.equal(state.phase, 'canary-observing', 'the replayable phase is preserved until the kernel proves an outcome');
+  assert.equal(state.error ?? null, null, 'no terminal host-lost error is written');
   assert.equal(toolCalls.length, 0, 'an unprovable descriptor never executes a tool');
   assert.equal(canaryCalls.length, 0);
   assert.equal(await fs.readFile(journalFile, 'utf8'), before, 'the kernel journal is untouched');
