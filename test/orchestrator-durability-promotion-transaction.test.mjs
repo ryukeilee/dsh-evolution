@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { EvolutionOrchestrator, writeDurablePromotion, recoverInterruptedPromotion } from '../lib/orchestrator.js';
+import { createHash } from 'node:crypto';
+import { EvolutionOrchestrator, writeDurablePromotion, recoverInterruptedPromotion, evidenceSnapshotPath } from '../lib/orchestrator.js';
 import {
   scratchRoot, promotionPaths, unitPromotionRuntime, promotionExperiment, HOST_CODE,
   orchestratorContext, exists, readJournal,
@@ -202,6 +203,89 @@ test('P3-17 an external EVOLUTION.md edit during the commit is refused, not over
   assert.equal(journal.phase, 'rollback-failed');
   assert.ok(journal.rollbackFailures.some(failure => failure.target === paths.evolutionPath), JSON.stringify(journal.rollbackFailures));
   assert.match(error.message, /rollback failed/);
+});
+
+test('a sidecar write failure rolls back the prepared journal and the next promotion succeeds', async t => {
+  const root = await scratchRoot('promotion-sidecar-failure');
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const paths = promotionPaths(root);
+  await fsp.writeFile(paths.compositionPath, '[]\n');
+  paths.promotionRuntime = unitPromotionRuntime();
+  const experiment = promotionExperiment('exp-sidecar-failure');
+  const sidecar = evidenceSnapshotPath(paths.archiveDir, experiment.id);
+  const originalRename = fsp.rename;
+  let injected = false;
+  fsp.rename = async function failingRename(from, to) {
+    if (!injected && String(to) === sidecar) {
+      injected = true;
+      // Publish the sidecar bytes first, then fail like a directory fsync error:
+      // cleanup must handle a file that landed despite the thrown failure.
+      await originalRename.call(this, from, to);
+      throw new Error('synthetic evidence sidecar failure');
+    }
+    return originalRename.call(this, from, to);
+  };
+  let error;
+  try {
+    await writeDurablePromotion({ experiment, paths, packageInspection: { code: { host: HOST_CODE } } });
+  } catch (caught) {
+    error = caught;
+  } finally {
+    fsp.rename = originalRename;
+  }
+  assert.ok(error, 'the promotion was refused');
+  assert.equal(injected, true);
+  assert.match(error.message, /synthetic evidence sidecar failure/);
+  assert.equal(await exists(paths.promotionStateDir), false, 'the prepared journal was rolled back and removed');
+  assert.equal(await exists(sidecar), false, 'the sidecar published by the failed attempt was cleaned up');
+  assert.equal(await fsp.readFile(paths.compositionPath, 'utf8'), '[]\n', 'the composition was restored');
+  assert.equal(await exists(path.join(paths.pluginRoot, `dsh-evolution-promoted-${createHash('sha256').update(experiment.id).digest('hex').slice(0, 12)}`)), false);
+
+  // A terminal failure archive at the planned path no longer conflicts with a
+  // leftover prepared journal.
+  const archive = path.join(paths.archiveDir, `${experiment.id}.md`);
+  await fsp.writeFile(archive, '# Evolution experiment exp-sidecar-failure\n\n- state: promotion-failed\n');
+  assert.deepEqual(await recoverInterruptedPromotion(paths), { recovered: false, status: 'none' });
+  assert.equal(await exists(paths.promotionStateDir), false);
+
+  const next = promotionExperiment('exp-sidecar-retry');
+  const durable = await writeDurablePromotion({ experiment: next, paths, packageInspection: { code: { host: HOST_CODE } } });
+  assert.equal((await readJournal(paths)).phase, 'canary-observing');
+  assert.ok(durable.journalPath);
+});
+
+test('a sidecar write failure restores a pre-existing sidecar instead of deleting it', async t => {
+  const root = await scratchRoot('promotion-sidecar-restore');
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const paths = promotionPaths(root);
+  await fsp.writeFile(paths.compositionPath, '[]\n');
+  await fsp.mkdir(paths.archiveDir, { recursive: true });
+  paths.promotionRuntime = unitPromotionRuntime();
+  const experiment = promotionExperiment('exp-sidecar-restore');
+  const sidecar = evidenceSnapshotPath(paths.archiveDir, experiment.id);
+  const previous = '{"previous":true}\n';
+  await fsp.writeFile(sidecar, previous);
+  const originalRename = fsp.rename;
+  let injected = false;
+  fsp.rename = async function failingRename(from, to) {
+    if (!injected && String(to) === sidecar) {
+      injected = true;
+      await originalRename.call(this, from, to);
+      throw new Error('synthetic evidence sidecar failure');
+    }
+    return originalRename.call(this, from, to);
+  };
+  try {
+    await assert.rejects(
+      writeDurablePromotion({ experiment, paths, packageInspection: { code: { host: HOST_CODE } } }),
+      /synthetic evidence sidecar failure/,
+    );
+  } finally {
+    fsp.rename = originalRename;
+  }
+  assert.equal(injected, true);
+  assert.equal(await exists(paths.promotionStateDir), false);
+  assert.equal(await fsp.readFile(sidecar, 'utf8'), previous, 'the prior sidecar bytes are restored');
 });
 
 test('P3-17 the normal commit still writes EVOLUTION.md when nothing was edited', async t => {
