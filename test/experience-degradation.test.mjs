@@ -89,7 +89,9 @@ test('verification roots cannot create or recover workflow losses on the same ag
   emit('grep', 'ordinary-recovery-2', success);
 
   const store = app.get('evolutionExperience').store;
-  assert.equal(store.stats().events, 3);
+  // Two degradation facts, one ordinary grep failure and the bounded clean
+  // success checkpoint written after that local failure episode.
+  assert.equal(store.stats().events, 4);
   const { records } = store.discover();
   const losses = records.filter((row) => row.issueType === 'tool degradation');
   assert.deepEqual(losses.map((row) => [row.failureMode, row.occurrences, row.recoveryTool, row.metrics.recoverycalls.sum]), [
