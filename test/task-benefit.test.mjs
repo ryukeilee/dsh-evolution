@@ -559,12 +559,14 @@ test('E2 a repair claim still needs every candidate session to be correct', () =
   assert.match(result.issues.join(' '), /every candidate session must answer the task correctly/);
 });
 
-test('E3 a partially failing baseline is refused instead of being read as a repair', () => {
+test('E3 a partially failing baseline is a valid negative measurement, not a repair', () => {
   const result = validateTaskBenefit(repairArtifact({ baseline: { ...repairArtifact().baseline, correct: 2 } }), contextPolicy);
-  assert.equal(result.ok, false);
+  assert.equal(result.ok, true, result.issues.join('; '));
   assert.equal(result.benefit, false);
+  assert.ok(result.artifact, 'a partial repair measurement must stay recorded');
   assert.equal(result.artifact.qualityBenefit, false);
-  assert.match(result.issues.join(' '), /needs every baseline session to answer incorrectly/);
+  assert.match(result.issues.join(' '), /baseline/i);
+  assert.match(result.artifact.issues.join(' '), /baseline/i);
 });
 
 test('E4 the efficiency contract keeps its exact wording for a failing baseline', () => {
