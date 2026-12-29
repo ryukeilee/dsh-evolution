@@ -6,7 +6,9 @@
  * runner turns into evidence.
  *
  * Steps: inspect -> propose -> trial -> measure -> revert, plus memory
- * persistence and a complete 12-tool registration count.
+ * persistence and a complete 12-tool registration count. The measurement
+ * carries the deterministic, source-bound task-coupled acceptance fixture so
+ * the revert follows the verified evidence path that writes failure memory.
  *
  * The probe never throws a whole runtime dump at the runner: on failure it
  * returns the collected steps plus a compact signature diff, so a failed
@@ -15,6 +17,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readToolCatalogue } from '../../../lib/cordis-compat.js';
+import { fixtureTaskBenefit } from '../fixture-task-benefit.mjs';
 
 export const inject = ['evolution', 'agents', 'tools'];
 
@@ -152,20 +155,29 @@ export function apply(ctx) {
       baseline = preTrialSignature;
       steps.push({ name: 'pre-trial-host-drift', ok: true });
 
+      const hostCode = 'return { name: "evolution-acceptance-listener", apply(ctx) { ctx.on("evolution/acceptance", () => {}); } };';
       const trial = await call('evolution_trial', {
         experimentId: proposed.experimentId,
         composition: {
           name: 'acceptance-probe',
           purpose: 'prove a reversible Cordis registration is installed and torn down',
-          code: { host: 'return { name: "evolution-acceptance-listener", apply(ctx) { ctx.on("evolution/acceptance", () => {}); } };' },
+          code: { host: hostCode },
         },
       });
       if (trial?.ok === false) return { tools, toolCount: tools.length, steps, failure: 'trial refused' };
 
+      const taskId = 'acceptance-core-flow';
+      const taskBenefit = fixtureTaskBenefit({
+        hostCode,
+        taskId,
+        applicability: ctx.evolution.orchestrator.applicability(),
+      });
       const measured = await call('evolution_measure', {
         experimentId: proposed.experimentId,
+        taskId,
         observation: {
           solvesProblem: true,
+          taskBenefit,
           orphanResources: ['none'],
           metrics: { errors: 0 },
           beforeMetrics: { errors: 1 },

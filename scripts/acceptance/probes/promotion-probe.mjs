@@ -22,6 +22,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { readToolCatalogue } from '../../../lib/cordis-compat.js';
+import { fixtureTaskBenefit } from '../fixture-task-benefit.mjs';
 
 export const inject = ['evolution', 'agents', 'tools'];
 
@@ -106,6 +107,7 @@ export async function runPromotionProbe(ctx, onStep = () => {}) {
       if (stable < 4) throw new Error('the live runtime signature did not stabilize before promotion');
       steps.push({ name: 'runtime-stable', ok: true });
       const toolName = `promotion_probe_${suffix}`;
+      const hostCode = `return { name: ${JSON.stringify(toolName)}, apply(ctx) { ctx.on('promotion/probe/${toolName}', (payload) => { payload.hits += 1; }); } };`;
       const proposed = await call('evolution_propose', {
         why: `official Include promotion probe (${suffix})`,
         target: `plugin:${toolName}`,
@@ -117,15 +119,23 @@ export async function runPromotionProbe(ctx, onStep = () => {}) {
         composition: {
           name: toolName,
           purpose: 'prove the official promotion lifecycle registers and retires a real listener',
-          code: { host: `return { name: ${JSON.stringify(toolName)}, apply(ctx) { ctx.on('promotion/probe/${toolName}', (payload) => { payload.hits += 1; }); } };` },
+          code: { host: hostCode },
         },
       });
       if (!has(toolName)) throw new Error(`the trial listener ${toolName} was not registered`);
       await executeMarker(toolName);
+      const taskId = `promotion-probe-${suffix}`;
+      const taskBenefit = fixtureTaskBenefit({
+        hostCode,
+        taskId,
+        applicability: evolution.orchestrator.applicability(),
+      });
       await call('evolution_measure', {
         experimentId: proposed.experimentId,
+        taskId,
         observation: {
           solvesProblem: true,
+          taskBenefit,
           orphanResources: ['none'],
           metrics: { errors: 0 },
           beforeMetrics: { errors: 1 },

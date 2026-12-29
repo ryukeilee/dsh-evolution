@@ -43,6 +43,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { readToolCatalogue } from '../../../lib/cordis-compat.js';
+import { fixtureTaskBenefit } from '../fixture-task-benefit.mjs';
 
 export const inject = ['evolution', 'agents', 'tools'];
 
@@ -290,10 +291,18 @@ export async function runCrossEntryPublish(ctx, onStep = () => {}) {
     }
     if (!hasListener(marker)) throw new Error(`the trial listener ${marker} was not registered`);
     const trialHits = await executeMarker(marker);
+    const taskId = `cross-entry-${suffix}`;
+    const taskBenefit = fixtureTaskBenefit({
+      hostCode,
+      taskId,
+      applicability: orchestrator.applicability(),
+    });
     await call('evolution_measure', {
       experimentId,
+      taskId,
       observation: {
         solvesProblem: true,
+        taskBenefit,
         orphanResources: ['none'],
         metrics: { errors: 0 },
         beforeMetrics: { errors: 1 },

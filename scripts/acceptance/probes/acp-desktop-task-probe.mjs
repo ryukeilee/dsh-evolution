@@ -5,6 +5,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fixtureTaskBenefit } from '../fixture-task-benefit.mjs';
 export const inject = ['evolution', 'agents', 'tools'];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -69,10 +70,17 @@ async function run(ctx, requestPath) {
     if (JSON.stringify(renderedValue) !== JSON.stringify(expected)) throw new Error('Trial rendered output mismatch');
     samples.push({ input: text, result, renderedValue });
   }
-  const measured = await call('evolution_measure', { experimentId, observation: {
+  const taskId = `acp-desktop-task-${request.id}`;
+  const taskBenefit = fixtureTaskBenefit({
+    hostCode: request.hostCode,
+    taskId,
+    applicability: ctx.evolution.orchestrator.applicability(),
+  });
+  const measured = await call('evolution_measure', { experimentId, taskId, observation: {
     solvesProblem: true, orphanResources: ['none'], metrics: { errors: 0 }, beforeMetrics: { errors: absentBefore ? 1 : 0 }, afterMetrics: { errors: 0 },
     sampleCount: samples.length, observationWindow: 'two actual deterministic trial tool calls',
     benefitEvidence: 'tool absent before trial, both registered-tool outputs matched expected values',
+    taskBenefit,
     repeatable: true, regressionPassed: true, reversible: true,
     cleanupEvidence: 'promotion must dispose the real Trial and prove the captured runtime baseline',
   } });
