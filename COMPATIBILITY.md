@@ -117,6 +117,45 @@ post-`0.4.1` fixes already in `0.4.2` plus the new adapter audit are recorded in
 sides, while `0.2.2-rc.1` through `0.2.2-rc.5` and `0.3.0-rc.1` through
 `0.4.0-rc.1` keep the `--no-hmr` deployment shape.
 
+`0.6.0` is a quality release on top of `0.5.1`: it changes no host
+interface, compatibility range, declared host set, persistence schema version,
+tool surface or parameter shape, authorization source, or the eight
+unconditional promotion gates; Host-only promotion, the Cordis trust root,
+`engines` and `package.json#files` are unchanged as well. Its changed `lib/`
+modules (`capability-usage`, `desktop-task-client`, `dockyard-domain/evaluator`,
+`dockyard-domain/knowledge`, `experience-collector`, `experience-plan`,
+`experience-recall`, `orchestrator`, `self-evolution-review`,
+`shared-experience`) and `docs/audit/replay/capability-usage.mjs` carry the
+M0–M11 quality plan recorded in `CHANGELOG.md`: promotion gates only accept
+kernel-derived probe pairs or `validateTaskBenefit`-validated task-coupled
+artifacts, while legacy self-reports stay in archives/diagnostics as
+`insufficient-evidence` without durable failure learning; conclusions follow
+the latest effective verdict and loss-kind scope; task and workflow evidence
+gain deterministic paired statistics and insufficiency stratification; canary
+observations carry explicit provenance; the advisory evaluator covers
+task-coupled metrics; unified review adds bounded read-only
+`signals`/`productionSignals` and up to three experience-candidate actions
+while preserving blocking-stable priority; usage rescans preserve reviewed
+assessments by `sourceSha256` with `assessmentCarried`; `evolution_plan` adds
+`structuredAcceptance`, `evidenceStrength` and `scoringVersion: 2` with
+`legacyScore` plus a bounded score bonus (the H-approved exception recorded in
+SPEC §5.3); below-threshold clean successes persist as failure-bound outcome
+checkpoints across restarts without faking recovery. All new fields are
+additive and old stable records, archives and schema 1/2 databases remain
+readable; ordinary opens never migrate or build indexes. The same thirteen
+exact hosts keep the same acceptance shape (three HMR-enabled hosts and ten
+`--no-hmr` hosts with base plus `--experience-evolution`). Base probes no
+longer submit synthetic task-coupled artifacts as real-session evidence:
+`core` asserts that a legacy self-report is refused by the gates and proves
+failure-memory persistence with a real failing Trial; `promotion` uses real
+kernel `evolution_probe` pairs (probe-registered, official concurrency-safe
+fixture capabilities) on hosts with the official batch executor, while the
+three hosts before `0.2.2-rc.1` verify the honest M1 outcome (legacy
+self-report refused by `promotion-gate`, owner gate held, clean revert and no
+promoted listener after restart). `cross-entry-promotion` and
+`acp-desktop-task` also use real probe pairs; `--experience-evolution` and
+the out-of-band task-benefit producer keep the real probe/task evidence paths.
+
 `0.5.1` is a patch release on top of `0.5.0`: it changes no host
 interface, compatibility range, declared host set, persistence schema, tool
 surface, authorization source or promotion gate. Its five changed `lib/`
@@ -172,7 +211,7 @@ verified must still describe the pinned artifact (content *and* bytes), while a
 host the pin never covered must describe the content this tree builds, because an
 older build's record proves nothing about this one. `0.4.2` pinned the previous
 twelve hosts; the `0.5.0` release added `0.4.0-rc.1` and pins all thirteen
-hosts, and the `0.5.1` release pin covers the same thirteen declared hosts.
+hosts; the `0.5.1` and `0.6.0` release pins cover the same thirteen declared hosts.
 This is why a host's record moves from the added-host lane to the pinned lane
 only when a new pin is cut.
 The split is `release/manifest.json#verifiedHosts`, so it moves only when a new
@@ -271,7 +310,12 @@ base, experience-evolution and session-boundary steps. `0.5.1` is a patch
 release with no host-interface change; its pinned artifact is accepted across
 the same thirteen hosts with the same base and `--experience-evolution` matrix
 described above and records the results in `release/manifest.json` and
-`docs/evidence/dsh-<host>.json`.
+`docs/evidence/dsh-<host>.json`. `0.6.0` changes no host interface and keeps
+the same thirteen-host base plus `--experience-evolution` matrix for its
+pinned artifact; its base probes use honest lifecycle/failed-Trial and kernel
+probe paths described above (old hosts verify legacy gate refusal and clean
+revert instead of fabricating promotion evidence), while
+`--experience-evolution` keeps real probe-derived evidence.
 
 ### Verified compatibility matrix
 
@@ -675,7 +719,7 @@ from its own asar-packed runtime, so on that path `host.modules` stays
 `not-evaluated` (`host-package-root-unavailable`) and `host.composition` stays
 `not-evaluated` (profile not fully initialized); the thirteen
 `docs/evidence/dsh-<host>.json` runs remain the module-level evidence. For
-`0.4.0`, `0.4.1`, `0.4.2`, `0.5.0` and `0.5.1`, real Desktop Standard positive / Chat
+`0.4.0`, `0.4.1`, `0.4.2`, `0.5.0`, `0.5.1` and `0.6.0`, real Desktop Standard positive / Chat
 restriction and real T3 ACP default-persistent acceptance are performed by the
 Lead's isolated on-site acceptance (with the private six-plugin evidence kept
 outside this public repository); this repository's `0.3.0-rc.3`, `0.3.0-rc.4`
