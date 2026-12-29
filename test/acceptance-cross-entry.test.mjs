@@ -197,6 +197,12 @@ test('the runner uses a per-run marker namespace and proves the exact listener c
   assert.match(runner, /electron: publish\.hostRuntime\.electron/);
   assert.match(runner, /applicationVersion: desktopAppVersion\(desktopBinary\)/);
   assert.match(runner, /treeDigest\(dataRoot/);
+  // Startup reconciliation progress is kernel bookkeeping: the Desktop review
+  // boots write it after the promotion snapshot, while consumers never load the
+  // kernel. It must stay excluded from the promotion-state proof like consumer
+  // state and the shared publication lock.
+  assert.match(runner, /const RECONCILE_PROGRESS = '\.evolution-reconcile'/);
+  assert.match(runner, /const STATE_WRITES = \[[^\]]*RECONCILE_PROGRESS\]/);
   assert.match(runner, /const revalidateHome = path\.join\(work, 'revalidate-home'\)/);
 
   const publish = fs.readFileSync(promotionProbe, 'utf8');
