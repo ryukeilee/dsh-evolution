@@ -20,8 +20,10 @@
  *      `restart-required` / `no-hmr` and apply the saved selection on restart)
  *   6. CLI uninstall, host boot with the bundle absent, CLI reinstall
  *   7. core flow again, proving the original user data was retained
- *   8. the README upgrade/rollback flow, real promotion through the official
- *      Include adapter across restarts, and a canary rollback
+ *   8. the README upgrade/rollback flow, promotion through the official
+ *      Include adapter across restarts (kernel-probe evidence on hosts with the
+ *      official batch executor; on older hosts the honest M1 legacy self-report
+ *      refusal + clean revert), and a canary rollback
  *   9. (with --experience-evolution) real tool failures -> evolution_plan ->
  *      paired baseline/candidate probes -> refuse or promote -> restart recall
  *  10. (with --cross-entry) publish a stable promotion from the full-kernel Web
@@ -1399,38 +1401,56 @@ async function main() {
   if (memorySha() !== beforeUpgrade) throw new Error('the rollback changed Evolution user data');
   evidence.upgradeRollback.preservedUserData = true;
 
-  // 8. real promotion through the official Include adapter, across restarts.
-  //    The promote phase commits the candidate at the startup barrier, the
-  //    restart-and-rollback phase proves the committed listener survived a real
+  // 8. promotion through the official Include adapter, across restarts.
+  //    On hosts with the official batch tool executor the promote phase derives
+  //    a real kernel probe pair, commits the candidate at the startup barrier,
+  //    restart-and-rollback proves the committed listener survived a real
   //    restart and that a canary regression removes only the new candidate, and
-  //    the verify phase re-checks the committed state after a further restart.
+  //    verify re-checks the committed state after a further restart. Hosts before
+  //    0.2.2-rc.1 have no batch executor: the same phases verify the honest M1
+  //    outcome (legacy self-report refused by the gates, clean revert, nothing
+  //    promoted across restart) instead of fabricating task evidence.
   const promotionFile = path.join(PROBES, 'promotion-probe.mjs');
   evidence.promotion = {};
   for (const command of ['promote', 'restart-and-rollback', 'verify']) {
     const outcome = await bootProbe(`promotion-${command}`, promotionFile, {
       EVOLUTION_PROMOTION_COMMAND: command,
+      EVOLUTION_PROMOTION_MODE: EXPERIENCE_EVOLUTION_HOSTS.includes(options.host) ? 'probe' : 'legacy-refusal',
       EVOLUTION_ACCEPTANCE_CWD: work,
     });
     const result = outcome.result;
+    const mode = result?.mode === 'legacy-refusal' ? 'legacy-refusal' : 'probe';
     const ok = !outcome.error && Boolean(result) && (
-      command === 'promote' ? result.promotedListener === true
-        : command === 'restart-and-rollback' ? result.rollbackVerified === true
-          : result.verified === true);
+      mode === 'legacy-refusal'
+        ? command === 'promote'
+          ? result.legacyRefused === true && result.runtimeRecovered === true && result.promotedListener === false
+          : command === 'restart-and-rollback'
+            ? result.legacyRefusalPersisted === true && result.promotedListener === false
+            : result.legacyRefusalPersisted === true && result.verified === true
+        : command === 'promote' ? result.promotedListener === true
+          : command === 'restart-and-rollback' ? result.rollbackVerified === true
+            : result.verified === true);
     record(`promotion-${command}`, {
       ok,
+      mode,
       steps: result?.steps?.map((step) => ({ name: step.name, ok: step.ok, phase: step.phase })),
       startupPhase: result?.startup?.phase,
       committed: result?.promotion?.durable,
       rolledBack: result?.rollbackPromotion?.durable,
+      legacyRefused: result?.legacyRefused,
+      runtimeRecovered: result?.runtimeRecovered,
       error: outcome.error,
     });
     if (outcome.error) throw new Error(`promotion ${command} failed: ${outcome.error}`);
     if (!ok) throw new Error(`promotion ${command} did not reach its expected end state`);
     evidence.promotion[command] = {
       ok,
+      mode,
       startupPhase: result?.startup?.phase,
       committed: result?.promotion?.durable,
       rolledBack: result?.rollbackPromotion?.durable,
+      legacyRefused: result?.legacyRefused,
+      runtimeRecovered: result?.runtimeRecovered,
     };
   }
 

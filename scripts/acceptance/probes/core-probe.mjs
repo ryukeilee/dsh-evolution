@@ -5,10 +5,11 @@
  * host services it declares, never a model, and reports a structured result the
  * runner turns into evidence.
  *
- * Steps: inspect -> propose -> trial -> measure -> revert, plus memory
- * persistence and a complete 12-tool registration count. The measurement
- * carries the deterministic, source-bound task-coupled acceptance fixture so
- * the revert follows the verified evidence path that writes failure memory.
+ * Steps: inspect -> propose -> trial -> legacy measure -> revert, plus a real
+ * failing Trial that proves durable failure-memory persistence, and a complete
+ * 12-tool registration count. The legacy self-report is retained for diagnosis
+ * but is not gate evidence (M1); this probe asserts that refusal and never
+ * submits a synthetic task-coupled artifact as real-session evidence.
  *
  * The probe never throws a whole runtime dump at the runner: on failure it
  * returns the collected steps plus a compact signature diff, so a failed
@@ -17,7 +18,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readToolCatalogue } from '../../../lib/cordis-compat.js';
-import { fixtureTaskBenefit } from '../fixture-task-benefit.mjs';
 
 export const inject = ['evolution', 'agents', 'tools'];
 
@@ -166,18 +166,10 @@ export function apply(ctx) {
       });
       if (trial?.ok === false) return { tools, toolCount: tools.length, steps, failure: 'trial refused' };
 
-      const taskId = 'acceptance-core-flow';
-      const taskBenefit = fixtureTaskBenefit({
-        hostCode,
-        taskId,
-        applicability: ctx.evolution.orchestrator.applicability(),
-      });
       const measured = await call('evolution_measure', {
         experimentId: proposed.experimentId,
-        taskId,
         observation: {
           solvesProblem: true,
-          taskBenefit,
           orphanResources: ['none'],
           metrics: { errors: 0 },
           beforeMetrics: { errors: 1 },
@@ -192,14 +184,67 @@ export function apply(ctx) {
         },
       });
       if (measured?.ok === false) return { tools, toolCount: tools.length, steps, failure: 'measure refused' };
+      // M1 evidence authority: caller-supplied legacy measurements stay in
+      // archive/diagnostics and cannot satisfy gate evidence. This probe
+      // asserts the refusal instead of fabricating real-session evidence.
+      if (measured?.gates?.measuredEvidence !== false || measured?.gates?.regressionTest !== false) {
+        throw new Error(`legacy self-report unexpectedly satisfied gate evidence: ${JSON.stringify(measured?.gates)}`);
+      }
+      steps.push({ name: 'legacy-gate-refusal', ok: true });
 
       const reverted = await call('evolution_revert', { experimentId: proposed.experimentId });
       const afterRuntime = await call('evolution_runtime_inspect', {});
       const signatureDiff = diffSignatures(baseline, signatureOf(afterRuntime));
 
       const dataRoot = ctx.evolution.dataRoot;
+      const beforeFailedTrial = signatureOf(await call('evolution_runtime_inspect', {}));
+      // Failure-memory persistence is a real lifecycle behaviour: a Trial that
+      // fails with a non-environment error is archived and learned. This is a
+      // genuine failing Trial in the live host, not forged gate evidence.
+      const failing = await call('evolution_propose', {
+        why: 'acceptance probe: prove a failing Trial writes durable failure memory',
+        target: 'plugin:acceptance-failing-probe',
+        impactScope: ['acceptance-only'],
+        successMetrics: ['a failing Trial records one durable failure-memory entry'],
+      });
+      if (failing?.ok === false) return { tools, toolCount: tools.length, steps, failure: 'failing proposal refused' };
+      let failedTrial = null;
+      try {
+        const trialTool = ctx.tools.get('evolution_trial', agent);
+        if (!trialTool) throw new Error('the official registry cannot resolve evolution_trial');
+        const result = await trialTool.execute({
+          experimentId: failing.experimentId,
+          composition: {
+            name: 'acceptance-failing-probe',
+            purpose: 'produce a real non-transient Trial failure for failure-memory persistence',
+            code: { host: 'throw new Error("acceptance failed trial");' },
+          },
+        }, { agent, signal: new AbortController().signal });
+        failedTrial = result?.ok === false ? result : { unexpected: true };
+      } catch (error) {
+        failedTrial = { thrown: true, code: error?.code ?? null, message: String(error?.message ?? error).slice(0, 200) };
+      }
+      steps.push({ name: 'failing-trial', ok: false, phase: failedTrial?.unexpected ? 'unexpected-success' : 'trial-failed' });
+      if (failedTrial?.unexpected) throw new Error('the failing acceptance trial unexpectedly succeeded');
+      if (ctx.evolution.orchestrator.experiments.has(failing.experimentId)) {
+        throw new Error('the failed Trial record was not cleaned up');
+      }
+      const afterFailedTrial = signatureOf(await call('evolution_runtime_inspect', {}));
+      const failedCleanupDiff = diffSignatures(beforeFailedTrial, afterFailedTrial);
+      if (Object.keys(failedCleanupDiff).length) {
+        throw new Error(`the failed Trial did not restore the runtime: ${JSON.stringify(failedCleanupDiff)}`);
+      }
+      steps.push({ name: 'failing-trial-cleanup', ok: true });
       await fs.access(path.join(dataRoot, 'evolution-memory.json'));
       const afterMemory = ctx.evolution.orchestrator.memory.snapshot().entries;
+      if (afterMemory.length < 1) {
+        throw new Error('a failing Trial did not persist a failure-memory entry');
+      }
+      const failedEntry = afterMemory.find((entry) => typeof entry?.signature === 'string'
+        && (JSON.stringify(entry).includes('acceptance-failing-probe') || JSON.stringify(entry).includes('acceptance failed trial')));
+      if (!failedEntry && existingMemory.length === 0) {
+        throw new Error(`the failed Trial persisted memory without the expected failure entry: ${JSON.stringify(afterMemory.map((entry) => entry?.signature ?? null))}`);
+      }
       const existingRetained = existingMemory.every((entry) => afterMemory.some((current) => current.signature === entry.signature));
 
       return {
@@ -213,6 +258,7 @@ export function apply(ctx) {
         signatureDiff,
         dataRoot,
         memoryPersisted: true,
+        failedTrialLearned: true,
         memoryEntriesBefore: existingMemory.length,
         memoryEntriesAfter: afterMemory.length,
         existingMemoryRetained: existingRetained,

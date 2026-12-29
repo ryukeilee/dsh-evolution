@@ -5,9 +5,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { fixtureTaskBenefit } from '../fixture-task-benefit.mjs';
 export const inject = ['evolution', 'agents', 'tools'];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const CONTROL_TOOL = 'acp_desktop_probe_control';
 
 export function apply(ctx) {
   const requestPath = process.env.EVOLUTION_ACP_TASK;
@@ -39,6 +39,33 @@ async function run(ctx, requestPath) {
     steps.push({ name, phase: result?.phase ?? null, stable: result?.stable ?? null });
     return result;
   };
+  const summarizeSamples = (samples) => {
+    const summary = { total: 0, errors: 0, target: { total: 0, errors: 0 }, control: { total: 0, errors: 0 } };
+    for (const sample of Array.isArray(samples) ? samples : []) {
+      const bucket = sample?.role === 'control' ? summary.control : summary.target;
+      bucket.total += 1;
+      if (sample?.isError === true) { bucket.errors += 1; summary.errors += 1; }
+      summary.total += 1;
+    }
+    return summary;
+  };
+  // A concurrency-safe control fixture for the official paired probe; it never
+  // changes the candidate tool surface or claims real-session evidence.
+  if (!ctx.tools.get(CONTROL_TOOL, agent)) {
+    ctx.tools.register({
+      name: CONTROL_TOOL,
+      description: 'Acceptance fixture control capability for the Desktop paired probe.',
+      parameters: { type: 'object', properties: {} },
+      output: { schema: {}, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+      isConcurrencySafe: () => true,
+      async execute() {
+        const payload = { hits: 0 };
+        await ctx.parallel('acp-desktop/control', payload);
+        if (payload.hits !== 0) throw new Error('a mounted candidate interfered with the control capability');
+        return { ok: true, marker: 'acp-desktop-control-v1' };
+      },
+    });
+  }
   // Capture the trial baseline only after the actual Desktop composition settles.
   let prior, stable = 0;
   for (let n = 0; n < 80 && stable < 4; n++) {
@@ -57,6 +84,24 @@ async function run(ctx, requestPath) {
     successMetrics: ['two actual text-statistics calls produce the expected characters and line counts'],
   });
   const experimentId = proposed.experimentId;
+  const scenario = {
+    id: `acp-desktop-task-${request.id}-v1`,
+    description: 'acceptance fixture: a missing read-only capability and an independent control capability',
+    repetitions: 3,
+    steps: [
+      { name: request.toolName, arguments: { text: 'abc' }, role: 'target', absentInBaseline: true },
+      { name: CONTROL_TOOL, arguments: {}, role: 'control' },
+    ],
+  };
+  const baselineRaw = await call('evolution_probe', { experimentId, phase: 'baseline', scenario });
+  if (baselineRaw?.safety?.policy !== 'official-concurrency-safe') {
+    throw new Error(`the baseline probe did not run the official concurrency-safe preflight: ${JSON.stringify(baselineRaw?.safety)}`);
+  }
+  const baselineSummary = summarizeSamples(baselineRaw?.samples);
+  if (baselineSummary.target.total < 1 || baselineSummary.target.errors !== baselineSummary.target.total) {
+    throw new Error(`the baseline target did not fail on every sample: ${JSON.stringify(baselineSummary)}`);
+  }
+  if (baselineSummary.control.errors !== 0) throw new Error(`the baseline control did not succeed: ${JSON.stringify(baselineSummary)}`);
   await call('evolution_trial', { experimentId, composition: {
     name: request.id, purpose: 'Read-only text statistics; no filesystem, network or process access', code: { host: request.hostCode },
   } });
@@ -70,20 +115,24 @@ async function run(ctx, requestPath) {
     if (JSON.stringify(renderedValue) !== JSON.stringify(expected)) throw new Error('Trial rendered output mismatch');
     samples.push({ input: text, result, renderedValue });
   }
-  const taskId = `acp-desktop-task-${request.id}`;
-  const taskBenefit = fixtureTaskBenefit({
-    hostCode: request.hostCode,
-    taskId,
-    applicability: ctx.evolution.orchestrator.applicability(),
-  });
-  const measured = await call('evolution_measure', { experimentId, taskId, observation: {
-    solvesProblem: true, orphanResources: ['none'], metrics: { errors: 0 }, beforeMetrics: { errors: absentBefore ? 1 : 0 }, afterMetrics: { errors: 0 },
-    sampleCount: samples.length, observationWindow: 'two actual deterministic trial tool calls',
-    benefitEvidence: 'tool absent before trial, both registered-tool outputs matched expected values',
-    taskBenefit,
+  const candidateRaw = await call('evolution_probe', { experimentId, phase: 'candidate', scenario });
+  if (candidateRaw?.safety?.policy !== 'official-concurrency-safe') {
+    throw new Error(`the candidate probe did not run the official concurrency-safe preflight: ${JSON.stringify(candidateRaw?.safety)}`);
+  }
+  const candidateSummary = summarizeSamples(candidateRaw?.samples);
+  if (candidateSummary.target.total < 1 || candidateSummary.target.errors !== 0) {
+    throw new Error(`the candidate target did not succeed: ${JSON.stringify(candidateSummary)}`);
+  }
+  if (candidateSummary.control.errors !== 0) throw new Error(`the candidate broke the control capability: ${JSON.stringify(candidateSummary)}`);
+  const measured = await call('evolution_measure', { experimentId, observation: {
+    solvesProblem: true, orphanResources: ['none'],
     repeatable: true, regressionPassed: true, reversible: true,
     cleanupEvidence: 'promotion must dispose the real Trial and prove the captured runtime baseline',
   } });
+  if (measured?.gates?.measuredEvidence !== true || measured?.gates?.realBenefit !== true
+    || measured?.observation?.probeDerived !== true) {
+    throw new Error(`the kernel probe pair did not satisfy the measured gates: ${JSON.stringify(measured?.gates)}`);
+  }
   const gated = await call('evolution_promote', { experimentId });
   if (gated.phase !== 'awaiting-owner-confirmation') throw new Error('Owner confirmation gate did not hold');
   const sourceSha256 = crypto.createHash('sha256').update(request.hostCode).digest('hex');
