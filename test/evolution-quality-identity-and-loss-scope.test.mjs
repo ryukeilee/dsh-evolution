@@ -161,6 +161,120 @@ function orchestratorHarness(t) {
   return { store, orchestrator };
 }
 
+function writeConclusion(store, input) {
+  const result = store.recordConclusion({
+    target: TARGET,
+    strategy: 'complete the truncated line',
+    strategyFingerprint: FINGERPRINT,
+    metrics: {},
+    applicability: VERSIONS,
+    ...input,
+  }, 'test-origin');
+  assert.equal(result.committed, true, `conclusion ${input.experimentId} must commit`);
+  return result;
+}
+
+test('latest effective verdict: a neutral conclusion on the newer adopted row does not revive an older no-benefit', (t) => {
+  const { store, orchestrator } = orchestratorHarness(t);
+  const older = writeConclusion(store, {
+    experimentId: 'exp-m2a-old-no-benefit',
+    decision: 'no-benefit',
+    rootCause: 'older root cause diagnostic',
+    failureMode: 'line-truncated',
+    occurredAt: iso(BASE + DAY),
+  });
+  const newer = writeConclusion(store, {
+    experimentId: 'exp-m2a-new-adopted',
+    decision: 'adopted',
+    rootCause: 'newer root cause diagnostic',
+    failureMode: 'output-capped',
+    occurredAt: iso(BASE + 2 * DAY),
+  });
+  assert.notEqual(newer.knowledgeKey, older.knowledgeKey,
+    'different diagnostic dimensions create distinct canonical keys; both rows must exist');
+  const neutral = writeConclusion(store, {
+    experimentId: 'exp-m2a-new-neutral',
+    decision: 'insufficient-evidence',
+    rootCause: 'newer root cause diagnostic',
+    failureMode: 'output-capped',
+    occurredAt: iso(BASE + 3 * DAY),
+  });
+  assert.equal(neutral.knowledgeKey, newer.knowledgeKey,
+    'the neutral conclusion must merge into the newer adopted canonical row');
+  const prior = orchestrator.priorIneffectiveConclusion(TARGET, FINGERPRINT);
+  assert.ok(prior === null || (prior.decision !== 'no-benefit' && prior.decision !== 'regression'),
+    `a neutral write on the newer adopted row must not revive the older no-benefit: ${JSON.stringify(prior)}`);
+});
+
+test('latest effective verdict: recentEvidence eviction does not promote an older no-benefit over a newer adopted verdict', (t) => {
+  const { store, orchestrator } = orchestratorHarness(t);
+  const t1 = BASE + DAY;
+  const tAdopted = BASE + 2 * DAY;
+  const older = writeConclusion(store, {
+    experimentId: 'exp-m2b-old-no-benefit',
+    decision: 'no-benefit',
+    rootCause: 'older root cause diagnostic',
+    failureMode: 'line-truncated',
+    occurredAt: iso(t1),
+  });
+  const adopted = writeConclusion(store, {
+    experimentId: 'exp-m2b-new-adopted',
+    decision: 'adopted',
+    rootCause: 'newer root cause diagnostic',
+    failureMode: 'output-capped',
+    occurredAt: iso(tAdopted),
+  });
+  assert.notEqual(adopted.knowledgeKey, older.knowledgeKey,
+    'newer adopted verdict must live on its own canonical row');
+  for (let index = 0; index < 8; index += 1) {
+    const neutral = writeConclusion(store, {
+      experimentId: `exp-m2b-neutral-${index}`,
+      decision: 'insufficient-evidence',
+      rootCause: 'older root cause diagnostic',
+      failureMode: 'line-truncated',
+      occurredAt: iso(BASE + (3 + index) * DAY),
+    });
+    assert.equal(neutral.knowledgeKey, older.knowledgeKey,
+      'each neutral conclusion must merge into the old no-benefit row to evict its recentEvidence entry');
+  }
+  const prior = orchestrator.priorIneffectiveConclusion(TARGET, FINGERPRINT);
+  assert.equal(prior, null,
+    `the old no-benefit must not beat the newer adopted verdict through neutral lastSeen pollution: ${JSON.stringify(prior)}`);
+});
+
+test('latest effective verdict: without a newer adopted verdict the old no-benefit still blocks and effectiveAt stays substantive', (t) => {
+  const { store, orchestrator } = orchestratorHarness(t);
+  const t1 = BASE + DAY;
+  const older = writeConclusion(store, {
+    experimentId: 'exp-m2c-old-no-benefit',
+    decision: 'no-benefit',
+    rootCause: 'older root cause diagnostic',
+    failureMode: 'line-truncated',
+    occurredAt: iso(t1),
+  });
+  for (let index = 0; index < 8; index += 1) {
+    const neutral = writeConclusion(store, {
+      experimentId: `exp-m2c-neutral-${index}`,
+      decision: 'insufficient-evidence',
+      rootCause: 'older root cause diagnostic',
+      failureMode: 'line-truncated',
+      occurredAt: iso(BASE + (2 + index) * DAY),
+    });
+    assert.equal(neutral.knowledgeKey, older.knowledgeKey,
+      'each neutral conclusion must merge into the old no-benefit row');
+  }
+  const prior = orchestrator.priorIneffectiveConclusion(TARGET, FINGERPRINT);
+  assert.ok(prior, 'without a newer adopted verdict the old no-benefit must still block');
+  assert.equal(prior.decision, 'no-benefit');
+  const found = store.findConclusions({ target: TARGET, strategyFingerprint: FINGERPRINT, applicability: VERSIONS });
+  const match = found.matches.find((entry) => entry.knowledgeKey === older.knowledgeKey);
+  assert.ok(match, 'the canonical no-benefit row must remain readable');
+  assert.equal(match.decision, 'no-benefit', 'the substantive verdict must remain effective');
+  assert.ok(match.effectiveAt, 'a substantive verdict must expose its effectiveAt');
+  assert.ok(Date.parse(match.effectiveAt) <= t1,
+    `effectiveAt must reflect the no-benefit event (${iso(t1)}), not later neutral writes: ${match.effectiveAt}`);
+});
+
 test('latest effective verdict: an older no-benefit does not block a newer adopted verdict of the same hypothesis identity', (t) => {
   const { store, orchestrator } = orchestratorHarness(t);
   const old = store.recordConclusion({

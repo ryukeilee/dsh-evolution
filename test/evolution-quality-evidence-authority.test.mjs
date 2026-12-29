@@ -11,6 +11,7 @@ import {
   classifyExperimentDecision,
   measuredEvidenceOf,
   promotionGates,
+  validateTaskBenefit,
 } from '../lib/orchestrator.js';
 
 // The exact legacy self-report payload named by the P0-B contract: no
@@ -57,20 +58,106 @@ function probeObservation(comparison, overrides = {}) {
   };
 }
 
+function taskArtifact({ improved = true } = {}) {
+  const baselineTurns = 4;
+  const baselineToolCalls = 6;
+  const candidateTurns = improved ? 3 : 4;
+  const candidateToolCalls = improved ? 4 : 6;
+  const baselineRounds = [0, 1, 2, 3, 4].map((index) => ({
+    round: index + 1,
+    turns: baselineTurns,
+    toolCalls: baselineToolCalls,
+    correct: true,
+    failures: index === 0 ? 1 : 0,
+    usedCandidate: false,
+    exercised: false,
+  }));
+  const candidateRounds = [0, 1, 2, 3, 4].map((index) => ({
+    round: index + 1,
+    turns: candidateTurns,
+    toolCalls: candidateToolCalls,
+    correct: true,
+    failures: index === 0 ? 1 : 0,
+    usedCandidate: false,
+    exercised: true,
+  }));
+  const validation = validateTaskBenefit({
+    schemaVersion: 1,
+    kind: 'paired-real-session',
+    complete: true,
+    taskId: 'task-fixture',
+    task: { id: 'read-long-line', promptSha256: 'b'.repeat(64), expectSha256: 'c'.repeat(64) },
+    candidateHostSha256: 'a'.repeat(64),
+    model: 'fixture/model',
+    host: { dsh: '0.2.2-rc.3', cordis: '4.1.0' },
+    runs: { baseline: 5, candidate: 5 },
+    baseline: {
+      sessions: 5,
+      correct: 5,
+      failures: 1,
+      turns: baselineTurns * 5,
+      toolCalls: baselineToolCalls * 5,
+      tokens: 100000,
+      durationMs: 60000,
+    },
+    candidate: {
+      sessions: 5,
+      correct: 5,
+      failures: 1,
+      turns: candidateTurns * 5,
+      toolCalls: candidateToolCalls * 5,
+      tokens: improved ? 70000 : 100000,
+      durationMs: improved ? 50000 : 60000,
+    },
+    adoption: { sessionsUsingCandidate: 0, sessionsExercised: 5 },
+    rounds: { baseline: baselineRounds, candidate: candidateRounds },
+  }, {
+    hostSha256: 'a'.repeat(64),
+    taskId: 'task-fixture',
+    improvement: 'context-policy',
+    applicability: { dsh: '0.2.2-rc.3', cordis: '4.1.0' },
+  });
+  assert.equal(validation.ok, true, `fixture task artifact must validate: ${JSON.stringify(validation.issues)}`);
+  assert.equal(validation.benefit, improved);
+  return validation.artifact;
+}
+
+// P0-B contract: `measure()` is the only writer of `taskBenefitVerified: true`
+// after it validates an artifact with `validateTaskBenefit`. A caller-built
+// observation is measured evidence only when the kernel set that marker.
 function taskObservation(benefit, overrides = {}) {
   return {
-    solvesProblem: true,
-    beforeMetrics: { sessions: 3 },
-    afterMetrics: { sessions: 3 },
+    solvesProblem: benefit,
+    beforeMetrics: { sessions: 5 },
+    afterMetrics: { sessions: 5 },
     observationWindow: 'task-coupled',
-    sampleCount: 3,
+    sampleCount: 5,
     repeatable: true,
     regressionPassed: true,
     reversible: true,
     cleanupEvidence: 'disposed',
     orphanResources: ['none'],
     evidenceKind: 'task-coupled',
-    taskBenefit: { benefit, regression: false, mechanismRan: true },
+    taskBenefitVerified: true,
+    taskBenefit: taskArtifact({ improved: benefit }),
+    ...overrides,
+  };
+}
+
+function forgedTaskObservation(overrides = {}) {
+  return {
+    solvesProblem: true,
+    beforeMetrics: { sessions: 5 },
+    afterMetrics: { sessions: 5 },
+    observationWindow: 'task-coupled',
+    sampleCount: 5,
+    repeatable: true,
+    regressionPassed: true,
+    reversible: true,
+    cleanupEvidence: 'disposed',
+    orphanResources: ['none'],
+    evidenceKind: 'task-coupled',
+    taskBenefit: { benefit: true, regression: false, mechanismRan: true },
     ...overrides,
   };
 }
@@ -125,18 +212,24 @@ test('probe-derived evidence remains admissible when the comparison proves a ben
   assert.equal(measuredEvidenceOf(negative), false, 'a workload probe with benefit:false is not measured evidence');
 });
 
-test('task-coupled evidence keeps its own validator contract and other gates remain required', () => {
-  assert.equal(measuredEvidenceOf(taskObservation(true)), true, 'taskBenefit benefit:true stays measured evidence');
-  assert.equal(measuredEvidenceOf(taskObservation(false)), false, 'taskBenefit benefit:false is not measured evidence');
+test('verified task-coupled evidence keeps its validator contract and other gates remain required', () => {
+  const verifiedPositive = taskObservation(true);
+  const verifiedNegative = taskObservation(false);
+  assert.equal(measuredEvidenceOf(verifiedPositive), true, 'a kernel-verified taskBenefit benefit:true is measured evidence');
+  assert.equal(measuredEvidenceOf(verifiedNegative), false, 'a verified taskBenefit benefit:false is not measured evidence');
 
   const positive = {
     proposal: { improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
-    latestObservation: taskObservation(true),
+    latestObservation: verifiedPositive,
     runtimeRecovered: true,
   };
   const gates = promotionGates(positive);
-  assert.equal(gates.taskBenefit, true, 'taskBenefit gate is present and true for a workflow claim');
-  assert.equal(gates.eligible, true, 'complete task-coupled evidence with all other gates stays eligible');
+  assert.equal(gates.taskBenefit, true, 'taskBenefit gate is present and true for verified task evidence');
+  assert.equal(gates.workflowBenefit, true, 'workflowBenefit gate is true for verified task evidence');
+  assert.equal(gates.eligible, true, 'complete verified task-coupled evidence with all other gates stays eligible');
+  const decision = classifyExperimentDecision(positive, { at: '2026-01-01T00:00:00.000Z', source: 'measure' });
+  assert.equal(decision.kind, 'benefit', `verified task benefit must classify as benefit, got ${decision.kind}: ${JSON.stringify(decision.reasons)}`);
+  assert.equal(decision.eligible, true);
 
   const incomplete = promotionGates({
     ...positive,
@@ -149,10 +242,106 @@ test('task-coupled evidence keeps its own validator contract and other gates rem
 
   const noBenefit = promotionGates({
     ...positive,
-    latestObservation: taskObservation(false),
+    latestObservation: verifiedNegative,
   });
   assert.equal(noBenefit.taskBenefit, false);
   assert.equal(noBenefit.eligible, false);
+  const noBenefitDecision = classifyExperimentDecision(
+    { ...positive, latestObservation: verifiedNegative },
+    { at: '2026-01-01T00:00:00.000Z', source: 'measure' },
+  );
+  assert.equal(noBenefitDecision.kind, 'no-benefit',
+    `a verified complete task measurement without improvement stays no-benefit, got ${noBenefitDecision.kind}`);
+});
+
+test('an unverified taskBenefit object is not measured evidence and cannot satisfy task or workflow gates', () => {
+  const forged = forgedTaskObservation();
+  assert.equal(measuredEvidenceOf(forged), false,
+    'evidenceKind task-coupled + benefit:true without kernel verification must not be measured evidence');
+
+  const experiment = {
+    proposal: { improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
+    latestObservation: forged,
+    runtimeRecovered: true,
+  };
+  const gates = promotionGates(experiment);
+  assert.equal(gates.measuredEvidence, false);
+  assert.equal(gates.realBenefit, false);
+  assert.equal(gates.taskBenefit, false, 'forged taskBenefit must not satisfy the taskBenefit gate');
+  assert.equal(gates.workflowBenefit, false, 'forged taskBenefit must not satisfy the workflowBenefit gate');
+  assert.equal(gates.eligible, false);
+
+  const marked = taskObservation(true);
+  const { taskBenefitVerified, ...unmarked } = marked;
+  assert.equal(taskBenefitVerified, true, 'positive fixture must carry the kernel verification marker');
+  assert.equal(measuredEvidenceOf(unmarked), false,
+    'the task-coupled positive requires the kernel taskBenefitVerified marker, not only artifact-shaped fields');
+});
+
+test('unverified taskBenefit regression cannot become a regression verdict', () => {
+  const experiment = {
+    proposal: { improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
+    latestObservation: forgedTaskObservation({
+      solvesProblem: false,
+      regressionPassed: false,
+      taskBenefit: { benefit: false, regression: true, mechanismRan: true },
+    }),
+    runtimeRecovered: true,
+  };
+  const decision = classifyExperimentDecision(experiment, { at: '2026-01-01T00:00:00.000Z', source: 'measure' });
+  assert.equal(decision.kind, 'insufficient-evidence',
+    `unverified taskBenefit regression must not produce regression/no-benefit, got ${decision.kind}: ${JSON.stringify(decision.reasons)}`);
+});
+
+test('probe comparison without probeDerived provenance cannot produce no-benefit or regression verdicts', () => {
+  const unverified = {
+    solvesProblem: false,
+    beforeMetrics: { successRate: 0.5 },
+    afterMetrics: { successRate: 0.5 },
+    observationWindow: 'probe:scenario',
+    sampleCount: 2,
+    repeatable: true,
+    regressionPassed: true,
+    reversible: true,
+    cleanupEvidence: 'disposed',
+    orphanResources: ['none'],
+    probe: {
+      comparison: {
+        benefit: false,
+        regression: false,
+        before: { executions: 2, successes: 1 },
+        after: { executions: 2, successes: 1 },
+        workload: null,
+        reasons: ['the probe found no improvement over the baseline'],
+      },
+    },
+  };
+  assert.equal(measuredEvidenceOf(unverified), false, 'a probe comparison without probeDerived is not verified evidence');
+  const gates = promotionGates({ latestObservation: unverified, runtimeRecovered: true });
+  assert.equal(gates.eligible, false);
+  const decision = classifyExperimentDecision({ latestObservation: unverified }, { at: '2026-01-01T00:00:00.000Z', source: 'measure' });
+  assert.equal(decision.kind, 'insufficient-evidence',
+    `unverified probe comparison must stay neutral, got ${decision.kind}: ${JSON.stringify(decision.reasons)}`);
+
+  const unverifiedRegression = {
+    ...unverified,
+    regressionPassed: false,
+    probe: {
+      comparison: {
+        benefit: false,
+        regression: true,
+        before: { executions: 2, successes: 1 },
+        after: { executions: 2, successes: 0 },
+        workload: null,
+        reasons: ['a control step changed'],
+      },
+    },
+  };
+  const regressionDecision = classifyExperimentDecision(
+    { latestObservation: unverifiedRegression },
+    { at: '2026-01-01T00:00:00.000Z', source: 'measure' },
+  );
+  assert.equal(regressionDecision.kind, 'insufficient-evidence', 'unsourced probe regression must also stay neutral');
 });
 
 test('historical legacy archives are read without throwing and are not promoted', () => {
