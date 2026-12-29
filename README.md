@@ -211,7 +211,7 @@ native 发布调用仍按真实工作流计数（native 调用不可能嵌套在
 会话形状记为未扫描并令投影不完整，而不是计入一个实测的 0。只有“同一会话里晋升生命周期调用尚未返回时”发生的
 调用才算验证流量；调用无法归因（日志截断、同名工具属于多条记录）或投影不完整、超过 30 天时，零调用按未知处理，
 不能触发停用建议。投影带扫描覆盖标记；没有 coverage 标记的投影与升级前生成、缺少 PTC/明文会话覆盖的旧投影同判为 legacy coverage，零调用同样按未知处理，
-显式重新运行扫描后才恢复“实测零”的含义。未传 `--assessments` 且用 `--write` 重扫时，只有记录的源摘要 `sourceSha256` 与既有投影一致时才会沿用已记录的非 `unknown` 评估，并写入加法标记 `assessmentCarried: true`；源变化、新记录或旧投影缺少源摘要会重置为 `unknown` 并在 stderr 提示。显式 `--assessments` 提供的合法值始终覆盖/更新且不标 carried。
+显式重新运行扫描后才恢复“实测零”的含义。未传 `--assessments` 且用 `--write` 重扫时，只有记录的源摘要 `sourceSha256` 与既有投影一致时才会沿用已记录的非 `unknown` 评估，并写入加法标记 `assessmentCarried: true`；源变化或旧投影缺少源摘要会把既有评估重置为 `unknown` 并在 stderr 提示；新记录没有可沿用的旧评估，直接保持 `unknown`。显式 `--assessments` 提供的合法值始终覆盖/更新且不标 carried。
 
 检查完全只读：不写发布索引、不启动 Trial、不创建任务；Desktop 仍是唯一执行与晋升权威，ACP 只负责审计并把
 新计划交给 Desktop。ACP 的 `audit` 不会在本机执行 revalidate，它返回需要操作者执行的证据步骤。设计见

@@ -44,10 +44,11 @@
  *     without `--assessments`, an existing persisted non-unknown assessment is
  *     carried forward only when the record's `sourceSha256` still matches its
  *     persisted row; the carried row is marked `assessmentCarried: true`. A
- *     changed source, a new record, or a previous row without a source digest
- *     resets to `unknown` (and is reported on stderr), never inheriting a stale
- *     verdict. An explicit `--assessments` value always wins and is not marked
- *     carried.
+ *     changed source or a previous row without a source digest resets an
+ *     existing assessment to `unknown` (and is reported on stderr), never
+ *     inheriting a stale verdict; a new record has no previous assessment and
+ *     simply starts `unknown`. An explicit `--assessments` value always wins
+ *     and is not marked carried.
  *
  * Incompleteness is never rounded down to zero. If any session log cannot be
  * read, decompressed or parsed, or a published plugin's own source cannot be
