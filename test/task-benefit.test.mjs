@@ -543,7 +543,15 @@ function efficiencyRounds({
 }
 
 test('E1 a declared repair proves a quality benefit without any cost gain', () => {
-  const result = validateTaskBenefit(repairArtifact(), contextPolicy);
+  // A new benefit requires the paired per-round statistics: the repair rows
+  // record the complete baseline failure set and the corrected candidate.
+  const rounds = efficiencyRounds({
+    baselineCorrect: [false, false, false, false, false],
+    candidateCorrect: [true, true, true, true, true],
+    candidateTurns: [4, 4, 4, 4, 4],
+    candidateToolCalls: [6, 6, 6, 6, 6],
+  });
+  const result = validateTaskBenefit(repairArtifact({ rounds }), contextPolicy);
   assert.equal(result.ok, true, result.issues.join('; '));
   assert.equal(result.benefit, true);
   assert.equal(result.artifact.qualityBenefit, true);
@@ -665,7 +673,13 @@ async function repairWorkspace(t) {
 
 test('E6 measure() derives a repeatable, regression-free measurement from a repair artifact', async (t) => {
   const { core, record, exec } = await repairWorkspace(t);
-  const artifact = repairArtifact({ taskId: record.id, candidateHostSha256: record.composition.hostSha256 });
+  const rounds = efficiencyRounds({
+    baselineCorrect: [false, false, false, false, false],
+    candidateCorrect: [true, true, true, true, true],
+    candidateTurns: [4, 4, 4, 4, 4],
+    candidateToolCalls: [6, 6, 6, 6, 6],
+  });
+  const artifact = repairArtifact({ taskId: record.id, candidateHostSha256: record.composition.hostSha256, rounds });
   const measured = core.measure({
     experimentId: record.id,
     taskId: record.id,

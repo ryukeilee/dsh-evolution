@@ -486,21 +486,43 @@ function g2CaseFixtures() {
 }
 
 function hasStatisticalRigor(observation) {
+  const hasFiniteInterval = (interval) => interval && typeof interval === 'object'
+    && Number.isFinite(interval.low) && Number.isFinite(interval.high);
+  const metricRigorous = (metric) => metric && typeof metric === 'object'
+    && hasFiniteInterval(metric.interval)
+    && typeof metric.roundRegression === 'boolean'
+    && Array.isArray(metric.deltas)
+    && typeof metric.medianDelta === 'number'
+    && typeof metric.signConsistency === 'number';
   const artifact = observation?.taskBenefit;
   if (artifact && typeof artifact === 'object') {
-    const stats = artifact.statistics && typeof artifact.statistics === 'object' ? artifact.statistics : {};
-    const hasEffect = artifact.effectSize !== undefined || stats.effectSize !== undefined || artifact.effect !== undefined;
-    const hasUncertainty = artifact.uncertainty !== undefined
-      || artifact.confidenceInterval !== undefined
-      || stats.confidenceInterval !== undefined
-      || stats.uncertainty !== undefined;
-    const hasRoundRegression = artifact.roundRegression !== undefined
-      || stats.roundRegression !== undefined
-      || artifact.roundRegressionCheck !== undefined;
-    if (hasEffect && hasUncertainty && hasRoundRegression) return true;
+    const stats = artifact.statistics;
+    if (stats && typeof stats === 'object') {
+      if (typeof stats.roundRegression === 'boolean'
+        && stats.metrics && typeof stats.metrics === 'object'
+        && Object.values(stats.metrics).some(metricRigorous)) return true;
+      // Additive legacy flag shape remains recognized if a fixture records it.
+      const hasEffect = artifact.effectSize !== undefined || stats.effectSize !== undefined || artifact.effect !== undefined;
+      const hasUncertainty = artifact.uncertainty !== undefined
+        || artifact.confidenceInterval !== undefined
+        || stats.confidenceInterval !== undefined
+        || stats.uncertainty !== undefined;
+      const hasRoundRegression = artifact.roundRegression !== undefined
+        || stats.roundRegression !== undefined
+        || artifact.roundRegressionCheck !== undefined;
+      if (hasEffect && hasUncertainty && hasRoundRegression) return true;
+    }
   }
   const comparison = observation?.probe?.comparison;
   if (comparison && typeof comparison === 'object') {
+    const stats = comparison.statistics;
+    if (stats && typeof stats === 'object'
+      && Array.isArray(stats.pairs)
+      && stats.pairs.length > 0
+      && typeof stats.medianDeltaMs === 'number'
+      && typeof stats.signConsistency === 'number'
+      && typeof stats.effectSize === 'number'
+      && hasFiniteInterval(stats.interval)) return true;
     return comparison.effectSize !== undefined
       && comparison.uncertainty !== undefined
       && comparison.roundRegression !== undefined;
@@ -508,7 +530,7 @@ function hasStatisticalRigor(observation) {
   return false;
 }
 
-function feedbackReview({ stable, now }) {
+function feedbackReview({ stable, now, usage = null, usageStatus = null }) {
   const experience = reviewExperience({
     store: { discover: () => ({ records: [], truncated: false }) },
     failureMemory: [],
@@ -527,24 +549,26 @@ function feedbackReview({ stable, now }) {
     },
     experience,
     versions: FIXED_VERSIONS,
+    usage,
+    usageStatus,
   });
 }
 
 function feedbackSurfaced(review, signal) {
-  const text = JSON.stringify(review);
   if (signal.kind === 'usage-projection') {
-    const expectedCode = `usage-projection-${signal.issue}`;
-    return text.includes(expectedCode)
-      || review?.nextActions?.some?.((entry) => entry?.code === expectedCode) === true
-      || review?.signals?.usage?.issues?.includes?.(signal.issue) === true;
+    // The composed review's own signals object is the contract; do not accept
+    // a match from unrelated serialized prose.
+    return review?.signals?.usage?.issues?.includes?.(signal.issue) === true
+      || review?.nextActions?.some?.((entry) => entry?.code === `usage-projection-${signal.issue}`) === true;
   }
   if (signal.kind === 'consumer-activation-failed') {
-    return review?.nextActions?.some?.((entry) => entry?.code === 'consumer-activation-failed' && entry?.profile === signal.profile) === true
-      || review?.signals?.consumers?.some?.((entry) => entry?.profile === signal.profile && entry?.status === 'apply-failed') === true
-      || text.includes('consumer-activation-failed');
+    return review?.signals?.consumers?.some?.((entry) =>
+      entry?.profile === signal.profile && entry?.status === 'apply-failed') === true
+      || review?.nextActions?.some?.((entry) => entry?.code === 'consumer-activation-failed' && entry?.profile === signal.profile) === true;
   }
   if (signal.kind === 'revalidation-pending') {
-    return review?.nextActions?.some?.((entry) => entry?.action === REVIEW_ACTIONS.REVALIDATE && entry?.recordId === signal.recordId) === true;
+    return (review?.signals?.revalidation?.pending ?? 0) > 0
+      && review?.nextActions?.some?.((entry) => entry?.action === REVIEW_ACTIONS.REVALIDATE && entry?.recordId === signal.recordId) === true;
   }
   return false;
 }
@@ -817,8 +841,9 @@ export function evaluateScorecard({ now } = {}) {
     const replayMatch = JSON.stringify(staleVerdict) === JSON.stringify(replayVerdict);
     replayChecks.push(replayMatch);
     const signal = { kind: 'usage-projection', issue: 'stale', recordIds: ['evolution-promoted-fixture-a'] };
-    const review = feedbackReview({ stable: {}, now: clock });
-    const reviewReplay = feedbackReview({ stable: {}, now: clock });
+    const stable = { status: 'active', records: [{ id: 'evolution-promoted-fixture-a', status: 'active' }] };
+    const review = feedbackReview({ stable, usage: staleUsage, usageStatus: 'ok', now: clock });
+    const reviewReplay = feedbackReview({ stable, usage: staleUsage, usageStatus: 'ok', now: clock });
     replayChecks.push(JSON.stringify(review) === JSON.stringify(reviewReplay));
     const surfaced = feedbackSurfaced(review, signal);
     g4Signals.push({
@@ -846,7 +871,8 @@ export function evaluateScorecard({ now } = {}) {
     });
     replayChecks.push(JSON.stringify(verdict) === JSON.stringify(replayVerdict));
     const signal = { kind: 'usage-projection', issue: 'incomplete', recordIds: ['evolution-promoted-fixture-b'] };
-    const review = feedbackReview({ stable: {}, now: clock });
+    const stable = { status: 'active', records: [{ id: 'evolution-promoted-fixture-b', status: 'active' }] };
+    const review = feedbackReview({ stable, usage: incompleteUsage, usageStatus: 'ok', now: clock });
     const surfaced = feedbackSurfaced(review, signal);
     g4Signals.push({
       id: 'g4-holdout-usage-projection-incomplete',
@@ -861,7 +887,17 @@ export function evaluateScorecard({ now } = {}) {
   }
   {
     const signal = { kind: 'consumer-activation-failed', profile: 'acp', recordId: 'evolution-promoted-fixture-c' };
-    const review = feedbackReview({ stable: {}, now: clock });
+    const stable = {
+      status: 'active',
+      records: [{ id: 'evolution-promoted-fixture-c', status: 'active' }],
+      consumers: {
+        acp: {
+          status: 'ok',
+          rows: [{ id: 'evolution-promoted-fixture-c', status: 'failed', reason: 'plugin-apply-failed' }],
+        },
+      },
+    };
+    const review = feedbackReview({ stable, now: clock });
     const surfaced = feedbackSurfaced(review, signal);
     g4Signals.push({
       id: 'g4-holdout-consumer-activation-failed',
@@ -878,6 +914,8 @@ export function evaluateScorecard({ now } = {}) {
     const signal = { kind: 'revalidation-pending', profile: 'desktop', recordId: 'evolution-promoted-fixture-d' };
     const stable = {
       status: 'pending-revalidation',
+      summary: { total: 1, pendingRevalidation: 1, active: 0 },
+      records: [{ id: signal.recordId, status: 'pending-revalidation' }],
       nextActions: [{
         action: REVIEW_ACTIONS.REVALIDATE,
         recordId: signal.recordId,
