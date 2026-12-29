@@ -93,6 +93,19 @@ function binding(artifact, taskId) {
   };
 }
 
+async function eventsForExperiment(core, experimentId) {
+  let raw;
+  try {
+    raw = await fs.readFile(core.paths.eventBridgePath, 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT') return [];
+    throw error;
+  }
+  return raw.split('\n').filter(Boolean)
+    .map((line) => JSON.parse(line).event)
+    .filter((event) => event.experimentId === experimentId);
+}
+
 async function taskWorkspace(t, name) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), `evo-quality-stats-${name}-`));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -432,4 +445,99 @@ test('workflow probe benefit requires the paired interval to exclude zero, not o
   assert.equal(comparison.benefit, false,
     'a workflow benefit must require paired statistics (interval/sign consistency) to support the saving');
   assert.equal(comparison.benefitKind, null);
+});
+
+test('underpowered positive efficiency artifact does not write permanent failure learning on a proven revert', async (t) => {
+  const baselineRounds = [1, 2, 3].map((round) => roundRow({ round, turns: 5, toolCalls: 5, exercised: false }));
+  const candidateRounds = [
+    roundRow({ round: 1, turns: 2, toolCalls: 5, usedCandidate: true, exercised: true }),
+    roundRow({ round: 2, turns: 4, toolCalls: 5, usedCandidate: true, exercised: true }),
+    roundRow({ round: 3, turns: 5, toolCalls: 5, usedCandidate: true, exercised: true }),
+  ];
+  const { core, record, exec, artifact, measured } = await measureArtifact(t, 'underpowered-revert-learning', (rec) =>
+    pairedArtifact({ taskId: rec.id, hostSha: rec.composition.hostSha256, baselineRounds, candidateRounds }));
+
+  const verdict = validateTaskBenefit(artifact, binding(artifact, record.id));
+  assert.equal(verdict.ok, true, verdict.issues.join('; '));
+  assert.equal(verdict.benefit, false);
+  assert.deepEqual(verdict.artifact.statistics?.metrics?.turns?.deltas, [3, 1, 0]);
+  assert.equal(measured.ok, true, JSON.stringify(measured));
+  assert.equal(measured.decision.kind, 'insufficient-evidence');
+
+  const entriesBefore = core.memory.data.entries.length;
+  const failureEventsBefore = (await eventsForExperiment(core, record.id))
+    .filter((event) => event.eventType === 'failure-learned').length;
+  const reverted = await core.revert({ experimentId: record.id }, exec);
+  assert.equal(reverted.ok, true, JSON.stringify(reverted));
+  assert.equal(core.memory.data.entries.length, entriesBefore,
+    'an underpowered insufficient-evidence revert must not add a durable failure-memory entry');
+  const failureEventsAfter = (await eventsForExperiment(core, record.id))
+    .filter((event) => event.eventType === 'failure-learned');
+  assert.equal(failureEventsAfter.length, failureEventsBefore,
+    'an underpowered insufficient-evidence revert must not emit failure-learned');
+});
+
+test('repair artifact without paired statistics stays insufficient-evidence and does not learn failure on revert', async (t) => {
+  const baselineRounds = [1, 2, 3].map((round) =>
+    roundRow({ round, turns: 5, toolCalls: 3, correct: false, exercised: true }));
+  const candidateRounds = [1, 2, 3].map((round) =>
+    roundRow({ round, turns: 3, toolCalls: 3, correct: true, usedCandidate: true, exercised: true }));
+  const { core, record, exec, artifact, measured } = await measureArtifact(t, 'repair-without-statistics', (rec) => {
+    const evidence = pairedArtifact({
+      taskId: rec.id,
+      hostSha: rec.composition.hostSha256,
+      mode: 'repair',
+      baselineRounds,
+      candidateRounds,
+    });
+    delete evidence.rounds;
+    return evidence;
+  });
+
+  const verdict = validateTaskBenefit(artifact, binding(artifact, record.id));
+  assert.equal(verdict.ok, true, verdict.issues.join('; '));
+  assert.equal(verdict.artifact.statistics, undefined, 'fixture must omit paired statistics');
+  assert.equal(verdict.artifact.qualityBenefit, true);
+  assert.equal(verdict.benefit, false);
+  assert.equal(measured.ok, true, JSON.stringify(measured));
+  assert.equal(measured.decision.kind, 'insufficient-evidence',
+    `a repair artifact without paired statistics is unproven, not a permanent no-benefit; got ${measured.decision.kind}`);
+
+  const entriesBefore = core.memory.data.entries.length;
+  const failureEventsBefore = (await eventsForExperiment(core, record.id))
+    .filter((event) => event.eventType === 'failure-learned').length;
+  const reverted = await core.revert({ experimentId: record.id }, exec);
+  assert.equal(reverted.ok, true, JSON.stringify(reverted));
+  assert.equal(core.memory.data.entries.length, entriesBefore,
+    'an unproven repair without statistics must not add a durable failure-memory entry on revert');
+  const failureEventsAfter = (await eventsForExperiment(core, record.id))
+    .filter((event) => event.eventType === 'failure-learned');
+  assert.equal(failureEventsAfter.length, failureEventsBefore,
+    'an unproven repair without statistics must not emit failure-learned on revert');
+});
+
+test('a single effective paired round cannot bypass the statistical evidence threshold', async (t) => {
+  const baselineRounds = [1, 2, 3].map((round) => roundRow({ round, turns: 5, toolCalls: 5, exercised: false }));
+  const candidateRounds = [
+    roundRow({ round: 1, turns: 2, toolCalls: 5, usedCandidate: true, exercised: true }),
+    roundRow({ round: 2, turns: 5, toolCalls: 5, usedCandidate: false, exercised: false }),
+    roundRow({ round: 3, turns: 5, toolCalls: 5, usedCandidate: false, exercised: false }),
+  ];
+  const { record, artifact, measured } = await measureArtifact(t, 'single-effective-round', (rec) =>
+    pairedArtifact({
+      taskId: rec.id,
+      hostSha: rec.composition.hostSha256,
+      baselineRounds,
+      candidateRounds,
+      adoption: { sessionsUsingCandidate: 1, sessionsExercised: 1 },
+    }));
+
+  assert.equal(artifact.adoption.sessionsUsingCandidate, 1);
+  const verdict = validateTaskBenefit(artifact, binding(artifact, record.id));
+  assert.equal(verdict.ok, true, verdict.issues.join('; '));
+  assert.equal(verdict.benefit, false,
+    'a single effective paired round is not enough statistical evidence to prove an efficiency benefit');
+  assert.equal(measured.ok, true, JSON.stringify(measured));
+  assert.equal(measured.decision.kind, 'insufficient-evidence',
+    `one effective paired round must stay re-measurable, not benefit or permanent no-benefit; got ${measured.decision.kind}`);
 });
