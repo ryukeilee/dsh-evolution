@@ -206,6 +206,10 @@ function observation(extra = {}) {
     probeDerived: true,
     probe: { comparison: { benefit: true, benefitKind: 'capability-self-test' } },
     ...extra,
+    // `measure()` writes this marker after a validated paired real-session
+    // artifact is bound; fixtures that attach a taskBenefit model that output.
+    ...(extra.taskBenefit !== undefined && extra.taskBenefitVerified === undefined
+      ? { taskBenefitVerified: true } : {}),
   };
 }
 
@@ -216,7 +220,7 @@ test('the gate requires task evidence for every workflow claim', () => {
   assert.equal(missing.workflowBenefit, true);
   assert.equal(missing.taskBenefit, false);
   assert.equal(missing.eligible, false);
-  const proven = promotionGates({ ...base, latestObservation: { ...workflowProbe, taskBenefit: { benefit: true } } });
+  const proven = promotionGates({ ...base, latestObservation: { ...workflowProbe, taskBenefit: { benefit: true }, taskBenefitVerified: true } });
   assert.equal(proven.eligible, true);
   assert.equal(proven.taskBenefit, true);
 });
@@ -812,6 +816,7 @@ test('historical stored taskBenefit observations without per-round rows stay rea
     repeatable: true,
     regressionPassed: true,
     evidenceKind: 'task-coupled',
+    taskBenefitVerified: true,
     metrics: { taskSessions: 5, taskTurns: 15, taskToolCalls: 20, taskBenefit: 1 },
     beforeMetrics: { sessions: 5, correct: 5, failures: 1, turns: 20, toolCalls: 30, tokens: 100000, durationMs: 60000 },
     afterMetrics: { sessions: 5, correct: 5, failures: 1, turns: 15, toolCalls: 20, tokens: 70000, durationMs: 50000 },

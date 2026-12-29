@@ -1,9 +1,10 @@
 # 进化质量记分卡基线（G1–G6，M0）
 
-- 基线运行时 HEAD：`1fc4afc`（运行时 `lib/` 未改动；本任务只新增记分卡脚本与本文档）。
+- 当前可复现基线：包含本文档的当前提交（在 M1/M2 P0 review 修复之后）；第 3 节数值由该提交重新执行下方命令得到。
+- 历史初始观测：`1fc4afc`（M0 初始基线）。第 4 节保留其当时的数值与缺口清单，**仅作历史参考，不在当前提交复现**，不得当作当前代码的输出。
 - 记分卡脚本：`scripts/benchmarks/evolution-quality-scorecard.mjs`（不进入 `package.json#files` 或不发布 tarball）。
 - 证据边界：**静态/合成夹具基线**。脚本只使用固定内联夹具与生产纯函数导出（`planEvolutionCandidates`、`measuredEvidenceOf`、`promotionGates`、`classifyExperimentDecision`、`compareProbeRuns`、`validateTaskBenefit`、`classifyUsageProjection`、`reviewExperience`、`composeSelfEvolutionReview`），不读取正式 `DSH_HOME`、正式经验库、`event-bridge.key` 或用户数据，不访问网络，不创建临时目录，不运行真实宿主/真实模型，不增加定时器或后台行为。
-- 本文是 M0 的初始观察结果，不是生产遥测，也不声称任何 10× 或验收目标已经达成；表中 `target` 只是 SPEC 目标值，基线值与目标值的差距保持原样记录。
+- 本文记录的是离线合成观测，不是生产遥测，也不声称任何 10× 或验收目标已经达成；表中 `target` 只是 SPEC 目标值，当前值与目标值的差距保持原样记录。
 - 固定时钟：所有场景使用显式 `now = 1700000000000`。脚本没有系统时钟回退；缺失或非有限 `now` 会以 `E_QUALITY_SCORECARD_NOW` 拒绝。
 
 ## 1. 复现方式
@@ -13,7 +14,7 @@ node scripts/benchmarks/evolution-quality-scorecard.mjs \
   --now 1700000000000 --out /tmp/evolution-quality-scorecard.json
 ```
 
-同一 `now` 下重复运行结果为逐字节相同的 JSON。脚本内固定语料分为 `development` 与 `holdout` 两个不相交集合（本基线为 12 个开发场景、13 个留出场景），后续修复必须复用同一夹具与划分，不得按结果删例或改标签。
+同一 `now` 下重复运行结果为逐字节相同的 JSON（已连续运行两次并用 `cmp` 核对 `/tmp/evolution-quality-scorecard.json`）。脚本内固定语料分为 `development` 与 `holdout` 两个不相交集合（当前为 12 个开发场景、13 个留出场景），后续修复必须复用同一夹具与划分，不得按结果删例或改标签。
 
 ## 2. 指标定义与基线采集方法
 
@@ -26,7 +27,7 @@ node scripts/benchmarks/evolution-quality-scorecard.mjs \
 | `top1_precision` | top-1 选中目标等于标注目标数 / 带 top-1 标注场景数 | 固定 `now` 调用生产 `planEvolutionCandidates`，输入为固定合成 knowledge/failureMemory 行 |
 | `loss_kind_mask_rate` | 仍有 qualifying 未解决 loss kind 却被判 `already-resolved`（或候选未展示）的 kind 数 / 此类未解决 kind 总数 | 两个 `read` 退化 kind（`line-truncated`、`output-capped`）分别配 unscoped adopted 与 scoped adopted 结论 |
 | `recall_at_k` | 标注目标出现在候选列表（k ≤ 计划上限 5）中的次数 / 标注目标总数 | 复用 G1 固定夹具候选集合 |
-| `wrong_block_rate` | 标注应允许的目标被拒绝次数 / 应允许目标总数 | 复用 G1 固定夹具；当前含 unscoped adopted 遮蔽造成的拒绝 |
+| `wrong_block_rate` | 标注应允许的目标被拒绝次数 / 应允许目标总数 | 复用 G1 固定夹具 |
 
 ### G2 门禁判别质量
 
@@ -34,7 +35,7 @@ node scripts/benchmarks/evolution-quality-scorecard.mjs \
 | --- | --- | --- |
 | `false_promotion_rate` | 标注不合格但 `promotionGates.eligible === true` 的证据数 / 标注不合格证据数 | 固定对抗语料：legacy 自报指标、裸 `benefitEvidence`、自报 taskBenefit、无变化噪声样本 |
 | `legacy_false_promotion_rate` | legacy 自报语料中仍被判可晋升且无内核验证来源的证据数 / legacy 语料总数 | 上述 legacy 自报三例（指标对、自由文本、无变化样本） |
-| `false_rejection_rate` | 标注合格但门禁不可晋升的证据数 / 标注合格证据数 | 生产 `compareProbeRuns` 构造的 probe 正例 + 通过 `validateTaskBenefit` 的 task-coupled 正例 |
+| `false_rejection_rate` | 标注合格但门禁不可晋升的证据数 / 标注合格证据数 | 生产 `compareProbeRuns` 构造的 probe 正例 + 通过 `validateTaskBenefit` 的 task-coupled 正例（正例观测按 `measure()` 输出携带 `taskBenefitVerified: true`） |
 | `decision_replay_match_rate` | 相同输入两次分类/门禁结果完全一致数 / 重放总数 | 每个场景对同一 observation 用固定 `at` 调用两次并比较 JSON 字节 |
 
 ### G3 证据强度与可复现性
@@ -70,13 +71,68 @@ node scripts/benchmarks/evolution-quality-scorecard.mjs \
 | `false_recovery_mask_rate` | 未恢复/未解决却被判 resolved 或遮住的 kind 数 / 受测未解决 kind 总数 | 复用 unscoped adopted 与 scoped adopted 两个回归场景 |
 | `degradation_detection_coverage` | 未测（`null`） | 生产检测器位于依赖 Cordis 的采集模块；纯离线记分卡不导入它 |
 
-## 3. 当前 HEAD（`1fc4afc`）初始观察结果
+## 3. 当前提交的基线结果（可复现）
 
-以下数字来自本次实际执行上述命令得到的 `/tmp/evolution-quality-scorecard.json`。
+以下数字来自在包含本文档的当前提交上实际执行第 1 节命令得到的 `/tmp/evolution-quality-scorecard.json`。当前提交包含 M1（taskBenefit 证据来源验证）与 M2（最新有效结论与实质判决时间）修复。
 
 ### 3.1 指标结果
 
-| 组 | 指标 | 分子 | 分母 | 基线值 | 目标 |
+| 组 | 指标 | 分子 | 分母 | 当前基线值 | 目标 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| G1 | `top1_precision` | 4 | 4 | 1 | ≥ 0.90 |
+| G1 | `loss_kind_mask_rate` | 0 | 3 | 0 | 0 |
+| G1 | `recall_at_k` | 6 | 6 | 1 | ≥ 0.90 |
+| G1 | `wrong_block_rate` | 0 | 6 | 0 | 0 |
+| G2 | `false_promotion_rate` | 0 | 4 | 0 | 0 |
+| G2 | `legacy_false_promotion_rate` | 0 | 3 | 0 | 0 |
+| G2 | `false_rejection_rate` | 0 | 2 | 0 | 0 |
+| G2 | `decision_replay_match_rate` | 6 | 6 | 1 | 1 |
+| G3 | `verified_evidence_ratio` | 2 | 2 | 1 | 1.00 |
+| G3 | `statistical_rigor_coverage` | 0 | 1 | 0 | 1.00 |
+| G3 | `replay_determinism` | 23 | 23 | 1 | 1.00 |
+| G3 | `conclusion_durability_loss` | — | — | `null`（未测） | 0 |
+| G4 | `avoidable_operator_steps` | 3 | 1 | 3 | 0 |
+| G4 | `feedback_gap_rate` | 3 | 4 | 0.75 | 0 |
+| G4 | `invalid_trial_rate` | — | — | `null`（未测） | ≤ 1/10 基线 |
+| G5 | `usage_evidence_coverage` | 2 | 6 | 0.333333 | 1.00（缺证据仍 unknown） |
+| G5 | `production_benefit_rate` | — | — | `null`（未测） | ≥ 10× 基线/锁定阈值 |
+| G5 | `rollback_or_disable_rate` | — | — | `null`（未测） | ≤ 1/10 基线 |
+| G6 | `loss_kind_coverage` | 2 | 2 | 1 | ≥ 0.90 |
+| G6 | `false_recovery_mask_rate` | 0 | 3 | 0 | 0 |
+| G6 | `degradation_detection_coverage` | — | — | `null`（未测） | 100% 支持范围 |
+
+说明：`usage_evidence_coverage`、`feedback_gap_rate` 等含故意注入的负例夹具（缺失/过期/不完整投影、未接线的反馈信号），用于量化脚本对缺陷的识别能力，不是生产覆盖率统计。`production_benefit_rate` 与 `rollback_or_disable_rate` 在未获得授权数据前保持 `null`，不以 0 或猜测填充。当前 `statistical_rigor_coverage` 的分母为 1（只有经校验的 task-coupled 正例可晋升），`verified_evidence_ratio` 的分母为 2（probe 正例与 task-coupled 正例）。
+
+### 3.2 当前观察到的缺口（`gaps`）
+
+本次运行输出 2 个已观测缺口 id：
+
+1. `G3_TASK_BENEFIT_LACKS_STATISTICAL_RIGOR`：通过门禁的 task-coupled/workflow 证据不含效应量、不确定性与逐轮回归约束字段，`statistical_rigor_coverage = 0`。
+2. `G4_FEEDBACK_SIGNAL_NOT_SURFACED_IN_REVIEW`：固定合成反馈信号中 stale/incomplete usage 与 consumer 激活失败 3 项未被当前审查组合输出承载。
+
+`G2_FORGED_TASK_BENEFIT_ACCEPTED_WITHOUT_VALIDATED_ARTIFACT` 与 `G3_UNVERIFIED_EVIDENCE_COUNTED_AS_PRODUCTION_ELIGIBLE` 均已不在本次 `gaps` 中：未带 `taskBenefitVerified` 的内核标记的自报 taskBenefit 不再满足 gate/measured evidence/classification，当前 `false_promotion_rate = 0`、`verified_evidence_ratio = 1`。缺口 id 由对应生产行为动态产生，不写死在结果中；后续修复若改变行为，本表必须重新运行并据实更新。
+
+### 3.3 场景与划分
+
+- 场景总数：25（development 12 / holdout 13），id 互不重复并覆盖 G1–G6。
+- 固定 `now` 下两次运行完整结果逐字节相同；`g3-dev-deterministic-replay` 报告 23/23 次生产调用重放一致。
+
+## 4. 历史参考：`1fc4afc` 初始观测记录（不在当前提交复现）
+
+以下为 M0 初始基线在 `1fc4afc` 上的历史观测，仅用于对照修复前后；当前提交的代码与该历史运行时不同，因此这里的数值和缺口清单**不应也不能**在当前提交上复现。原始 8 个历史缺口为：
+
+1. `G1_UNSCOPED_ADOPTED_MASKS_QUALIFYING_LOSS_KINDS`
+2. `G2_LEGACY_CALLER_MEASUREMENT_ACCEPTED_BY_GATES`
+3. `G2_BARE_BENEFIT_EVIDENCE_SATISFIES_REAL_BENEFIT`
+4. `G2_FORGED_TASK_BENEFIT_ACCEPTED_WITHOUT_VALIDATED_ARTIFACT`
+5. `G3_UNVERIFIED_EVIDENCE_COUNTED_AS_PRODUCTION_ELIGIBLE`
+6. `G3_TASK_BENEFIT_LACKS_STATISTICAL_RIGOR`
+7. `G4_FEEDBACK_SIGNAL_NOT_SURFACED_IN_REVIEW`
+8. `G6_UNSCOPED_ADOPTED_FALSE_RECOVERY`
+
+历史数值（`1fc4afc`，历史参考，不在当前提交复现）：
+
+| 组 | 指标 | 历史分子 | 历史分母 | 历史值 | 目标 |
 | --- | --- | ---: | ---: | ---: | ---: |
 | G1 | `top1_precision` | 3 | 4 | 0.75 | ≥ 0.90 |
 | G1 | `loss_kind_mask_rate` | 2 | 3 | 0.666667 | 0 |
@@ -89,43 +145,16 @@ node scripts/benchmarks/evolution-quality-scorecard.mjs \
 | G3 | `verified_evidence_ratio` | 2 | 4 | 0.5 | 1.00 |
 | G3 | `statistical_rigor_coverage` | 0 | 2 | 0 | 1.00 |
 | G3 | `replay_determinism` | 23 | 23 | 1 | 1.00 |
-| G3 | `conclusion_durability_loss` | — | — | `null`（未测） | 0 |
 | G4 | `avoidable_operator_steps` | 3 | 1 | 3 | 0 |
 | G4 | `feedback_gap_rate` | 3 | 4 | 0.75 | 0 |
-| G4 | `invalid_trial_rate` | — | — | `null`（未测） | ≤ 1/10 基线 |
-| G5 | `usage_evidence_coverage` | 2 | 6 | 0.333333 | 1.00（缺证据仍 unknown） |
-| G5 | `production_benefit_rate` | — | — | `null`（未测） | ≥ 10× 基线/锁定阈值 |
-| G5 | `rollback_or_disable_rate` | — | — | `null`（未测） | ≤ 1/10 基线 |
+| G5 | `usage_evidence_coverage` | 2 | 6 | 0.333333 | 1.00 |
 | G6 | `loss_kind_coverage` | 2 | 2 | 1 | ≥ 0.90 |
 | G6 | `false_recovery_mask_rate` | 2 | 3 | 0.666667 | 0 |
-| G6 | `degradation_detection_coverage` | — | — | `null`（未测） | 100% 支持范围 |
 
-说明：`usage_evidence_coverage`、`feedback_gap_rate` 等含故意注入的负例夹具（缺失/过期/不完整投影、未接线的反馈信号），用于量化脚本对缺陷的识别能力，不是生产覆盖率统计。`production_benefit_rate` 与 `rollback_or_disable_rate` 在未获得授权数据前保持 `null`，不以 0 或猜测填充。
+历史观测中的未测指标（`conclusion_durability_loss`、`invalid_trial_rate`、`production_benefit_rate`、`rollback_or_disable_rate`、`degradation_detection_coverage`）在当前提交仍保持 `null`。
 
-### 3.2 当前观察到的缺口（`gaps`）
+## 5. 与后续修复的对照边界
 
-本次运行输出 8 个已观测缺口 id：
-
-1. `G1_UNSCOPED_ADOPTED_MASKS_QUALIFYING_LOSS_KINDS`：unscoped adopted 结论与两个 qualifying 未解决 loss kind 并存时，计划仍判 `tool read` 为 `already-resolved`，两个 kind 均被遮蔽。
-2. `G2_LEGACY_CALLER_MEASUREMENT_ACCEPTED_BY_GATES`：legacy 调用方自报 before/after 指标通过 `measuredEvidenceOf` 与全部晋升门禁（`eligible: true`）。
-3. `G2_BARE_BENEFIT_EVIDENCE_SATISFIES_REAL_BENEFIT`：只有自由文本 `benefitEvidence`、无测量指标时，`promotionGates.realBenefit` 仍为真（整体 `eligible` 因 `measuredEvidence` 为假）。
-4. `G2_FORGED_TASK_BENEFIT_ACCEPTED_WITHOUT_VALIDATED_ARTIFACT`：只带 `taskBenefit: { benefit: true, ... }`、无 `validateTaskBenefit` 来回 artifact 字段的观测也能通过 task-coupled 门禁。
-5. `G3_UNVERIFIED_EVIDENCE_COUNTED_AS_PRODUCTION_ELIGIBLE`：当前 4 个可晋升证据中只有 2 个有内核可验证来源，`verified_evidence_ratio = 0.5`。
-6. `G3_TASK_BENEFIT_LACKS_STATISTICAL_RIGOR`：通过门禁的 task-coupled/workflow 证据不含效应量、不确定性与逐轮回归约束字段，`statistical_rigor_coverage = 0`。
-7. `G4_FEEDBACK_SIGNAL_NOT_SURFACED_IN_REVIEW`：固定合成反馈信号中 stale/incomplete usage 与 consumer 激活失败 3 项未被当前审查组合输出承载。
-8. `G6_UNSCOPED_ADOPTED_FALSE_RECOVERY`：unscoped adopted 结论使两个未解决退化 kind 被当作已恢复，`false_recovery_mask_rate = 2/3`。
-
-这些缺口 id 由对应生产行为动态产生，不写死在结果中：对应 M1/M2（P0-B/P0-C）修复落地后，G1/G2/G3/G6 中相应缺口会随观测消失；G4 缺口需要 P1-C 级反馈信号接线才会消失。未修复前脚本如实报告缺口，不伪造通过。
-
-### 3.3 场景与划分
-
-- 场景总数：25（development 12 / holdout 13），id 互不重复并覆盖 G1–G6。
-- 开发集包含：G1 固定 top-1 与 unscoped 遮蔽夹具；G2 probe 正例、legacy 自报指标、自报 taskBenefit；G3 确定性重放汇总；G4 stale usage、pending revalidation；G5 complete 与 legacy 投影；G6 line 退化覆盖与 unscoped false-recovery。
-- 留出集包含：G1 输入顺序不变性与 scoped 剩余 kind；G2 task-coupled 正例、裸 `benefitEvidence`、无变化噪声样本；G3 可晋升证据来源汇总；G4 incomplete usage 与 consumer 激活失败；G5 stale/incomplete/absent 投影；G6 output-capped 覆盖与 scoped false-recovery。
-- 固定 `now` 下两次运行完整结果 `deepEqual`；`g3-dev-deterministic-replay` 报告 23/23 次生产调用重放一致。
-
-## 4. 与后续修复的对照边界
-
-- 本基线只记录静态/合成结果；任何“达到 10×”或“验收通过”的结论都必须由修复后的同一脚本、同一夹具与划分重新运行并附改前/改后数据。
-- 当前 `top1_precision`、`loss_kind_mask_rate`、`false_promotion_rate`、`verified_evidence_ratio`、`feedback_gap_rate` 等均未达到目标值；`planEvolutionCandidates` 的候选排序与结论作用域、门禁证据来源、task 统计强度和反馈信号接线仍是后续里程碑的工作项。
+- 历史 `1fc4afc` 数值只作参考；任何“达到 10×”或“验收通过”的结论都必须由当前提交上的同一脚本、同一夹具与划分重新运行并附改前/改后数据。
+- 当前仍存在 `statistical_rigor_coverage = 0`、`feedback_gap_rate = 0.75`、`usage_evidence_coverage = 0.333333` 等与目标值的差距；`planEvolutionCandidates` 的损失作用域与有效结论判定、门禁证据来源已按当前合同收敛，但统计强度与反馈信号接线仍是后续里程碑的工作项。
 - 基线错误数已经为 0 的错误类指标（如 `false_rejection_rate`、重放不一致数）后续必须以同一固定语料和留出集保持 0 错误，不能以“10 × 0”空称达成；基线非 0 的指标则需按 SPEC 的 10× 或绝对阈值比较改前/改后结果。

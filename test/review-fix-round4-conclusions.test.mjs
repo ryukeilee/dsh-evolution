@@ -64,8 +64,7 @@ test('a task-benefit regression without a probe regression marker also survives 
   assert.equal(found.best.decision, 'regression');
 });
 
-test('an adopted success is still superseded by a later neutral conclusion', (t) => {
-  // Control: the fix only restores evidence-backed negatives, not successes.
+test('a later neutral conclusion does not erase an adopted verdict', (t) => {
   const root = scratch(t);
   const store = openSharedExperience(root);
   t.after(() => store.close());
@@ -73,7 +72,7 @@ test('an adopted success is still superseded by a later neutral conclusion', (t)
   conclusion(store, bridge, 1, { id: 'e1', decision: 'adopted', at: '2026-11-01T00:00:00.000Z' });
   conclusion(store, bridge, 2, { id: 'e2', decision: 'insufficient-evidence', at: '2026-11-02T00:00:00.000Z' });
   const found = store.findConclusions({ target: TARGET, strategyFingerprint: FINGERPRINT, applicability: VERSIONS });
-  assert.equal(found.best.decision, 'insufficient-evidence');
+  assert.equal(found.best.decision, 'adopted', 'a neutral write must not erase the effective adopted verdict');
 });
 
 test('a later adoption supersedes an older negative verdict before a neutral fact', (t) => {
@@ -88,7 +87,7 @@ test('a later adoption supersedes an older negative verdict before a neutral fac
   conclusion(store, bridge, 2, { id: 'e2', decision: 'adopted', at: '2026-11-02T00:00:00.000Z' });
   conclusion(store, bridge, 3, { id: 'e3', decision: 'insufficient-evidence', at: '2026-11-03T00:00:00.000Z' });
   const found = store.findConclusions({ target: TARGET, strategyFingerprint: FINGERPRINT, applicability: VERSIONS });
-  assert.equal(found.best.decision, 'insufficient-evidence');
+  assert.equal(found.best.decision, 'adopted', 'a neutral write must not erase the later adoption');
   const plan = planEvolutionCandidates({ knowledge: store.discover({ window: 500 }).records, failureMemory: [], versions: VERSIONS }, { now: PLANNER_NOW });
   assert.equal(plan.candidates.some((candidate) => candidate.provenIneffective?.some((row) => row.decision === 'no-benefit')), false);
 });

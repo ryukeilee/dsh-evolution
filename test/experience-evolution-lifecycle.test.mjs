@@ -1961,15 +1961,18 @@ test('classifyExperimentDecision reads the durable probe comparison after a rest
 });
 
 test('conclusionKindFor maps the terminal decision onto a stored conclusion', () => {
-  assert.equal(conclusionKindFor({ probe: { comparison: { regression: true } } }), 'regression');
+  const verifiedProbe = { probeDerived: true, probe: { comparison: { regression: true } } };
+  assert.equal(conclusionKindFor({ probe: { comparison: { regression: true } } }), 'insufficient-evidence',
+    'an unverified probe comparison cannot produce a durable regression verdict');
+  assert.equal(conclusionKindFor({ latestObservation: verifiedProbe }), 'regression');
   assert.equal(conclusionKindFor({ decision: { kind: 'regression' } }), 'regression');
   assert.equal(conclusionKindFor({ decision: { kind: 'no-benefit' } }), 'no-benefit');
   assert.equal(conclusionKindFor({ decision: { kind: 'benefit' } }), 'reverted-unconfirmed');
   assert.equal(conclusionKindFor({}), 'insufficient-evidence');
   assert.equal(conclusionKindFor({}, { fallback: 'custom-fallback' }), 'custom-fallback');
   assert.equal(conclusionKindFor({ decision: { kind: 'insufficient-evidence' } }, { fallback: 'fallback' }), 'fallback');
-  // A regression in the raw comparison wins over a stale decision kind.
-  assert.equal(conclusionKindFor({ probe: { comparison: { regression: true } }, decision: { kind: 'benefit' } }), 'regression');
+  // A verified regression in the raw comparison wins over a stale decision kind.
+  assert.equal(conclusionKindFor({ latestObservation: verifiedProbe, decision: { kind: 'benefit' } }), 'regression');
 });
 
 test('applicability: the triple is explicit and an unknown version never counts as known', () => {

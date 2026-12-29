@@ -1002,7 +1002,7 @@ function samplesOnlyHostContext(core, plan, {
       assert.equal(verdict.ok, true, verdict.issues?.join('; '));
       assert.equal(verdict.benefit, true, 'the task-only artifact proves efficiency benefit');
       latestObservation = {
-        solvesProblem: true, evidenceKind: 'task-coupled', taskBenefit: verdict.artifact,
+        solvesProblem: true, evidenceKind: 'task-coupled', taskBenefit: verdict.artifact, taskBenefitVerified: true,
         repeatable: true, regressionPassed: true, reversible: true,
         cleanupEvidence: 'disposed the trial and proved the captured baseline', orphanResources: ['none'],
         metrics: { taskBenefit: 1 }, observationWindow: `task:${plan.verification.task.id}`,

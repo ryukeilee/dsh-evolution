@@ -929,8 +929,12 @@ test('scoped success validation refuses invalid kinds and legacy rows keep no ne
   assert.equal(Object.hasOwn(conclusionRows[0], 'verifiedLossKinds'), false);
   assert.equal(Object.hasOwn(conclusionRows[0], 'verifiedLossScopes'), false);
   assert.equal(Object.hasOwn(conclusionRows[0], 'applicability'), false);
-  const resolved = planToolRead(store);
-  assert.equal(resolved.candidates.some((candidate) => candidate.problemKey === 'tool read'), false);
+  // An unscoped legacy adopted conclusion keeps its whole-target resolution
+  // only while no qualifying loss remains unresolved. Both seeded loss kinds
+  // still qualify, so the target stays actionable instead of being masked.
+  const stillOpen = toolReadCandidate(planToolRead(store));
+  assert.ok(stillOpen, 'an unscoped adopted conclusion cannot mask qualifying unresolved loss kinds');
+  assert.deepEqual(stillOpen.loss.kinds.sort(), ['line-truncated', 'output-capped']);
 });
 
 test('a re-read settles only its own path and keeps the other loss pending', async (t) => {

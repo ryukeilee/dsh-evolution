@@ -55,7 +55,7 @@ function observation(probeKind, taskBenefit = null) {
     orphanResources: [],
     probeDerived: true,
     probe: { comparison },
-    ...(taskBenefit === null ? {} : { taskBenefit }),
+    ...(taskBenefit === null ? {} : { taskBenefit, taskBenefitVerified: true }),
   };
 }
 
@@ -146,7 +146,7 @@ test('kernel-derived workflow quality gains use the measured cost budget; legacy
     const observed = { ...observation('workflow'), probeDerived: true,
       solvesProblem: comparison.benefit, regressionPassed: !comparison.regression,
       beforeMetrics: comparison.beforeMetrics, afterMetrics: comparison.afterMetrics,
-      probe: { comparison }, taskBenefit: { benefit: true } };
+      probe: { comparison }, taskBenefit: { benefit: true }, taskBenefitVerified: true };
     const record = { runtimeRecovered: true, proposal: { benefitModel: { kind: 'workflow' } }, latestObservation: observed };
     assert.equal(comparison.workload.durationAcceptable, eligible);
     assert.equal(promotionGates(record).eligible, eligible);
@@ -222,7 +222,7 @@ test('a measurement merge preserves probeDerived, so a budgeted workflow gain is
   const observed = { ...observation('workflow'), probeDerived: true,
     solvesProblem: comparison.benefit, regressionPassed: !comparison.regression,
     beforeMetrics: comparison.beforeMetrics, afterMetrics: comparison.afterMetrics,
-    probe: { comparison }, taskBenefit: { benefit: true } };
+    probe: { comparison }, taskBenefit: { benefit: true }, taskBenefitVerified: true };
   const record = { runtimeRecovered: true, proposal: { benefitModel: { kind: 'workflow' } } };
   assert.equal(gatesOf({ ...record, latestObservation: observed }).eligible, true);
 
@@ -289,6 +289,7 @@ function taskCoupledRecord({ benefit, regression, mechanismRan }) {
   return {
     latestObservation: {
       evidenceKind: 'task-coupled',
+      taskBenefitVerified: true,
       taskBenefit: {
         benefit, regression, mechanismRan, improved: benefit,
         correctness: { baseline: true, candidate: true },
@@ -333,6 +334,7 @@ test('a workload probe alongside task evidence cannot hide the task verdict', as
       // attached and decides whether the candidate mechanism ran and helped.
       evidenceKind: 'comparative-workload',
       probe: { comparison: { benefit: true, regression: false, before: { executions: 3 } } },
+      taskBenefitVerified: true,
       taskBenefit: { ...taskBenefit, correctness: { baseline: true, candidate: true }, runs: { baseline: 3, candidate: 3 } },
       solvesProblem: false,
       repeatable: true,

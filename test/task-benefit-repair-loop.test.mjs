@@ -324,6 +324,8 @@ test('repair pilot: a control-less workload cannot satisfy the quality gate alon
       cleanupEvidence: 'disposed',
       orphanResources: ['none'],
       evidenceKind: 'task-coupled',
+      probeDerived: true,
+      taskBenefitVerified: true,
       taskBenefit: { benefit: true, qualityBenefit: true, regression: false, mechanismRan: true, baseline: before, candidate: after },
       probe: { comparison: { benefitKind: comparison.benefitKind, controlStable: comparison.controlStable, workload: comparison.workload } },
     },

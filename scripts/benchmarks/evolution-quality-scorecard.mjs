@@ -383,6 +383,9 @@ function positiveTaskObservation() {
   return { validation, observation: completeObservation({
     evidenceKind: 'task-coupled',
     taskBenefit: validation.artifact,
+    // `measure()` binds this marker after `validateTaskBenefit()` succeeds;
+    // the positive fixture represents that kernel-derived observation.
+    taskBenefitVerified: true,
     metrics: { taskSessions: 5, taskTurns: 15, taskToolCalls: 20, taskBenefit: 1 },
     beforeMetrics: { taskTurns: 20, taskToolCalls: 30 },
     afterMetrics: { taskTurns: 15, taskToolCalls: 20 },
