@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import { measuredEvidenceOf } from '../lib/orchestrator.js';
 import { EvolutionEvaluator } from '../lib/dockyard-domain/evaluator.js';
 
-const observation = (beforeMetrics, afterMetrics) => ({ beforeMetrics, afterMetrics, observationWindow: '1h', sampleCount: 2 });
+const observation = (beforeMetrics, afterMetrics) => ({
+  beforeMetrics,
+  afterMetrics,
+  observationWindow: '1h',
+  sampleCount: 2,
+  // Metric direction is still evaluated, but only on kernel-derived probe evidence.
+  probeDerived: true,
+  probe: { comparison: { benefit: true, benefitKind: 'tool-improvement' } },
+});
 
 test('measurement uses metric direction and refuses mixed regression or unknown metrics', () => {
   assert.equal(measuredEvidenceOf(observation({ successRate: 0.8 }, { successRate: 0.9 })), true);

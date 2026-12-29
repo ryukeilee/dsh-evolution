@@ -37,6 +37,7 @@ import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json';
 import { openDomainStorage } from '../lib/domain-storage.js';
 import { apply } from '../lib/registration.js';
 import { context } from './fixtures/runtime-inspect.mjs';
+import { AUTONOMOUS_HOST_VERSIONS, attachVerifiedAutonomousEvidence } from './fixtures/autonomous-task-evidence.mjs';
 
 const SESSION = fileURLToPath(new URL('./fixtures/autonomous-decision-session.mjs', import.meta.url));
 
@@ -106,10 +107,12 @@ async function session(t, root, { rounds = 0, threshold = 2, reserve = false, va
     patternThreshold: threshold,
     mode: 'autonomous',
     unattended: true,
+    runtimeVersions: AUTONOMOUS_HOST_VERSIONS,
     autonomousStrategies: { AGENT_ERROR: strategy },
   };
   const port = await openDomainStorage(ctx, config);
   const core = apply(ctx, { ...config, domainStorage: port });
+  attachVerifiedAutonomousEvidence(core);
   const exec = { agent: { id: 'decision-owner' }, signal: new AbortController().signal };
   const identity = `${core.patternKey(INPUT)}:${core.strategyFingerprint(strategy)}`;
   // One port per data root at a time (the archive lock is a bare pid, so a second

@@ -53,6 +53,7 @@ import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json';
 import { openDomainStorage } from '../lib/domain-storage.js';
 import { safeErrorDto, toolFailurePatternDigest } from '../lib/orchestrator.js';
 import { context } from './fixtures/runtime-inspect.mjs';
+import { AUTONOMOUS_HOST_VERSIONS, attachVerifiedAutonomousEvidence } from './fixtures/autonomous-task-evidence.mjs';
 import { apply } from '../lib/registration.js';
 
 const improved = {
@@ -150,9 +151,11 @@ async function fixture(t, options = {}) {
       tools: { register() {}, schemas: () => [] }, systemPrompt: { section() {} } };
     ctx.storageDomain = new DomainFacility(ctx, { backend: 'json' });
     const config = { presetDir: root, eventBridgePath: path.join(root, 'events.jsonl'),
-      eventBridgeKey: 'b'.repeat(64), startupDrift: false, patternThreshold: 3, ...options.config, ...sessionOptions };
+      eventBridgeKey: 'b'.repeat(64), startupDrift: false, patternThreshold: 3,
+      runtimeVersions: AUTONOMOUS_HOST_VERSIONS, ...options.config, ...sessionOptions };
     const port = await openDomainStorage(ctx, config);
     const core = apply(ctx, { ...config, domainStorage: port });
+    attachVerifiedAutonomousEvidence(core);
     const outcomes = [];
     const observe = core.observeAutonomous.bind(core);
     core.observeAutonomous = (...args) => { const promise = observe(...args); outcomes.push(promise); return promise; };

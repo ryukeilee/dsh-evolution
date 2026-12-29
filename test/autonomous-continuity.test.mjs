@@ -33,6 +33,7 @@ import { apply } from '../lib/registration.js';
 import { openSharedExperience } from '../lib/shared-experience.js';
 import { strategyFingerprint } from '../lib/experience-plan.js';
 import { context } from './fixtures/runtime-inspect.mjs';
+import { AUTONOMOUS_HOST_VERSIONS, attachVerifiedAutonomousEvidence, verifiedStrategy } from './fixtures/autonomous-task-evidence.mjs';
 
 const SESSION = fileURLToPath(new URL('./fixtures/autonomous-session.mjs', import.meta.url));
 
@@ -105,9 +106,11 @@ function session(root, { strategies, overrides = {}, runner: runnerOverride } = 
     patternThreshold: 2,
     mode: 'autonomous',
     unattended: true,
+    runtimeVersions: AUTONOMOUS_HOST_VERSIONS,
     autonomousStrategies: strategies ?? { AGENT_ERROR: declaration('a') },
     ...overrides,
   });
+  attachVerifiedAutonomousEvidence(core);
   const exec = { agent: { id: 'continuity-owner' }, signal: new AbortController().signal };
   const input = { type: 'agent/error', code: 'AGENT_ERROR', message: 'provider call failed' };
   return { core, exec, input, observe: () => core.observeAutonomous(input, exec) };
@@ -286,10 +289,10 @@ test('a changed declaration is attempted in the same session, the unchanged one 
   assert.equal((await observe()).phase, 'rolled-back-no-improvement');
   assert.equal((await observe()).phase, 'suppressed');
 
-  core.strategies.AGENT_ERROR = declaration('b', { measure: async () => unimproved });
+  core.strategies.AGENT_ERROR = verifiedStrategy(core, declaration('b', { measure: async () => unimproved }));
   assert.equal((await observe()).phase, 'rolled-back-no-improvement', 'the new declaration is attempted');
 
-  core.strategies.AGENT_ERROR = declaration('a', { measure: async () => unimproved });
+  core.strategies.AGENT_ERROR = verifiedStrategy(core, declaration('a', { measure: async () => unimproved }));
   assert.equal((await observe()).phase, 'suppressed', 'the original declaration is still the failed one');
   assert.equal(durableFailures(core).length, 2, 'each hypothesis keeps its own durable failure record');
 });
@@ -620,13 +623,13 @@ test('the session suppression cache and the terminal records stay bounded too', 
   const { core } = session(root, { strategies: {} });
   const exec = { agent: { id: 'continuity-owner' }, signal: new AbortController().signal };
   for (let index = 0; index < 205; index += 1) {
-    core.strategies[`TOOL_${index}`] = {
+    core.strategies[`TOOL_${index}`] = verifiedStrategy(core, {
       risk: 'low',
       target: `plugin:cap-${index}`,
       idPrefix: `cap${index}`,
       composition: { name: `cap-${index}`, purpose: 'cap', code: { host: `return { variant: "${index}" };` } },
       measure: async () => unimproved,
-    };
+    });
     const input = { type: 'tool/error', code: `TOOL_${index}`, target: `tool:${index}`, message: `failure ${index}` };
     await core.observeAutonomous(input, exec);
     const result = await core.observeAutonomous(input, exec);
@@ -684,8 +687,10 @@ function listenedSession(root, strategies, { legacy = false } = {}) {
     patternThreshold: 2,
     mode: 'autonomous',
     unattended: true,
+    runtimeVersions: AUTONOMOUS_HOST_VERSIONS,
     autonomousStrategies: strategies,
   });
+  attachVerifiedAutonomousEvidence(core);
   const inFlight = [];
   const results = [];
   const observe = core.observeAutonomous.bind(core);
@@ -777,7 +782,7 @@ test('a measured candidate is not offered for a declaration with different targe
   assert.equal(pending.phase, 'candidate-awaiting-confirmation');
   assert.deepEqual(core.experiments.get(pending.experimentId).targets, ['plugin:target-a']);
 
-  core.strategies.AGENT_ERROR = scoped('target-b');
+  core.strategies.AGENT_ERROR = verifiedStrategy(core, scoped('target-b'));
   const blocked = await observe();
   // One experiment at a time per process: the measured candidate is still
   // mounted, so a second Trial could not prove its own cleanup against a

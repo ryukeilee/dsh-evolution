@@ -39,6 +39,9 @@ test('an improved target that really ran and failed in the baseline is a tool-le
 });
 
 function observation(probeKind, taskBenefit = null) {
+  const comparison = probeKind === 'workflow'
+    ? { benefit: true, benefitKind: 'workflow', workload: { sufficient: true } }
+    : { benefit: true, benefitKind: probeKind };
   return {
     solvesProblem: true,
     beforeMetrics: { successRate: 0.5, errorCount: 1 },
@@ -50,7 +53,8 @@ function observation(probeKind, taskBenefit = null) {
     reversible: true,
     cleanupEvidence: 'disposed',
     orphanResources: [],
-    probe: { comparison: { benefitKind: probeKind } },
+    probeDerived: true,
+    probe: { comparison },
     ...(taskBenefit === null ? {} : { taskBenefit }),
   };
 }

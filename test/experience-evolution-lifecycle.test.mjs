@@ -982,6 +982,7 @@ test('a second terminal failure for the same experiment still writes its archive
       afterMetrics: { turns: 5 },
       observationWindow: 'w1',
       sampleCount: 3,
+      taskBenefit: taskEvidenceFor(h, experimentId),
     }),
   }, h.exec);
   assert.equal(measured.gates.eligible, false);
@@ -1180,10 +1181,14 @@ test('an advisory veto cannot overwrite a real measured regression verdict', asy
   seedFailures(h.store, TARGET, 3);
   const experimentId = await proposeExperiment(h);
   await startTrial(h, experimentId);
-  // A genuine measured regression: the correctness control failed.
+  // A genuine measured regression: a validated paired artifact whose candidate
+  // exceeded the cost budget.
+  const regressionEvidence = taskEvidenceFor(h, experimentId, {
+    candidate: { sessions: 5, correct: 5, failures: 1, turns: 15, toolCalls: 20, tokens: 500000, durationMs: 50000 },
+  });
   const measured = h.orchestrator.measure({
     experimentId,
-    observation: measuredObservation({ solvesProblem: false, regressionPassed: false }),
+    observation: measuredObservation({ solvesProblem: false, regressionPassed: false, taskBenefit: regressionEvidence }),
   }, h.exec);
   assert.equal(measured.decision.kind, 'regression');
   const promoted = await h.orchestrator.promote({ experimentId, confirmation: true }, h.exec);
@@ -1557,13 +1562,14 @@ test('insufficient evidence: a baseline without a candidate is recorded as incom
   assert.equal(reverted.ok, true);
 });
 
-test('insufficient evidence: the legacy caller-only measurement path is unchanged (not stricter)', async (t) => {
+test('insufficient evidence: a legacy caller-only measurement is archived but never promoted', async (t) => {
   const h = await createHarness(t, 'legacy-measure');
   const experimentId = await proposeExperiment(h, { strategy: 'legacy measurement hypothesis' });
   await startTrial(h, experimentId);
 
-  // No probe ran at all: `measure()` must keep trusting the caller's aggregates
-  // exactly as it did before the probe existed.
+  // No probe ran and no task artifact was supplied: `measure()` keeps the
+  // caller fields for diagnosis and labels them caller-measurement, but they
+  // are not verification evidence and cannot satisfy any promotion gate.
   const forgedBefore = { successRate: 0.25, errorCount: 4 };
   const forgedAfter = { successRate: 0.9, errorCount: 1 };
   const measurement = h.orchestrator.measure({
@@ -1579,14 +1585,17 @@ test('insufficient evidence: the legacy caller-only measurement path is unchange
   }, h.exec);
   assert.equal(measurement.observation.probe, undefined);
   assert.equal(measurement.observation.probeDerived, undefined);
+  assert.equal(measurement.observation.evidenceKind, 'caller-measurement');
   assert.deepEqual(measurement.observation.beforeMetrics, forgedBefore);
   assert.deepEqual(measurement.observation.afterMetrics, forgedAfter);
   assert.equal(measurement.observation.sampleCount, 6);
   assert.equal(measurement.observation.observationWindow, 'legacy-window');
   assert.equal(measurement.observation.solvesProblem, true);
-  assert.equal(measurement.gates.measuredEvidence, true);
-  assert.equal(measurement.gates.eligible, true);
-  assert.equal(measurement.decision.kind, 'benefit');
+  assert.equal(measurement.gates.measuredEvidence, false);
+  assert.equal(measurement.gates.realBenefit, false);
+  assert.equal(measurement.gates.regressionTest, false);
+  assert.equal(measurement.gates.eligible, false);
+  assert.equal(measurement.decision.kind, 'insufficient-evidence');
 });
 
 // ---------------------------------------------------------------------------
@@ -1843,6 +1852,8 @@ test('classifyExperimentDecision: the four kinds and the eligibility downgrade',
       reversible: true,
       cleanupEvidence: 'stop+undefine proved disposal',
       orphanResources: [],
+      probeDerived: true,
+      probe: { comparison: probeComparison },
     },
     probe: { comparison: probeComparison, scenario: { id: 'edge-cache-first-read' }, scenarioDigest: 'sha256:scenario' },
   };
@@ -1854,27 +1865,34 @@ test('classifyExperimentDecision: the four kinds and the eligibility downgrade',
   assert.equal(benefitDecision.probe.scenarioId, 'edge-cache-first-read');
   assert.equal(benefitDecision.probe.sampleDigest.baseline, 'sha256:a');
 
+  const noBenefitComparison = { ...probeComparison, benefit: false, targetImproved: 0, reasons: ['probe-target: no improvement'] };
   const noBenefit = classifyExperimentDecision({
     ...benefited,
     latestObservation: {
       ...benefited.latestObservation,
       solvesProblem: false,
       afterMetrics: { successRate: 0.5, errorCount: 2 },
+      probe: { comparison: noBenefitComparison },
     },
     probe: {
       ...benefited.probe,
-      comparison: { ...probeComparison, benefit: false, targetImproved: 0, reasons: ['probe-target: no improvement'] },
+      comparison: noBenefitComparison,
     },
   });
   assert.equal(noBenefit.kind, 'no-benefit');
   assert.ok(noBenefit.reasons.includes('probe-target: no improvement'));
 
+  const regressedComparison = { ...probeComparison, benefit: false, regression: true, reasons: ['probe-control: correctness control result changed'] };
   const regressed = classifyExperimentDecision({
     ...benefited,
-    latestObservation: { ...benefited.latestObservation, regressionPassed: false },
+    latestObservation: {
+      ...benefited.latestObservation,
+      regressionPassed: false,
+      probe: { comparison: regressedComparison },
+    },
     probe: {
       ...benefited.probe,
-      comparison: { ...probeComparison, benefit: false, regression: true, reasons: ['probe-control: correctness control result changed'] },
+      comparison: regressedComparison,
     },
   });
   assert.equal(regressed.kind, 'regression');
@@ -1889,21 +1907,20 @@ test('classifyExperimentDecision: the four kinds and the eligibility downgrade',
   assert.equal(missingCleanup.eligible, false);
   assert.ok(missingCleanup.reasons.some((reason) => /at least one promotion gate/.test(reason)));
 
-  // `regressionPassed: false` keeps its pre-probe meaning whenever the
-  // measurement came from the legacy caller-supplied path (no candidate
-  // comparison at all), and when a real comparison paired with a failed
-  // correctness claim.
+  // A caller-reported `regressionPassed:false` is not a regression verdict:
+  // without verified evidence it is neutral, and on a real probe only the
+  // comparison's own regression flag can produce `regression`.
   const legacyRegression = classifyExperimentDecision({
     runtimeRecovered: false,
-    latestObservation: { ...benefited.latestObservation, regressionPassed: false, solvesProblem: false },
+    latestObservation: { ...benefited.latestObservation, probeDerived: undefined, probe: undefined, regressionPassed: false, solvesProblem: false },
   });
-  assert.equal(legacyRegression.kind, 'regression');
+  assert.equal(legacyRegression.kind, 'insufficient-evidence');
   const probedRegression = classifyExperimentDecision({
     ...benefited,
     latestObservation: { ...benefited.latestObservation, regressionPassed: false, solvesProblem: false },
     probe: { ...benefited.probe, comparison: { ...probeComparison, benefit: false, regression: false } },
   });
-  assert.equal(probedRegression.kind, 'regression');
+  assert.equal(probedRegression.kind, 'no-benefit');
   // An incomplete probe writes `regressionPassed: false` to mean "correctness
   // was not proven"; it is not a regression verdict.
   const incompleteProbe = classifyExperimentDecision({
@@ -2874,7 +2891,7 @@ test('measure() keeps [] and ["none"] as clean declarations through gates and re
     await startTrial(h, id);
     const measured = h.orchestrator.measure({
       experimentId: id,
-      observation: ordinaryEvidence({ orphanResources: declaration }),
+      observation: ordinaryEvidence({ orphanResources: declaration, taskBenefit: taskEvidenceFor(h, id) }),
     }, h.exec);
     assert.deepEqual(measured.observation.orphanResources, declaration);
     assert.equal(measured.gates.noOrphans, true, `${name}: gate accepts the declaration`);
@@ -2889,7 +2906,7 @@ test('measure() keeps [] and ["none"] as clean declarations through gates and re
   }
 });
 
-test('ordinary measure() distinguishes missing regression evidence from a proven regression', async (t) => {
+test('measure() distinguishes missing regression evidence from a proven regression', async (t) => {
   const cases = [
     { label: 'missing', regressionPassed: undefined, expectedKind: 'insufficient-evidence', expectedGate: false, expectedEligible: false },
     { label: 'failed', regressionPassed: false, expectedKind: 'regression', expectedGate: false, expectedEligible: false },
@@ -2902,6 +2919,16 @@ test('ordinary measure() distinguishes missing regression evidence from a proven
     const input = ordinaryEvidence();
     if (entry.regressionPassed === undefined) delete input.regressionPassed;
     else input.regressionPassed = entry.regressionPassed;
+    // The missing case is a legacy self-report (no verified source): it stays
+    // diagnostic only. The failed/passed cases use a validated task artifact so
+    // the kernel can derive the regression/benefit verdict.
+    if (entry.label === 'failed') {
+      input.taskBenefit = taskEvidenceFor(h, id, {
+        candidate: { sessions: 5, correct: 5, failures: 1, turns: 15, toolCalls: 20, tokens: 500000, durationMs: 50000 },
+      });
+    } else if (entry.label === 'passed') {
+      input.taskBenefit = taskEvidenceFor(h, id);
+    }
     const measured = h.orchestrator.measure({ experimentId: id, observation: input }, h.exec);
     const record = h.orchestrator.requireOwned(id, h.exec.agent);
     assert.equal(measured.gates.regressionTest, entry.expectedGate, `${entry.label}: regressionTest gate`);

@@ -28,7 +28,10 @@ import {
   execFor,
   orchestratorContext,
   promotionPaths,
+  TEST_RUNTIME_VERSIONS,
+  withTaskEvidence,
 } from './orchestrator-durability-fixtures.mjs';
+import { attachVerifiedAutonomousEvidence } from './fixtures/autonomous-task-evidence.mjs';
 
 const BRIDGE_ERROR = 'EIO: event bridge write failed';
 
@@ -79,8 +82,10 @@ function create(t, root, config = {}) {
     ...promotionPaths(root),
     startupDrift: false,
     patternThreshold: 2,
+    runtimeVersions: TEST_RUNTIME_VERSIONS,
     ...config,
   });
+  attachVerifiedAutonomousEvidence(core);
   return { core, ctx, warnings, cordis, exec: execFor() };
 }
 
@@ -186,14 +191,15 @@ test('a measurement survives a failed bridge append and keeps its evidence', asy
     idPrefix: 'success',
     composition: { name: 'success-event', purpose: 'measure', code: { host: HOST_CODE } },
   }, exec);
-  const measured = core.measure({ experimentId: created.experimentId, observation: improved }, exec);
+  const measured = core.measure({ experimentId: created.experimentId, observation: withTaskEvidence(core, created.experimentId, improved) }, exec);
 
   const record = core.experiments.get(created.experimentId);
   assert.equal(measured.ok, true);
   assert.equal(measured.phase, 'measured');
   assert.equal(measured.gates.eligible, true, 'the measurement evidence still decides the gates');
   assert.equal(record.state, 'measured');
-  assert.equal(record.latestObservation.benefitEvidence, improved.benefitEvidence);
+  assert.equal(record.latestObservation.taskBenefit.benefit, true, 'the verified measurement evidence is kept');
+  assert.equal(record.latestObservation.reversible, true);
   assert.match(record.eventBridgeWarning, /EIO/);
   assert.equal(durableFailures(core).length, 0, 'a bridge failure is not a failed measurement');
 });

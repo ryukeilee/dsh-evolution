@@ -19,7 +19,7 @@ import path from 'node:path';
 import { EvolutionOrchestrator, safeErrorDto } from '../lib/orchestrator.js';
 import {
   scratchRoot, promotionPaths, unitPromotionRuntime, orchestratorContext, execFor, readJournal, exists,
-  HOST_CODE,
+  HOST_CODE, TEST_RUNTIME_VERSIONS, withTaskEvidence,
 } from './orchestrator-durability-fixtures.mjs';
 
 const REFRESH_SECRET = 'review-refresh-secret';
@@ -67,13 +67,14 @@ async function measuredFixture(t, name, { refresh } = {}) {
   const core = new EvolutionOrchestrator(ctx, {
     ...paths,
     startupDrift: false,
+    runtimeVersions: TEST_RUNTIME_VERSIONS,
     driftStatePath: path.join(root, 'drift.json'),
     memoryPath: path.join(root, 'memory.json'),
   });
   const exec = execFor('review-owner');
   const proposal = core.propose({ why: 'review-cas', target: 'plugin:review', impactScope: ['test'], successMetrics: ['errors'] }, exec);
   await core.trial({ experimentId: proposal.experimentId, composition: { name: 'r', purpose: 'r', code: { host: HOST_CODE } } }, exec);
-  core.measure({ experimentId: proposal.experimentId, observation: OBSERVATION }, exec);
+  core.measure({ experimentId: proposal.experimentId, observation: withTaskEvidence(core, proposal.experimentId, OBSERVATION) }, exec);
   const archive = path.join(paths.archiveDir, `${proposal.experimentId}.md`);
   await fs.mkdir(paths.archiveDir, { recursive: true });
   return { root, paths, core, exec, experimentId: proposal.experimentId, archive };

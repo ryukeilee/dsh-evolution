@@ -38,6 +38,7 @@ import { EvolutionOrchestrator, safeErrorDto } from '../lib/orchestrator.js';
 import { apply } from '../lib/registration.js';
 import {
   promotionPaths, unitPromotionRuntime, orchestratorContext, execFor, HOST_CODE,
+  TEST_RUNTIME_VERSIONS, withTaskEvidence,
 } from './orchestrator-durability-fixtures.mjs';
 
 const COMPOSITION = { name: 'coercion', purpose: 'coercion', code: { host: HOST_CODE } };
@@ -100,6 +101,7 @@ async function harness(t, name) {
   const core = new EvolutionOrchestrator(ctx, {
     ...paths,
     startupDrift: false,
+    runtimeVersions: TEST_RUNTIME_VERSIONS,
     driftStatePath: path.join(root, 'drift.json'),
     memoryPath: path.join(root, 'memory.json'),
   });
@@ -298,7 +300,7 @@ test('promote(): an inspection error whose conversion throws releases the claim 
   const proposal = h.core.propose(PROPOSAL, h.exec);
   const target = targetOf(h.core, proposal.experimentId);
   await h.core.trial({ experimentId: proposal.experimentId, composition: COMPOSITION }, h.exec);
-  h.core.measure({ experimentId: proposal.experimentId, observation: OBSERVATION }, h.exec);
+  h.core.measure({ experimentId: proposal.experimentId, observation: withTaskEvidence(h.core, proposal.experimentId, OBSERVATION) }, h.exec);
 
   const { sentinel, thrown } = coercionThrowingError('inspect');
   h.cordisRunner.inspectPackage = () => { throw thrown; };
@@ -326,7 +328,7 @@ test('promote(): a throw from the cleanup path itself releases the operation cla
   const proposal = h.core.propose(PROPOSAL, h.exec);
   const target = targetOf(h.core, proposal.experimentId);
   await h.core.trial({ experimentId: proposal.experimentId, composition: COMPOSITION }, h.exec);
-  h.core.measure({ experimentId: proposal.experimentId, observation: OBSERVATION }, h.exec);
+  h.core.measure({ experimentId: proposal.experimentId, observation: withTaskEvidence(h.core, proposal.experimentId, OBSERVATION) }, h.exec);
 
   const boom = new Error('synthetic dispose throw');
   h.core.disposeTrial = async () => { throw boom; };
@@ -448,7 +450,7 @@ test('promote(): the promotion-cleanup branch keeps the target lock on purpose a
   const proposal = h.core.propose(PROPOSAL, h.exec);
   const target = targetOf(h.core, proposal.experimentId);
   await h.core.trial({ experimentId: proposal.experimentId, composition: COMPOSITION }, h.exec);
-  h.core.measure({ experimentId: proposal.experimentId, observation: OBSERVATION }, h.exec);
+  h.core.measure({ experimentId: proposal.experimentId, observation: withTaskEvidence(h.core, proposal.experimentId, OBSERVATION) }, h.exec);
   // The runtime was not recovered: the disposer refuses, so no recovery is proven.
   h.cordisRunner.stop = async () => ({ ok: false, error: 'disposer refused' });
 

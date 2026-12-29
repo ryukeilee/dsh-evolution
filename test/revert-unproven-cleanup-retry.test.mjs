@@ -37,6 +37,7 @@ import path from 'node:path';
 import { EvolutionOrchestrator } from '../lib/orchestrator.js';
 import {
   promotionPaths, unitPromotionRuntime, orchestratorContext, execFor, HOST_CODE,
+  TEST_RUNTIME_VERSIONS, withTaskEvidence,
 } from './orchestrator-durability-fixtures.mjs';
 
 const COMPOSITION = { name: 'retry', purpose: 'retry', code: { host: HOST_CODE } };
@@ -110,6 +111,7 @@ async function harness(t, name) {
   const core = new EvolutionOrchestrator(ctx, {
     ...paths,
     startupDrift: false,
+    runtimeVersions: TEST_RUNTIME_VERSIONS,
     driftStatePath: path.join(root, 'drift.json'),
     memoryPath: path.join(root, 'memory.json'),
   });
@@ -330,7 +332,7 @@ test('an autonomous reservation release failure after a proven cleanup keeps the
   const proposal = h.core.propose(PROPOSAL, h.exec);
   const record = h.core.experiments.get(proposal.experimentId);
   await h.core.trial({ experimentId: record.id, composition: COMPOSITION }, h.exec);
-  h.core.measure({ experimentId: record.id, observation: OBSERVATION }, h.exec);
+  h.core.measure({ experimentId: record.id, observation: withTaskEvidence(h.core, record.id, OBSERVATION) }, h.exec);
   const target = record.targets[0];
   record.autonomous = { patternKey: 'pattern', strategyFingerprint: 'fingerprint' };
   h.core.domainStorage = { releaseAutonomousDecision: async () => { throw new Error('storage write failed'); } };
@@ -347,7 +349,7 @@ test('an autonomous reservation release failure after a proven cleanup keeps the
 
 test('promote(): an inspection error with an unproven cleanup keeps the record revertible', async (t) => {
   const h = await started(t, 'promotion-inspection-unproven');
-  h.core.measure({ experimentId: h.record.id, observation: OBSERVATION }, h.exec);
+  h.core.measure({ experimentId: h.record.id, observation: withTaskEvidence(h.core, h.record.id, OBSERVATION) }, h.exec);
 
   // Both failures at once: inspection throws and the disposers refuse with a
   // receipt that is not one of the "already in that state" proofs. The old code
@@ -386,7 +388,7 @@ test('a measured record still reverts in one call, without a retry', async (t) =
   const proposal = h.core.propose(PROPOSAL, h.exec);
   const record = h.core.experiments.get(proposal.experimentId);
   await h.core.trial({ experimentId: record.id, composition: COMPOSITION }, h.exec);
-  h.core.measure({ experimentId: record.id, observation: OBSERVATION }, h.exec);
+  h.core.measure({ experimentId: record.id, observation: withTaskEvidence(h.core, record.id, OBSERVATION) }, h.exec);
 
   const reverted = await h.core.revert({ experimentId: record.id }, h.exec);
   assert.equal(reverted.ok, true);

@@ -201,16 +201,17 @@ function observation(extra = {}) {
     reversible: true,
     cleanupEvidence: 'disposed',
     orphanResources: [],
-    // The default observation is a legacy capability self-test: it must keep
-    // the original eight-gate shape, which is exactly what the last test checks.
-    probe: { comparison: { benefitKind: 'capability-self-test' } },
+    // A kernel-derived probe is the only admissible measurement source now;
+    // this default keeps the original eight-gate shape for tool experiments.
+    probeDerived: true,
+    probe: { comparison: { benefit: true, benefitKind: 'capability-self-test' } },
     ...extra,
   };
 }
 
 test('the gate requires task evidence for every workflow claim', () => {
   const base = { runtimeRecovered: true, proposal: { benefitModel: { kind: 'workflow' } } };
-  const workflowProbe = observation({ probe: { comparison: { benefitKind: 'workflow', workload: { durationAcceptable: true } } } });
+  const workflowProbe = observation({ probe: { comparison: { benefit: true, benefitKind: 'workflow', workload: { durationAcceptable: true } } } });
   const missing = promotionGates({ ...base, latestObservation: workflowProbe });
   assert.equal(missing.workflowBenefit, true);
   assert.equal(missing.taskBenefit, false);

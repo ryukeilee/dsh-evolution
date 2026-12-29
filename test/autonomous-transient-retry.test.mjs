@@ -33,6 +33,7 @@ import path from 'node:path';
 
 import { EvolutionOrchestrator } from '../lib/orchestrator.js';
 import { context } from './fixtures/runtime-inspect.mjs';
+import { AUTONOMOUS_HOST_VERSIONS, attachVerifiedAutonomousEvidence, verifiedStrategy } from './fixtures/autonomous-task-evidence.mjs';
 
 const improved = {
   solvesProblem: true,
@@ -118,12 +119,14 @@ async function session(t, { strategies, transientRetryCooldownMs = 0, domainStor
     unattended: true,
     transientRetryCooldownMs,
     ...(domainStorage ? { domainStorage } : {}),
+    runtimeVersions: AUTONOMOUS_HOST_VERSIONS,
     autonomousStrategies: strategies ?? {
       AGENT_ERROR: declaration('a'),
       TOOL_ERROR: declaration('b'),
       BUILD_ERROR: declaration('c'),
     },
   });
+  attachVerifiedAutonomousEvidence(core);
   const exec = { agent: { id: 'transient-owner' }, signal: new AbortController().signal };
   return {
     root,

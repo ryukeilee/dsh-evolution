@@ -9,6 +9,7 @@ import path from 'node:path';
 
 import { EvolutionOrchestrator } from '../../lib/orchestrator.js';
 import { context } from './runtime-inspect.mjs';
+import { AUTONOMOUS_HOST_VERSIONS, attachVerifiedAutonomousEvidence } from './autonomous-task-evidence.mjs';
 
 const settings = JSON.parse(process.argv[2] || '{}');
 const root = settings.root;
@@ -87,8 +88,10 @@ const core = new EvolutionOrchestrator(ctx, {
   patternThreshold: Number(settings.threshold ?? 2),
   mode: settings.mode === 'advisory' ? 'advisory' : 'autonomous',
   unattended: settings.unattended !== false,
+  runtimeVersions: AUTONOMOUS_HOST_VERSIONS,
   autonomousStrategies: { AGENT_ERROR: strategy() },
 });
+attachVerifiedAutonomousEvidence(core);
 
 const exec = { agent: { id: 'continuity-owner' }, signal: new AbortController().signal };
 const input = { type: 'agent/error', code: 'AGENT_ERROR', message: settings.message ?? 'provider call failed' };

@@ -9,6 +9,7 @@ import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json';
 import { openDomainStorage } from '../lib/domain-storage.js';
 import { context } from './fixtures/runtime-inspect.mjs';
 import { apply } from '../lib/registration.js';
+import { AUTONOMOUS_HOST_VERSIONS, attachVerifiedAutonomousEvidence } from './fixtures/autonomous-task-evidence.mjs';
 
 async function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evo-durable-'));
@@ -22,9 +23,11 @@ async function fixture(t) {
       tools: { register() {}, schemas: () => [] }, systemPrompt: { section() {} } };
     ctx.storageDomain = new DomainFacility(ctx, { backend: 'json' });
     const config = { presetDir: root, eventBridgePath: path.join(root, 'events.jsonl'), eventBridgeKey: 'b'.repeat(64),
-      startupDrift: false, patternThreshold: 3, autonomousStrategies: { AGENT_ERROR: { risk: 'medium', target: 'plugin:fix' } }, ...options };
+      startupDrift: false, patternThreshold: 3, runtimeVersions: AUTONOMOUS_HOST_VERSIONS,
+      autonomousStrategies: { AGENT_ERROR: { risk: 'medium', target: 'plugin:fix' } }, ...options };
     const port = await openDomainStorage(ctx, config);
     const core = apply(ctx, { ...config, domainStorage: port });
+    attachVerifiedAutonomousEvidence(core);
     const outcomes = [];
     const observe = core.observeAutonomous.bind(core);
     core.observeAutonomous = (...args) => { const promise = observe(...args); outcomes.push(promise); return promise; };
