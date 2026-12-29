@@ -647,7 +647,15 @@ try {
   // promotion fact and is excluded from the byte comparison.
   const CONSUMER_STATE = 'shared-plugins/consumers';
   const PUBLICATION_LOCK = 'shared-plugins/.publish.lock.sqlite';
-  const STATE_WRITES = [CONSUMER_STATE, PUBLICATION_LOCK, `${PUBLICATION_LOCK}-wal`, `${PUBLICATION_LOCK}-shm`];
+  // The kernel records terminal-conclusion reconciliation progress at startup.
+  // Those two progress files are kernel bookkeeping, not promotion state: the
+  // Desktop review boots below are the only writers, while consumers never run
+  // the kernel. Any other file under this directory stays in the proof.
+  const RECONCILE_PROGRESS = [
+    '.evolution-reconcile/stable-conclusions.json',
+    '.evolution-reconcile/rollback-conclusions.json',
+  ];
+  const STATE_WRITES = [CONSUMER_STATE, PUBLICATION_LOCK, `${PUBLICATION_LOCK}-wal`, `${PUBLICATION_LOCK}-shm`, ...RECONCILE_PROGRESS];
   const evolutionBefore = treeDigest(dataRoot, { exclude: STATE_WRITES });
   const experienceBefore = await experienceSnapshot(home);
 
