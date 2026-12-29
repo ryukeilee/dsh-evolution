@@ -275,6 +275,14 @@
 | H8 | P2-C 是否新增显式离线索引/汇总视图？是否会改变普通打开/发布字节？ | 先做只读可行性与性能研究；仅在现有显式离线安装框架内实施，普通打开不迁移；不默认新增删除/retention | Lead + H 评审（schema/发布/性能） |
 | H9 | “10×”的最终数值目标如何在 M0 基线后锁定（尤其基线为 0 或不可测的指标）？ | 基线前锁定公式与绝对阈值；基线后用同一语料/留出集确认目标；不得事后改目标或换样本 | Lead 确认并记录（SPEC 变更或任务卡） |
 
+### 5.3 H 批准记录（纠偏段，2026-12-30）
+
+- 批准角色：本任务 Lead（按 TEAM.md 纠偏段与用户授权记录为 H 级决定）；依据：用户在本任务线程明确授权“按建议默认在仓库内补可核验的 H 批准记录”，并提供纠偏 requestKey `dsh-evolution-quality-100x-20261230`。
+- 批准日期：2026-12-30。
+- 批准范围：M8/M9 无法保持无退化历史输出逐字节兼容时，采用显式 `scoringVersion: 2` / `legacyScore` / `score = legacyScore + scoreBonus` 主排序切换，以及新增 `acceptance` / `structuredAcceptance` / `evidenceStrength` / `scoringVersion` / `legacyScore` 字段。
+- 条件与证据：版本字段出现在全部计划返回路径；固定夹具的实际新旧排序差异记录于 `docs/performance/evolution-quality-scoring-v2.md` §4；八项门禁、显式确认、Host-only 与安全边界不变。
+- 未批准项：不改变工具面、不降低门禁、不新增后台/自动批准；其他 H 项（如显式反馈写入口、验收 harness 打包）仍按 5.2 保持默认不实施。
+
 ## 6. 备选方案与取舍
 
 | 备选方案 | 为何不首选/拒绝 | 本 SPEC 选择 |

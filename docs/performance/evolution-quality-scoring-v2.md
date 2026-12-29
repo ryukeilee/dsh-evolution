@@ -2,7 +2,7 @@
 
 - 日期：2026-12-30
 - 适用范围：`lib/experience-plan.js` 的计划输出与候选排序；离线固定夹具数据，不读取系统时钟、不写盘、不访问网络。
-- 授权说明：按 SPEC `docs/spec/evolution-quality-10x.md` 的 P2-A / P2-D 例外条款（无法保持历史输出逐字节兼容时采用显式评分版本与 H 批准）记录本次版本化；该例外在任务范围内由用户整体授权、由 Lead 验收，不对应任何具体个人的单独批准。
+- 授权记录（H 批准，纠偏段）：本文件记录的 `scoringVersion: 2` 输出/排序例外依据 SPEC `docs/spec/evolution-quality-10x.md` P2-A / P2-D 例外条款，由本任务 Lead 于 2026-12-30 在用户纠偏授权下作出并留痕（requestKey `dsh-evolution-quality-100x-20261230`；用户明确指示“按建议默认在仓库内补可核验的 H 批准记录”，并授权过程内 push/PR/合并/发布/安装）。批准范围：M8/M9 无法保持无退化历史逐字节兼容时采用显式 `scoringVersion: 2`、`legacyScore`、`score = legacyScore + scoreBonus` 主排序切换及新增 `acceptance` / `structuredAcceptance` / `evidenceStrength` / `scoringVersion` / `legacyScore` 字段；批准条件：版本字段在所有输出路径出现、固定夹具排序差异记录于第 4 节、八项门禁/确认/安全边界不变。详见 SPEC §5.3。
 
 ## 1. 显式输出与排序版本
 
