@@ -14,6 +14,7 @@ import { pathToFileURL } from 'node:url';
 import { EvolutionOrchestrator } from '../lib/orchestrator.js';
 import {
   USAGE_PROJECTION_COVERAGE,
+  readUsageProjection,
   writeUsageProjection,
 } from '../lib/capability-usage.js';
 import { resolveEvolutionPaths } from '../lib/diagnostics.js';
@@ -26,7 +27,11 @@ import {
   sharingPaths,
   writeConsumerState,
 } from '../lib/promoted-sharing.js';
-import { SELF_EVOLUTION_REVIEW_LIMITS } from '../lib/self-evolution-review.js';
+import {
+  composeSelfEvolutionReview,
+  REVIEW_ACTIONS,
+  SELF_EVOLUTION_REVIEW_LIMITS,
+} from '../lib/self-evolution-review.js';
 import { context } from './fixtures/runtime-inspect.mjs';
 
 const RECORD_ID = 'evolution-promoted-0000000000e5';
@@ -260,4 +265,131 @@ test('pending revalidation and a failed consumer row are reflected in production
   assert.equal(signals.consumers.acp.rows[0].reason, 'plugin-apply-failed');
   assert.equal(Object.hasOwn(signals.consumers, 'web'), false,
     'profiles without a consumer state file are omitted instead of fabricating rows');
+});
+
+
+const REVIEW_VERSIONS = Object.freeze({ dsh: LIVE_HOST.dsh, cordis: LIVE_HOST.cordis, evolution: '0.5.1' });
+
+function composeSignalStable() {
+  return {
+    status: 'pending-revalidation',
+    summary: { total: 1, pendingRevalidation: 1, active: 0 },
+    records: [{
+      id: RECORD_ID,
+      status: 'pending-revalidation',
+      action: REVIEW_ACTIONS.REVALIDATE,
+      profiles: [{ profile: 'acp', status: 'apply-failed', reason: 'plugin-apply-failed' }],
+    }],
+    consumers: {
+      acp: {
+        status: 'ok',
+        rows: [{ id: RECORD_ID, status: 'failed', reason: 'plugin-apply-failed' }],
+      },
+    },
+    nextActions: [{
+      action: REVIEW_ACTIONS.REVALIDATE,
+      recordId: RECORD_ID,
+      why: 'host identity changed',
+    }],
+    nextActionsDropped: 0,
+  };
+}
+
+function usageProjectionWith(overrides = {}) {
+  return {
+    kind: 'dsh-evolution-capability-usage',
+    schemaVersion: 1,
+    coverage: USAGE_PROJECTION_COVERAGE,
+    source: 'session-evidence',
+    complete: true,
+    recordsComplete: true,
+    capturedAt: new Date().toISOString(),
+    records: {
+      [RECORD_ID]: {
+        workflowInvocations: 1,
+        verificationInvocations: 0,
+        unattributedInvocations: 0,
+      },
+    },
+    ...overrides,
+  };
+}
+
+test('composeSelfEvolutionReview surfaces stale and incomplete usage, failed consumers and pending revalidation', () => {
+  for (const [expectedState, overrides] of [
+    ['stale', { stale: true }],
+    ['incomplete', { complete: false, recordsComplete: false }],
+  ]) {
+    const composed = composeSelfEvolutionReview({
+      stable: composeSignalStable(),
+      experience: { available: true, selected: null, candidates: [], none: null, errors: [] },
+      versions: REVIEW_VERSIONS,
+      usage: usageProjectionWith(overrides),
+      usageStatus: 'ok',
+    });
+    assert.ok(composed.signals && typeof composed.signals === 'object' && !Array.isArray(composed.signals),
+      `${expectedState}: compose output must expose a bounded signals object: ${JSON.stringify(composed)}`);
+    assert.ok(composed.productionSignals && typeof composed.productionSignals === 'object',
+      `${expectedState}: compose output must keep productionSignals alongside signals`);
+    assert.equal(composed.signals.usage.state, expectedState);
+    assert.ok(Array.isArray(composed.signals.usage.issues)
+      && composed.signals.usage.issues.includes(expectedState),
+    `${expectedState}: signals.usage.issues must carry classification codes: ${JSON.stringify(composed.signals.usage)}`);
+    assert.equal(composed.productionSignals.usage.state, expectedState);
+    assert.ok(Array.isArray(composed.signals.consumers),
+      `signals.consumers must be an array: ${JSON.stringify(composed.signals.consumers)}`);
+    const failed = composed.signals.consumers.find((entry) => entry?.profile === 'acp');
+    assert.ok(failed, `the failed acp consumer must be surfaced: ${JSON.stringify(composed.signals.consumers)}`);
+    assert.equal(failed.status, 'apply-failed');
+    assert.equal(composed.signals.revalidation.pending, 1);
+    assert.ok(composed.nextActions.some((entry) =>
+      entry.action === REVIEW_ACTIONS.REVALIDATE && entry.recordId === RECORD_ID),
+    `the pending revalidation must stay actionable: ${JSON.stringify(composed.nextActions)}`);
+  }
+});
+
+test('Desktop reviewSelfEvolution exposes composed signals that match a direct compose call', async (t) => {
+  const env = await fixture(t, 'compose-consistency', { withRecord: true, recordHost: LIVE_HOST });
+  await writeUsageProjection({
+    dataRoot: env.dataRoot,
+    projection: usageProjectionWith({ capturedAt: '2020-01-01T00:00:00.000Z' }),
+  });
+  const index = await readSharedIndex(env.paths);
+  assert.equal(index.status, 'ok');
+  await writeConsumerState(env.paths, 'acp', consumerStateDocument({
+    profile: 'acp',
+    host: { ...LIVE_HOST },
+    indexUpdatedAt: index.updatedAt,
+    compositionPath: null,
+    plugins: [{
+      id: RECORD_ID,
+      status: 'failed',
+      reason: 'plugin-apply-failed',
+      hostDigest: hostDigest(LIVE_HOST),
+      activatedAt: '2026-01-02T00:00:00.000Z',
+    }],
+  }));
+
+  const usageRead = await readUsageProjection({ dataRoot: env.dataRoot });
+  const reviewed = await env.core.reviewSelfEvolution();
+  const self = reviewed.selfEvolution;
+  assert.ok(self.signals && typeof self.signals === 'object' && !Array.isArray(self.signals),
+    `orchestrator output must expose selfEvolution.signals: ${JSON.stringify(self)}`);
+  assert.equal(self.signals.usage.state, 'stale');
+  assert.ok(self.signals.usage.issues.includes('stale'));
+  assert.ok(Array.isArray(self.signals.consumers));
+  assert.ok(self.signals.consumers.some((entry) => entry?.profile === 'acp' && entry?.status === 'apply-failed'),
+    `orchestrator signals must surface the failed consumer: ${JSON.stringify(self.signals.consumers)}`);
+  assert.equal(self.signals.revalidation.pending, 0);
+
+  const composed = composeSelfEvolutionReview({
+    stable: reviewed.stablePlugins,
+    experience: null,
+    versions: reviewed.applicability,
+    usage: usageRead.usage,
+    usageStatus: usageRead.evidence.status,
+  });
+  assert.deepEqual(self.signals.usage, composed.signals.usage);
+  assert.deepEqual(self.signals.consumers, composed.signals.consumers);
+  assert.deepEqual(self.signals.revalidation, composed.signals.revalidation);
 });

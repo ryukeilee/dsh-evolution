@@ -10,8 +10,10 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { DatabaseSync } from 'node:sqlite';
+
 import { EvolutionOrchestrator } from '../lib/orchestrator.js';
-import { openSharedExperience } from '../lib/shared-experience.js';
+import { openSharedExperience, sharedExperienceLocation } from '../lib/shared-experience.js';
 import { planEvolutionCandidates } from '../lib/experience-plan.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -158,7 +160,22 @@ function orchestratorHarness(t) {
       runtimeVersions: { host: VERSIONS.dsh, cordis: VERSIONS.cordis, evolution: VERSIONS.evolution },
     },
   );
-  return { store, orchestrator };
+  return { root, store, orchestrator };
+}
+
+/** Simulate a conclusion row written by a plugin version before the additive
+ * `substantiveDecision`/`substantiveAt` fields existed. */
+function stripDecisiveFields(root, knowledgeKey) {
+  const { file } = sharedExperienceLocation(root, { create: false });
+  const db = new DatabaseSync(file);
+  try {
+    const row = db.prepare('SELECT body FROM knowledge WHERE key = ?').get(knowledgeKey);
+    assert.ok(row, 'the conclusion row must exist before stripping decisive fields');
+    const body = JSON.parse(row.body);
+    delete body.substantiveDecision;
+    delete body.substantiveAt;
+    db.prepare('UPDATE knowledge SET body = ? WHERE key = ?').run(JSON.stringify(body), knowledgeKey);
+  } finally { db.close(); }
 }
 
 function writeConclusion(store, input) {
@@ -340,6 +357,73 @@ test('latest effective verdict: a newer no-benefit after an adopted verdict stil
   const prior = orchestrator.priorIneffectiveConclusion(TARGET, FINGERPRINT);
   assert.ok(prior, 'the latest ineffective verdict must still block');
   assert.equal(prior.decision, 'no-benefit');
+});
+
+test('latest effective verdict: a legacy no-benefit row without decisive fields keeps its substantive time through neutral writes', (t) => {
+  const { root, store, orchestrator } = orchestratorHarness(t);
+  const t1 = BASE + DAY;
+  const older = writeConclusion(store, {
+    experimentId: 'exp-m2-legacy-no-benefit',
+    decision: 'no-benefit',
+    rootCause: 'legacy root cause diagnostic',
+    failureMode: 'line-truncated',
+    occurredAt: iso(t1),
+  });
+  stripDecisiveFields(root, older.knowledgeKey);
+  for (let index = 0; index < 8; index += 1) {
+    const neutral = writeConclusion(store, {
+      experimentId: `exp-m2-legacy-neutral-${index}`,
+      decision: 'insufficient-evidence',
+      rootCause: 'legacy root cause diagnostic',
+      failureMode: 'line-truncated',
+      occurredAt: iso(BASE + (2 + index) * DAY),
+    });
+    assert.equal(neutral.knowledgeKey, older.knowledgeKey,
+      'each neutral conclusion must merge into the legacy no-benefit row');
+  }
+  const prior = orchestrator.priorIneffectiveConclusion(TARGET, FINGERPRINT);
+  assert.ok(prior, 'without a newer adopted verdict the legacy no-benefit must still block');
+  assert.equal(prior.decision, 'no-benefit');
+  assert.equal(prior.at, iso(t1),
+    `prior.at must reflect the substantive verdict time (${iso(t1)}), not a later neutral lastSeen: ${JSON.stringify(prior)}`);
+  const found = store.findConclusions({ target: TARGET, strategyFingerprint: FINGERPRINT, applicability: VERSIONS });
+  const match = found.matches.find((entry) => entry.knowledgeKey === older.knowledgeKey);
+  assert.ok(match);
+  assert.equal(match.effectiveAt, iso(t1),
+    `effectiveAt must stay at the substantive verdict time, not the neutral overwrite: ${JSON.stringify(match)}`);
+});
+
+test('latest effective verdict: a legacy no-benefit row cannot beat a newer adopted verdict after neutral writes', (t) => {
+  const { root, store, orchestrator } = orchestratorHarness(t);
+  const older = writeConclusion(store, {
+    experimentId: 'exp-m2-legacy-old-no-benefit',
+    decision: 'no-benefit',
+    rootCause: 'legacy older root cause',
+    failureMode: 'line-truncated',
+    occurredAt: iso(BASE + DAY),
+  });
+  stripDecisiveFields(root, older.knowledgeKey);
+  for (let index = 0; index < 8; index += 1) {
+    const neutral = writeConclusion(store, {
+      experimentId: `exp-m2-legacy-adopted-neutral-${index}`,
+      decision: 'insufficient-evidence',
+      rootCause: 'legacy older root cause',
+      failureMode: 'line-truncated',
+      occurredAt: iso(BASE + (2 + index) * DAY),
+    });
+    assert.equal(neutral.knowledgeKey, older.knowledgeKey);
+  }
+  const adopted = writeConclusion(store, {
+    experimentId: 'exp-m2-legacy-newer-adopted',
+    decision: 'adopted',
+    rootCause: 'newer adopted root cause',
+    failureMode: 'output-capped',
+    occurredAt: iso(BASE + 10 * DAY),
+  });
+  assert.notEqual(adopted.knowledgeKey, older.knowledgeKey);
+  const prior = orchestrator.priorIneffectiveConclusion(TARGET, FINGERPRINT);
+  assert.equal(prior, null,
+    `the legacy no-benefit must not beat the newer adopted verdict after neutral lastSeen pollution: ${JSON.stringify(prior)}`);
 });
 
 test('plan replay is deterministic for the same loss-scope input', () => {

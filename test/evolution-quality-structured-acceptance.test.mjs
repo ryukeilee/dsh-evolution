@@ -72,8 +72,10 @@ test('P2/M8: every unresolved loss kind gets a kind-specific structured acceptan
     now: NOW,
     minOccurrences: 3,
   });
+  assert.equal(planned.scoringVersion, 2, 'plan result must expose scoringVersion 2');
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool read');
   assert.ok(candidate, `no tool read candidate: ${JSON.stringify(planned.rejected)}`);
+  assert.equal(candidate.scoringVersion, 2, 'candidate must expose scoringVersion 2');
   assert.deepEqual(candidate.loss.breakdown.map((row) => row.kind), ['line-truncated', 'output-capped']);
 
   assert.ok(candidate.structuredAcceptance, 'structuredAcceptance is missing');
@@ -156,8 +158,12 @@ test('P2/M8: failure-only candidates keep the historical acceptance and do not g
     lastSeen: iso(BASE),
   })];
   const planned = planEvolutionCandidates({ knowledge, versions: VERSIONS }, { now: BASE + DAY });
+  assert.equal(planned.scoringVersion, 2, 'plan result must expose scoringVersion 2');
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool legacy');
   assert.ok(candidate, `no legacy candidate: ${JSON.stringify(planned.rejected)}`);
+  assert.equal(candidate.scoringVersion, 2, 'candidate must expose scoringVersion 2');
+  assert.equal(candidate.legacyScore, 0.6683, 'count-only candidates keep the pinned legacyScore');
+  assert.equal(candidate.score, candidate.legacyScore, 'count-only candidates receive no score bonus');
   assert.equal(candidate.structuredAcceptance, undefined);
   assert.equal(candidate.loss, null);
   // Existing metric projection remains intact and the top-level acceptance

@@ -27,13 +27,14 @@ import { promotionPlan, derivedPluginName, derivedPluginPath } from './promotion
 
 const sha256 = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
 
-function taskCoupledRecord({ taskBenefit, beforeMetrics, afterMetrics, overrides = {} } = {}) {
+function taskCoupledRecord({ taskBenefit, beforeMetrics, afterMetrics, verified = true, overrides = {} } = {}) {
   return {
     durable: { rowId: 'row-candidate' },
     previousDurable: { rowId: 'row-historical' },
     proposal: { improvement: 'context-policy', benefitModel: { kind: 'workflow' } },
     latestObservation: {
       evidenceKind: 'task-coupled',
+      ...(verified ? { taskBenefitVerified: true } : {}),
       solvesProblem: taskBenefit.benefit === true,
       regressionPassed: taskBenefit.regression === false,
       repeatable: true,
@@ -92,6 +93,56 @@ test('task-coupled budgeted duration/token overhead is not vetoed by the advisor
     `budgeted task overhead must not be re-read as a zero-tolerance regression; got ${evaluation.decision}: ${evaluation.reason}`);
   assert.equal(evaluation.decision, 'promote',
     `an otherwise improving budgeted task measurement should promote; got ${evaluation.decision}: ${evaluation.reason}`);
+});
+
+test('evidenceKind task-coupled without the kernel verification marker is rejected by the evaluator projection', () => {
+  const record = taskCoupledRecord({
+    taskBenefit: { benefit: true, regression: false, mechanismRan: true },
+    beforeMetrics: { sessions: 3, correct: 3, failures: 0, turns: 15, toolCalls: 15, tokens: 9000, durationMs: 60000 },
+    afterMetrics: { sessions: 3, correct: 3, failures: 0, turns: 12, toolCalls: 12, tokens: 9200, durationMs: 61200 },
+    verified: false,
+  });
+  const evidence = domainEvaluationEvidence(record);
+  assert.notEqual(evidence.testResult, true,
+    'an unverified task-coupled evidenceKind claim must not prove the evaluator test dimension');
+  const evaluation = new EvolutionEvaluator().evaluate(evidence);
+  assert.notEqual(evaluation.decision, 'promote',
+    `forged task-coupled evidence must not promote through the advisory evaluator; got ${evaluation.decision}: ${evaluation.reason}`);
+});
+
+test('repair quality benefit with budgeted turn/tool-call overhead is not rolled back', () => {
+  const record = taskCoupledRecord({
+    taskBenefit: {
+      benefit: true,
+      regression: false,
+      mechanismRan: true,
+      qualityBenefit: true,
+      task: { mode: 'repair' },
+    },
+    beforeMetrics: { sessions: 3, correct: 0, failures: 3, turns: 15, toolCalls: 15, tokens: 3000, durationMs: 3000 },
+    afterMetrics: { sessions: 3, correct: 3, failures: 0, turns: 18, toolCalls: 18, tokens: 3200, durationMs: 3800 },
+    overrides: { solvesProblem: true, regressionPassed: true },
+  });
+  const evidence = domainEvaluationEvidence(record);
+  const evaluation = new EvolutionEvaluator().evaluate(evidence);
+  assert.notEqual(evaluation.decision, 'rollback',
+    `budgeted repair overhead must not be re-read as an advisory regression; got ${evaluation.decision}: ${evaluation.reason}`);
+  assert.equal(evaluation.metrics.summary.regressed, 0,
+    `the repair fixture must have no advisory regression: ${JSON.stringify(evaluation.metrics.summary)}`);
+});
+
+test('task-coupled session counts are not treated as a lower-is-better cost metric', () => {
+  const record = taskCoupledRecord({
+    taskBenefit: { benefit: true, regression: false, mechanismRan: true },
+    beforeMetrics: { sessions: 3, correct: 3, failures: 0, turns: 15, toolCalls: 15, tokens: 3000, durationMs: 3000 },
+    afterMetrics: { sessions: 4, correct: 4, failures: 0, turns: 12, toolCalls: 12, tokens: 3200, durationMs: 3800 },
+  });
+  const evidence = domainEvaluationEvidence(record);
+  const evaluation = new EvolutionEvaluator().evaluate(evidence);
+  assert.notEqual(evaluation.decision, 'rollback',
+    `more sessions proving the task must not be read as a lower-is-better regression; got ${evaluation.decision}: ${evaluation.reason}`);
+  assert.equal(evaluation.metrics.summary.regressed, 0,
+    `sessions must not be projected as a lower-directed regression: ${JSON.stringify(evaluation.metrics.summary)}`);
 });
 
 const EXPERIMENT = 'exp-quality-canary';

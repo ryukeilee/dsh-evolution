@@ -136,6 +136,10 @@ test('more candidates than the visibility window stay bounded and deterministic'
   assert.equal(experienceActions.length, 3, 'the experience-candidate visibility window is bounded to 3 actions');
   assert.deepEqual(experienceActions.map((row) => row.problemKey), ['tool alpha', 'tool beta', 'tool gamma']);
   assert.equal(Number.isInteger(first.nextActionsDropped) && first.nextActionsDropped >= 0, true);
+  assert.ok(first.nextActionsDropped >= 3,
+    `three hidden experience candidates must be counted as dropped, got ${first.nextActionsDropped}`);
+  assert.equal(first.incomplete, true,
+    'a truncated experience-candidate window must mark the composed review incomplete');
   assert.equal(first.readOnly, true);
 });
 

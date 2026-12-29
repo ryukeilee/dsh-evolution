@@ -81,8 +81,10 @@ function adoptedConclusionRecord(t, { metrics } = {}) {
 
 function candidateFor(knowledge) {
   const planned = planEvolutionCandidates({ knowledge, failureMemory: [], versions: VERSIONS }, { now: NOW });
+  assert.equal(planned.scoringVersion, 2, 'plan result must expose scoringVersion 2');
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool read');
   assert.ok(candidate, `no tool read candidate: ${JSON.stringify(planned.rejected)}`);
+  assert.equal(candidate.scoringVersion, 2, 'candidate must expose scoringVersion 2');
   return candidate;
 }
 
@@ -106,15 +108,25 @@ test('P2/M9: adopted conclusion metrics produce verified evidence and a bounded 
     `references must be a bounded non-negative integer: ${strength.references}`);
   assert.ok(typeof strength.scoreBonus === 'number' && strength.scoreBonus > 0 && strength.scoreBonus <= 1,
     `scoreBonus must be bounded and positive: ${strength.scoreBonus}`);
+  assert.equal(typeof verified.legacyScore, 'number',
+    'verified candidates must expose the de-bonus legacyScore');
+  assert.ok(verified.score > verified.legacyScore,
+    `verified score ${verified.score} must exceed its legacyScore ${verified.legacyScore}`);
+  const expectedVerifiedScore = Math.round(Math.min(1, verified.legacyScore + strength.scoreBonus) * 10_000) / 10_000;
+  assert.equal(verified.score, expectedVerifiedScore,
+    `verified score must equal legacyScore + bounded scoreBonus (${expectedVerifiedScore})`);
 
   // Same input with only the metrics removed: the conclusion reference remains,
   // so the baseline is structured, not verified, and scores strictly lower.
   const withoutMetrics = clone(adopted);
   delete withoutMetrics.metrics;
   const baseline = candidateFor([failure, withoutMetrics]);
+  assert.equal(baseline.scoringVersion, 2);
   assert.equal(baseline.evidenceStrength.level, 'structured');
   assert.equal(baseline.evidenceStrength.verifiedBenefit, false);
   assert.equal(baseline.evidenceStrength.scoreBonus, 0);
+  assert.equal(baseline.legacyScore, baseline.score,
+    'a candidate without a bonus must report its score as its legacyScore');
   assert.ok(verified.score > baseline.score,
     `verified score ${verified.score} must exceed baseline ${baseline.score}`);
   assert.equal(verified.score, Math.round(verified.score * 10_000) / 10_000);
@@ -132,11 +144,15 @@ test('P2/M9: pure count candidates are count-only and keep the pinned historical
   })];
   const before = JSON.stringify(knowledge);
   const planned = planEvolutionCandidates({ knowledge, versions: VERSIONS }, { now: BASE + DAY });
+  assert.equal(planned.scoringVersion, 2, 'plan result must expose scoringVersion 2');
   const candidate = planned.candidates.find((entry) => entry.problemKey === 'tool legacy');
   assert.ok(candidate, `no legacy candidate: ${JSON.stringify(planned.rejected)}`);
+  assert.equal(candidate.scoringVersion, 2, 'candidate must expose scoringVersion 2');
   // Pinned from test/experience-plan.test.mjs: candidates without an observed
   // window keep the historical score.
   assert.equal(candidate.score, 0.6683);
+  assert.equal(candidate.legacyScore, 0.6683, 'count-only candidates keep the pinned legacyScore');
+  assert.equal(candidate.score, candidate.legacyScore, 'count-only candidates receive no score bonus');
 
   const strength = candidate.evidenceStrength;
   assert.ok(strength && typeof strength === 'object', 'evidenceStrength is missing');

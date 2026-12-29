@@ -270,6 +270,69 @@ test('underpowered mixed pairs are insufficient-evidence while clear no-improvem
   }
 });
 
+test('positive-but-underpowered efficiency deltas with no regressed round are insufficient-evidence, not benefit', async (t) => {
+  const baselineRounds = [1, 2, 3].map((round) => roundRow({ round, turns: 5, toolCalls: 5, exercised: false }));
+  // Deltas are [+3, +1, 0]: no round regressed, yet the 95% interval's lower
+  // bound is <= 0, so the aggregate saving is not statistically proven.
+  const candidateRounds = [
+    roundRow({ round: 1, turns: 2, toolCalls: 5, exercised: true }),
+    roundRow({ round: 2, turns: 4, toolCalls: 5, exercised: true }),
+    roundRow({ round: 3, turns: 5, toolCalls: 5, exercised: true }),
+  ];
+  const { record, artifact, measured } = await measureArtifact(t, 'underpowered-positive-flat', (rec) =>
+    pairedArtifact({ taskId: rec.id, hostSha: rec.composition.hostSha256, baselineRounds, candidateRounds }));
+
+  const verdict = validateTaskBenefit(artifact, binding(artifact, record.id));
+  assert.equal(verdict.ok, true, verdict.issues.join('; '));
+  const turnsStats = verdict.artifact.statistics?.metrics?.turns;
+  assert.ok(turnsStats, 'turn statistics must be present');
+  assert.deepEqual(turnsStats.deltas, [3, 1, 0]);
+  assert.equal(turnsStats.negativeRounds, 0);
+  assert.ok(turnsStats.interval && turnsStats.interval.low <= 0,
+    `the fixture must sit below the uncertainty floor: ${JSON.stringify(turnsStats.interval)}`);
+  assert.equal(verdict.benefit, false,
+    'a positive median with a 95% interval crossing zero must not be reported as a proven benefit');
+  assert.equal(measured.ok, true, JSON.stringify(measured));
+  assert.equal(measured.observation.taskBenefit.benefit, false);
+  assert.equal(measured.decision.kind, 'insufficient-evidence',
+    `underpowered positive deltas must stay re-measurable, not benefit or permanent no-benefit; got ${measured.decision.kind}`);
+});
+
+test('legacy task-coupled artifacts without rounds/statistics cannot be benefits, including repair artifacts', async (t) => {
+  const { record } = await taskWorkspace(t, 'legacy-without-statistics');
+  const baseline = [1, 2, 3].map((round) => roundRow({
+    round, turns: 5, toolCalls: 3, correct: false, exercised: true,
+  }));
+  const candidate = [1, 2, 3].map((round) => roundRow({
+    round, turns: 3, toolCalls: 3, correct: true, exercised: true,
+  }));
+
+  const repair = pairedArtifact({
+    taskId: record.id,
+    hostSha: record.composition.hostSha256,
+    mode: 'repair',
+    baselineRounds: baseline,
+    candidateRounds: candidate,
+  });
+  delete repair.rounds;
+  const repairVerdict = validateTaskBenefit(repair, binding(repair, record.id));
+  assert.equal(repairVerdict.benefit, false,
+    'a repair artifact without rounds/statistics must not be promoted as a benefit');
+
+  const efficiencyBaseline = [1, 2, 3].map((round) => roundRow({ round, turns: 5, toolCalls: 5, exercised: false }));
+  const efficiencyCandidate = [1, 2, 3].map((round) => roundRow({ round, turns: 3, toolCalls: 3, exercised: true }));
+  const efficiency = pairedArtifact({
+    taskId: record.id,
+    hostSha: record.composition.hostSha256,
+    baselineRounds: efficiencyBaseline,
+    candidateRounds: efficiencyCandidate,
+  });
+  delete efficiency.rounds;
+  const efficiencyVerdict = validateTaskBenefit(efficiency, binding(efficiency, record.id));
+  assert.equal(efficiencyVerdict.benefit, false,
+    'an efficiency artifact without per-round statistics must not be a benefit');
+});
+
 function probeRows(scenario, candidate, targetDurationMs) {
   return Array.from({ length: scenario.repetitions }, (_, repetition) => scenario.steps.map((step, index) => ({
     repetition,
@@ -281,7 +344,9 @@ function probeRows(scenario, candidate, targetDurationMs) {
     code: null,
     valueDigest: step.expectedDigest,
     outputBytes: 100,
-    durationMs: index === 0 ? targetDurationMs : 0,
+    durationMs: index === 0
+      ? (Array.isArray(targetDurationMs) ? targetDurationMs[repetition] : targetDurationMs)
+      : 0,
   }))).flat();
 }
 
@@ -339,4 +404,32 @@ test('workflow probe comparison exposes deterministic paired effect statistics w
   assert.equal(slow.statistics.medianDeltaMs, -90);
   assert.equal(slow.statistics.positivePairs, 0);
   assert.equal(slow.statistics.signConsistency, 1);
+});
+
+
+test('workflow probe benefit requires the paired interval to exclude zero, not only median and faster-pair counts', () => {
+  const scenario = normalizeProbeScenario({
+    kind: 'workflow',
+    id: 'stats-uncertainty',
+    repetitions: 5,
+    steps: [
+      { name: 'read', candidateName: 'complete_read', role: 'target', arguments: {}, expected: 'complete' },
+      { name: 'read', role: 'control', arguments: {}, expected: 'unchanged' },
+    ],
+  });
+  const baseline = { samples: probeRows(scenario, false, 10) };
+  // Four fast repetitions and one noisy slow repetition: the median and
+  // fasterPairs still look excellent, while the 95% interval of the paired
+  // deltas crosses zero.
+  const candidate = { samples: probeRows(scenario, true, [2, 2, 2, 2, 100]), reference: baseline };
+
+  const comparison = compareWorkflowProbeRuns(baseline, candidate, scenario);
+  assert.equal(comparison.workload.sufficient, true, JSON.stringify(comparison.reasons));
+  assert.equal(comparison.workload.efficiency, true, 'median-based efficiency alone is satisfied by this fixture');
+  assert.equal(comparison.regression, false);
+  assert.ok(comparison.statistics && comparison.statistics.interval.low <= 0,
+    `fixture interval must cross zero: ${JSON.stringify(comparison.statistics?.interval)}`);
+  assert.equal(comparison.benefit, false,
+    'a workflow benefit must require paired statistics (interval/sign consistency) to support the saving');
+  assert.equal(comparison.benefitKind, null);
 });

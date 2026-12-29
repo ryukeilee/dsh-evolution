@@ -235,3 +235,69 @@ test('detectDegradation keeps structured read contracts and rejects unknown tool
     value: { path: '/tmp/x', lines: [{ text: '... (line truncated to 2000 chars)' }] },
   }), null);
 });
+
+
+test('a success checkpoint bound to an older failure cannot satisfy a newer failure episode', async (t) => {
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  mock.timers.enable({ apis: ['Date'], now: t0 });
+  try {
+    const root = temporary(t);
+    const agentA = { id: 'checkpoint-old-episode-a' };
+    const first = await openCollectorAt(root);
+    t.after(async () => { await first.fiber.dispose(); });
+
+    // Failure episode F1, then two clean successes persist a checkpoint for F1.
+    emitFailures(first.app, agentA, 'f1', 3);
+    mock.timers.setTime(t0 + 1000);
+    emitSuccesses(first.app, agentA, 'f1-ok', 2);
+
+    // Another path/connection records a newer failure F2 after the checkpoint.
+    mock.timers.setTime(t0 + 2000);
+    const second = await openCollectorAt(root);
+    const agentB = { id: 'checkpoint-newer-failure-b' };
+    emitFailures(second.app, agentB, 'f2', 1);
+    await second.fiber.dispose();
+
+    // Collector A keeps writing clean successes for its stale local episode.
+    // Those successes and checkpoints belong to F1 (or at most the new calls
+    // after F2); the two F1 successes must never be added to F2's denominator.
+    mock.timers.setTime(t0 + 3000);
+    emitSuccesses(first.app, agentA, 'after-f2-a1', 1);
+    mock.timers.setTime(t0 + 4000);
+    emitSuccesses(first.app, agentA, 'after-f2-a2', 1);
+
+    const afterA = first.store.discover().records;
+    assert.equal(recoveryRows(afterA).length, 0,
+      'real successes after F2 are below the threshold; no recovery fact may be written yet');
+    const planAfterA = planEvolutionCandidates({ knowledge: afterA, failureMemory: [] }, { now: PLANNER_NOW, minOccurrences: 3 });
+    const candidateAfterA = planAfterA.candidates.find((row) => row.problemKey === 'tool read');
+    assert.ok(candidateAfterA, `the newer failure must stay a candidate: ${JSON.stringify(planAfterA)}`);
+    assert.equal(planAfterA.rejected.some((row) => row.problemKey === 'tool read' && row.reason === 'already-resolved'), false);
+    const successesAfterA = Number(candidateAfterA.observedSuccesses ?? 0);
+    assert.ok(successesAfterA <= 2,
+      `F2 must count at most the two post-F2 successes, not the two F1 checkpoint successes (got ${successesAfterA})`);
+
+    // A fresh collector restores from the persisted checkpoint on lookup. A F1
+    // checkpoint must not contribute four successes to F2 and trip the
+    // five-success recovery threshold after only one new clean success.
+    mock.timers.setTime(t0 + 5000);
+    const third = await openCollectorAt(root);
+    t.after(async () => { await third.fiber.dispose(); });
+    const agentC = { id: 'checkpoint-restart-c' };
+    emitSuccesses(third.app, agentC, 'after-f2-c1', 1);
+    const afterC = third.store.discover().records;
+
+    assert.equal(recoveryRows(afterC).length, 0,
+      'only three real successes happened after F2 (A2 + C1); an older checkpoint must not satisfy the threshold');
+    const planAfterC = planEvolutionCandidates({ knowledge: afterC, failureMemory: [] }, { now: PLANNER_NOW, minOccurrences: 3 });
+    assert.equal(planAfterC.rejected.some((row) => row.problemKey === 'tool read' && row.reason === 'already-resolved'), false,
+      `F2 must not be marked already-resolved by an older episode's checkpoint: ${JSON.stringify(planAfterC)}`);
+    const candidateAfterC = planAfterC.candidates.find((row) => row.problemKey === 'tool read');
+    assert.ok(candidateAfterC, `the unresolved newer failure must remain actionable: ${JSON.stringify(planAfterC)}`);
+    const successesAfterC = Number(candidateAfterC.observedSuccesses ?? 0);
+    assert.ok(successesAfterC <= 3,
+      `only the three post-F2 successes may count for F2 (got ${successesAfterC})`);
+  } finally {
+    mock.timers.reset();
+  }
+});
