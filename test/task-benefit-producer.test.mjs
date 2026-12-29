@@ -2679,7 +2679,7 @@ test('per-round rows are validated for shape, duplicate/missing rounds, aggregat
   assert.equal(wrongBinding.benefit, false);
 });
 
-test('efficiency artifacts without per-round rows are rejected; repair keeps the quality contract', () => {
+test('efficiency artifacts without per-round rows are rejected; repair without statistics stays readable but is not a benefit', () => {
   const baseline = [5, 5, 5].map((turns) => roundRow('baseline', turns, turns, { exercised: false }));
   const candidate = [
     roundRow('candidate', 3, 3, { exercised: false }),
@@ -2695,8 +2695,10 @@ test('efficiency artifacts without per-round rows are rejected; repair keeps the
   assert.equal(Object.hasOwn(verdict.artifact, 'rounds'), false);
   assert.equal(Object.hasOwn(verdict.artifact, 'efficiencyAttribution'), false);
 
-  // Repair evidence keeps its correctness-based qualityBenefit contract even
-  // without rounds; a supplied rounds block is still consistency-checked.
+  // Repair evidence keeps its correctness-based qualityBenefit contract and
+  // stays readable without rounds, but a new benefit requires the paired
+  // per-round statistics to support it; a supplied rounds block is still
+  // consistency-checked.
   const repairTask = normalizeTask({
     id: 'repair-no-rounds', prompt: 'read the files', expect: JSON.stringify(['sentinel-a']),
     reads: [{ path: '/tmp/a.json', token: 'sentinel-a' }], mode: 'repair',
@@ -2710,8 +2712,10 @@ test('efficiency artifacts without per-round rows are rejected; repair keeps the
   delete repair.rounds;
   const repairVerdict = validateTaskBenefit(repair, roundBinding(repair));
   assert.equal(repairVerdict.ok, true, repairVerdict.issues.join('; '));
-  assert.equal(repairVerdict.benefit, true);
+  assert.equal(repairVerdict.benefit, false);
   assert.equal(repairVerdict.artifact.qualityBenefit, true);
+  assert.equal(Object.hasOwn(repairVerdict.artifact, 'statistics'), false);
+  assert.match(repairVerdict.artifact.issues.join(' '), /paired statistics from per-round rows are required for a repair benefit/);
 });
 
 test('repair artifacts keep the qualityBenefit contract even when efficiency rounds show no savings', () => {

@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sha256 } from '../lib/promoted-sharing.js';
 import {
   CAPABILITY_USAGE_LIMITS,
+  carryUsageAssessments,
   classifyUsageProjection,
   createSessionCounter,
   readUsageProjection,
@@ -163,6 +164,7 @@ test('a complete scan reports the real counts', async (t) => {
     workflowInvocations: 1,
     verificationInvocations: 0,
     unattributedInvocations: 0,
+    sourceSha256: sha256(WIDGET_SOURCE),
     capabilityAssessment: 'unknown',
   });
 });
@@ -199,7 +201,7 @@ test('a call under a lifecycle call that never returned is unattributed, not zer
   assert.equal(projection.complete, true);
   assert.deepEqual(
     { ...projection.records[RECORD_ID], capabilityAssessment: undefined },
-    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, capabilityAssessment: undefined },
+    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, sourceSha256: sha256(WIDGET_SOURCE), capabilityAssessment: undefined },
   );
 });
 
@@ -718,6 +720,7 @@ test('a model run_code PTC dispatch of a published tool is workflow usage', asyn
     workflowInvocations: 1,
     verificationInvocations: 0,
     unattributedInvocations: 0,
+    sourceSha256: sha256(WIDGET_SOURCE),
     capabilityAssessment: 'unknown',
   });
   assert.equal(projection.scannedSessions, 1);
@@ -739,7 +742,7 @@ test('a PTC dispatch under an open evolution_probe is verification', async (t) =
   const { projection } = run(env.root);
   assert.deepEqual(
     { ...projection.records[RECORD_ID], capabilityAssessment: undefined },
-    { workflowInvocations: 0, verificationInvocations: 1, unattributedInvocations: 0, capabilityAssessment: undefined },
+    { workflowInvocations: 0, verificationInvocations: 1, unattributedInvocations: 0, sourceSha256: sha256(WIDGET_SOURCE), capabilityAssessment: undefined },
   );
 });
 
@@ -755,7 +758,7 @@ test('a PTC dispatch under a lifecycle call that never returns is unattributed',
   const { projection } = run(env.root);
   assert.deepEqual(
     { ...projection.records[RECORD_ID], capabilityAssessment: undefined },
-    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, capabilityAssessment: undefined },
+    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, sourceSha256: sha256(WIDGET_SOURCE), capabilityAssessment: undefined },
   );
 });
 
@@ -770,7 +773,7 @@ test('a host-driven PTC dispatch with no native parent call is unattributed', as
   assert.equal(projection.complete, true);
   assert.deepEqual(
     { ...projection.records[RECORD_ID], capabilityAssessment: undefined },
-    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, capabilityAssessment: undefined },
+    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, sourceSha256: sha256(WIDGET_SOURCE), capabilityAssessment: undefined },
   );
 });
 
@@ -785,7 +788,7 @@ test('a dangling PTC dispatch-start is unattributed, never a measured zero', asy
   assert.equal(projection.complete, true);
   assert.deepEqual(
     { ...projection.records[RECORD_ID], capabilityAssessment: undefined },
-    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, capabilityAssessment: undefined },
+    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, sourceSha256: sha256(WIDGET_SOURCE), capabilityAssessment: undefined },
   );
   assert.equal(projection.scannedToolCalls, 1, 'a start is not a completed call');
 });
@@ -802,7 +805,7 @@ test('a non-published PTC dispatch is ignored', async (t) => {
   assert.equal(status, 0);
   assert.deepEqual(
     { ...projection.records[RECORD_ID], capabilityAssessment: undefined },
-    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 0, capabilityAssessment: undefined },
+    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 0, sourceSha256: sha256(WIDGET_SOURCE), capabilityAssessment: undefined },
   );
 });
 
@@ -821,7 +824,7 @@ test('ignored PTC rows do not change the native call path', async (t) => {
   const { projection } = run(env.root);
   assert.deepEqual(
     { ...projection.records[RECORD_ID], capabilityAssessment: undefined },
-    { workflowInvocations: 1, verificationInvocations: 1, unattributedInvocations: 0, capabilityAssessment: undefined },
+    { workflowInvocations: 1, verificationInvocations: 1, unattributedInvocations: 0, sourceSha256: sha256(WIDGET_SOURCE), capabilityAssessment: undefined },
   );
 });
 
@@ -1162,4 +1165,48 @@ test('W: a projection whose records table is missing or not an object reports ev
     status: 'ok',
     recordIds: [RECORD_ID],
   }).ok, true);
+});
+
+test('a previous row without sourceSha256 resets a recorded assessment to unknown', () => {
+  const result = carryUsageAssessments({
+    projection: {
+      records: {
+        [RECORD_ID]: {
+          workflowInvocations: 1,
+          sourceSha256: sha256(WIDGET_SOURCE),
+          capabilityAssessment: 'unknown',
+        },
+      },
+    },
+    previousUsage: {
+      records: {
+        [RECORD_ID]: { capabilityAssessment: 'self-contained' },
+      },
+    },
+  });
+  assert.equal(result.projection.records[RECORD_ID].capabilityAssessment, 'unknown');
+  assert.notEqual(result.projection.records[RECORD_ID].assessmentCarried, true);
+  assert.deepEqual(result.reset, [RECORD_ID]);
+  assert.deepEqual(result.carried, []);
+
+  // A new record has no previous assessment to reset and starts unknown.
+  const fresh = carryUsageAssessments({
+    projection: { records: { [SECOND_ID]: { capabilityAssessment: 'unknown' } } },
+    previousUsage: { records: {} },
+  });
+  assert.equal(fresh.projection.records[SECOND_ID].capabilityAssessment, 'unknown');
+  assert.deepEqual(fresh.reset, []);
+});
+
+test('carryUsageAssessments preserves an own __proto__ record key without prototype pollution', () => {
+  const digest = sha256(WIDGET_SOURCE);
+  const projection = JSON.parse(`{"records":{"__proto__":{"workflowInvocations":1,"sourceSha256":"${digest}","capabilityAssessment":"unknown"},"other":{"workflowInvocations":1,"sourceSha256":"${digest}","capabilityAssessment":"unknown"}}}`);
+  const previousUsage = JSON.parse(`{"records":{"__proto__":{"sourceSha256":"${digest}","capabilityAssessment":"self-contained"},"other":{"sourceSha256":"${digest}","capabilityAssessment":"workflow-relevant"}}}`);
+  const result = carryUsageAssessments({ projection, previousUsage });
+  assert.equal(Object.hasOwn(result.projection.records, '__proto__'), true);
+  assert.equal(Object.getPrototypeOf(result.projection.records), Object.prototype);
+  assert.equal(Object.getOwnPropertyDescriptor(result.projection.records, '__proto__').value.capabilityAssessment, 'self-contained');
+  assert.equal(result.projection.records.other.capabilityAssessment, 'workflow-relevant');
+  assert.deepEqual([...result.carried].sort(), ['__proto__', 'other']);
+  assert.deepEqual(result.reset, []);
 });

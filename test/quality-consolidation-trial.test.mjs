@@ -34,6 +34,8 @@ import {
   orchestratorContext,
   promotionPaths,
   unitPromotionRuntime,
+  TEST_RUNTIME_VERSIONS,
+  withTaskEvidence,
 } from './orchestrator-durability-fixtures.mjs';
 
 const COMPOSITION = { name: 'quality', purpose: 'quality round', code: { host: HOST_CODE } };
@@ -67,7 +69,7 @@ function harness(t, root, { runner: runnerOverride } = {}) {
   ctx.dynamicCordisRunner = runnerOverride ? runnerOverride(runner) : runner;
   const paths = promotionPaths(root);
   paths.promotionRuntime = unitPromotionRuntime();
-  const core = new EvolutionOrchestrator(ctx, { ...paths, startupDrift: false, patternThreshold: 2 });
+  const core = new EvolutionOrchestrator(ctx, { ...paths, startupDrift: false, patternThreshold: 2, runtimeVersions: TEST_RUNTIME_VERSIONS });
   return { core, ctx, runner, paths, warnings, exec: execFor() };
 }
 
@@ -235,7 +237,7 @@ test('an interrupted rollback cleanup does not block the next recovery', async (
   };
   const created = core.propose(PROPOSAL, exec);
   await core.trial({ experimentId: created.experimentId, composition: COMPOSITION }, exec);
-  core.measure({ experimentId: created.experimentId, observation }, exec);
+  core.measure({ experimentId: created.experimentId, observation: withTaskEvidence(core, created.experimentId, observation) }, exec);
   const promoted = await core.promote({ experimentId: created.experimentId, confirmation: true }, exec);
   assert.equal(promoted.ok, true);
 

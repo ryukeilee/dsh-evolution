@@ -179,6 +179,42 @@ export async function runCrossEntryPublish(ctx, onStep = () => {}) {
   const dataRoot = evolution.dataRoot;
   if (typeof dataRoot !== 'string' || dataRoot === '') throw new Error('the Evolution service did not expose its data root');
   const markers = resolveMarkers();
+  const CONTROL_TOOL = 'cross_entry_probe_control';
+  const CONTROL_EVENT = 'cross-entry/probe/control';
+  const fixtureTools = new Set();
+  function ensureFixtureTool(name, event, { requiresListener }) {
+    if (fixtureTools.has(name)) return;
+    fixtureTools.add(name);
+    ctx.tools.register({
+      name,
+      description: `Acceptance fixture capability ${name}: ${requiresListener
+        ? 'succeeds only when a mounted plugin provides its listener'
+        : 'control capability; fails when a candidate interferes'}.`,
+      parameters: { type: 'object', properties: {} },
+      output: { schema: {}, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+      isConcurrencySafe: () => true,
+      async execute() {
+        const payload = { hits: 0 };
+        await ctx.parallel(event, payload);
+        if (requiresListener) {
+          if (payload.hits < 1) throw new Error(`the ${name} capability has no provider mounted`);
+        } else if (payload.hits !== 0) {
+          throw new Error('a mounted candidate interfered with the control capability');
+        }
+        return { ok: true, marker: `${name}-v1` };
+      },
+    });
+  }
+  function summarizeSamples(samples) {
+    const summary = { total: 0, errors: 0, target: { total: 0, errors: 0 }, control: { total: 0, errors: 0 } };
+    for (const sample of Array.isArray(samples) ? samples : []) {
+      const bucket = sample?.role === 'control' ? summary.control : summary.target;
+      bucket.total += 1;
+      if (sample?.isError === true) { bucket.errors += 1; summary.errors += 1; }
+      summary.total += 1;
+    }
+    return summary;
+  }
 
   const hasListener = (name) => {
     const hooks = ctx.events?._hooks?.[name];
@@ -266,6 +302,9 @@ export async function runCrossEntryPublish(ctx, onStep = () => {}) {
    */
   async function prepareCandidate({ suffix, marker, hostCode, label }) {
     const pluginName = `cross_entry_probe_${suffix}`;
+    const targetTool = `cross_entry_probe_target_${suffix.replace(/[^a-z0-9]/gi, '_')}`;
+    ensureFixtureTool(CONTROL_TOOL, CONTROL_EVENT, { requiresListener: false });
+    ensureFixtureTool(targetTool, marker, { requiresListener: true });
     await waitForStableRuntime();
     const proposed = await call('evolution_propose', {
       why: `cross-entry acceptance: ${label}`,
@@ -274,6 +313,24 @@ export async function runCrossEntryPublish(ctx, onStep = () => {}) {
       successMetrics: ['the plugin is mounted and executes in the ACP and Web consumer entries after a stable canary commit'],
     });
     const experimentId = proposed.experimentId;
+    const scenario = {
+      id: `cross-entry-${suffix}-v1`,
+      description: 'acceptance fixture: an absent capability and an independent control capability',
+      repetitions: 3,
+      steps: [
+        { name: targetTool, arguments: {}, role: 'target' },
+        { name: CONTROL_TOOL, arguments: {}, role: 'control' },
+      ],
+    };
+    const baselineRaw = await call('evolution_probe', { experimentId, phase: 'baseline', scenario });
+    if (baselineRaw?.safety?.policy !== 'official-concurrency-safe') {
+      throw new Error(`the baseline probe did not run the official concurrency-safe preflight: ${JSON.stringify(baselineRaw?.safety)}`);
+    }
+    const baseline = summarizeSamples(baselineRaw?.samples);
+    if (baseline.target.total < 1 || baseline.target.errors !== baseline.target.total) {
+      throw new Error(`the baseline target did not fail on every sample: ${JSON.stringify(baseline)}`);
+    }
+    if (baseline.control.errors !== 0) throw new Error(`the baseline control did not succeed: ${JSON.stringify(baseline)}`);
     // The run-unique marker must be unheard before this candidate's trial:
     // exactly one listener must appear after the trial registered it.
     const listenersBeforeTrial = listenerCount(marker);
@@ -290,23 +347,31 @@ export async function runCrossEntryPublish(ctx, onStep = () => {}) {
     }
     if (!hasListener(marker)) throw new Error(`the trial listener ${marker} was not registered`);
     const trialHits = await executeMarker(marker);
-    await call('evolution_measure', {
+    const candidateRaw = await call('evolution_probe', { experimentId, phase: 'candidate', scenario });
+    if (candidateRaw?.safety?.policy !== 'official-concurrency-safe') {
+      throw new Error(`the candidate probe did not run the official concurrency-safe preflight: ${JSON.stringify(candidateRaw?.safety)}`);
+    }
+    const candidateSummary = summarizeSamples(candidateRaw?.samples);
+    if (candidateSummary.target.total < 1 || candidateSummary.target.errors !== 0) {
+      throw new Error(`the candidate target did not succeed: ${JSON.stringify(candidateSummary)}`);
+    }
+    if (candidateSummary.control.errors !== 0) {
+      throw new Error(`the candidate broke the control capability: ${JSON.stringify(candidateSummary)}`);
+    }
+    const measured = await call('evolution_measure', {
       experimentId,
       observation: {
         solvesProblem: true,
         orphanResources: ['none'],
-        metrics: { errors: 0 },
-        beforeMetrics: { errors: 1 },
-        afterMetrics: { errors: 0 },
-        sampleCount: 2,
-        observationWindow: 'trial registered an executable marker and the durable restart gate is pending',
-        benefitEvidence: 'a real marker execution was recorded; the restart gate remains',
-        repeatable: true,
         regressionPassed: true,
         reversible: true,
         cleanupEvidence: 'a real runner stop/undefine baseline comparison runs at promotion',
       },
     });
+    if (measured?.gates?.measuredEvidence !== true || measured?.gates?.realBenefit !== true
+      || measured?.observation?.probeDerived !== true) {
+      throw new Error(`the kernel probe pair did not satisfy the measured gates: ${JSON.stringify(measured?.gates)}`);
+    }
     return { experimentId, expectedId: expectedRecordId(experimentId), pluginName, marker, label, suffix, trialHits, listenersAfterTrial };
   }
 

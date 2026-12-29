@@ -28,18 +28,22 @@ function capture(record, kind = record.decision?.kind ?? 'regression', source = 
 }
 
 function probeRecord({ benefit = true, regression = false, rate = [0.4, 0.9], errors = [6, 1] } = {}) {
+  const probe = {
+    comparison: {
+      benefit, regression, controlStable: true, repeatable: true,
+      beforeMetrics: { successRate: rate[0], errorCount: errors[0] },
+      afterMetrics: { successRate: rate[1], errorCount: errors[1] },
+    },
+  };
   return {
     id: 'exp-canary-metric',
     proposal: { target: 'tool:read', strategy: 'S', strategyFingerprint: 'a1b2c3d4e5f60718', rootCause: 'x' },
-    probe: {
-      comparison: {
-        benefit, regression, controlStable: true, repeatable: true,
-        beforeMetrics: { successRate: rate[0], errorCount: errors[0] },
-        afterMetrics: { successRate: rate[1], errorCount: errors[1] },
-      },
-    },
+    probe,
     runtimeRecovered: true,
-    latestObservation: { solvesProblem: benefit, repeatable: true, regressionPassed: !regression },
+    latestObservation: {
+      solvesProblem: benefit, repeatable: true, regressionPassed: !regression,
+      probeDerived: true, probe,
+    },
   };
 }
 
@@ -120,6 +124,7 @@ test('a measure-source task-driven no-benefit still carries task deltas', () => 
       solvesProblem: true, repeatable: true, regressionPassed: true,
       beforeMetrics: { successRate: 0.4, errorCount: 6 },
       afterMetrics: { successRate: 0.9, errorCount: 1 },
+      taskBenefitVerified: true,
       taskBenefit: {
         benefit: false, regression: false, mechanismRan: true,
         baseline: { failures: 0, turns: 10, toolCalls: 10, tokens: 5000, durationMs: 1000 },

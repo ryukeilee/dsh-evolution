@@ -12,7 +12,7 @@ import path from 'node:path';
 import { EvolutionOrchestrator, recoverInterruptedPromotion } from '../lib/orchestrator.js';
 import {
   scratchRoot, promotionPaths, unitPromotionRuntime, orchestratorContext, execFor, readJournal, exists,
-  HOST_CODE,
+  HOST_CODE, TEST_RUNTIME_VERSIONS, withTaskEvidence,
 } from './orchestrator-durability-fixtures.mjs';
 
 const OBSERVATION = {
@@ -45,7 +45,7 @@ function runner() {
   };
 }
 
-async function measuredFixture(t, name, observation = OBSERVATION) {
+async function measuredFixture(t, name, observation = OBSERVATION, { verified = true } = {}) {
   const root = await scratchRoot(name);
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const paths = promotionPaths(root);
@@ -56,13 +56,15 @@ async function measuredFixture(t, name, observation = OBSERVATION) {
   const core = new EvolutionOrchestrator(ctx, {
     ...paths,
     startupDrift: false,
+    runtimeVersions: TEST_RUNTIME_VERSIONS,
     driftStatePath: path.join(root, 'drift.json'),
     memoryPath: path.join(root, 'memory.json'),
   });
   const exec = execFor('review-owner');
   const proposal = core.propose({ why: 'review-cas', target: 'plugin:review', impactScope: ['test'], successMetrics: ['errors'] }, exec);
   await core.trial({ experimentId: proposal.experimentId, composition: { name: 'r', purpose: 'r', code: { host: HOST_CODE } } }, exec);
-  core.measure({ experimentId: proposal.experimentId, observation }, exec);
+  const measuredObservation = verified ? withTaskEvidence(core, proposal.experimentId, observation) : observation;
+  core.measure({ experimentId: proposal.experimentId, observation: measuredObservation }, exec);
   const archive = path.join(paths.archiveDir, `${proposal.experimentId}.md`);
   await fs.mkdir(paths.archiveDir, { recursive: true });
   return { root, paths, core, exec, experimentId: proposal.experimentId, archive };
@@ -325,7 +327,7 @@ test('a promotion sidecar write failure rolls back the journal so the failure ar
   // The failure did not wedge promotion: the same target can be measured and promoted again.
   const next = core.propose({ why: 'retry after sidecar failure', target: 'plugin:review', impactScope: ['test'], successMetrics: ['errors'] }, exec);
   await core.trial({ experimentId: next.experimentId, composition: { name: 'r2', purpose: 'r2', code: { host: HOST_CODE } } }, exec);
-  core.measure({ experimentId: next.experimentId, observation: OBSERVATION }, exec);
+  core.measure({ experimentId: next.experimentId, observation: withTaskEvidence(core, next.experimentId, OBSERVATION) }, exec);
   const durable = await core.promote({ experimentId: next.experimentId, confirmation: true }, exec);
   assert.equal(durable.ok, true, 'the next promotion succeeds');
 });
@@ -401,7 +403,7 @@ test('normalized metrics with unobserved pairs do not block promotion', async (t
 
 test('nested measurement regression blocks promotion and reaches evaluator', async (t) => {
   const observation = { ...OBSERVATION, beforeMetrics: undefined, afterMetrics: undefined, metrics: { before: { latencyMs: 100, metrics: { qualityScore: 0.9 } }, after: { latencyMs: 90, metrics: { qualityScore: 0.1 } } } };
-  const { core, exec, experimentId } = await measuredFixture(t, 'review-nested-regression', observation);
+  const { core, exec, experimentId } = await measuredFixture(t, 'review-nested-regression', observation, { verified: false });
   const result = await core.promote({ experimentId, confirmation: true }, exec);
   assert.equal(result.ok, false);
   assert.equal(result.gates.measuredEvidence, false);

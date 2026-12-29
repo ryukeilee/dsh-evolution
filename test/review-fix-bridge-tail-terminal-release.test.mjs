@@ -19,7 +19,7 @@ import {
 } from '../lib/orchestrator.js';
 import {
   scratchRoot, promotionPaths, unitPromotionRuntime, promotionExperiment, HOST_CODE,
-  orchestratorContext, execFor, exists,
+  orchestratorContext, execFor, exists, TEST_RUNTIME_VERSIONS, withTaskEvidence,
 } from './orchestrator-durability-fixtures.mjs';
 import { promotionPlan, derivedPluginName, derivedPluginPath } from './promotion-plan-fixture.mjs';
 
@@ -167,7 +167,7 @@ test('a stable canary commit releases its target when the archive write fails', 
 test('a durable promotion does not stay busy when its success event fails', async (t) => {
   const root = await scratchRoot('promote-claim');
   t.after(() => fsp.rm(root, { recursive: true, force: true }));
-  const paths = { ...promotionPaths(root), startupDrift: false, promotionRuntime: unitPromotionRuntime() };
+  const paths = { ...promotionPaths(root), startupDrift: false, promotionRuntime: unitPromotionRuntime(), runtimeVersions: TEST_RUNTIME_VERSIONS };
   await fsp.writeFile(paths.compositionPath, '[]\n');
   const ctx = orchestratorContext();
   ctx.dynamicCordisRunner = {
@@ -184,10 +184,11 @@ test('a durable promotion does not stay busy when its success event fails', asyn
   record.pluginId = 'plugin-claim';
   record.packageId = 'package-claim';
   record.targets = ['plugin:claim'];
+  record.composition = { name: 'claim', purpose: 'claim', hostSha256: sha256(HOST_CODE) };
   core.acquireTargets(record);
   core.measure({
     experimentId: record.id,
-    observation: {
+    observation: withTaskEvidence(core, record.id, {
       solvesProblem: true,
       metrics: { latencyMs: 10 },
       beforeMetrics: { latencyMs: 20 },
@@ -199,7 +200,7 @@ test('a durable promotion does not stay busy when its success event fails', asyn
       reversible: true,
       cleanupEvidence: 'disposed trial',
       orphanResources: [],
-    },
+    }),
   }, exec);
   // Only the success event fails; the durable promotion itself is complete.
   core.eventBridge = { emit() { throw new Error('EIO'); } };

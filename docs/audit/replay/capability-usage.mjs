@@ -39,8 +39,16 @@
  *     the same session's migrated copies;
  *   - `capabilityAssessment` is never inferred. Pass `--assessments <file>`
  *     with an explicit `{ "<recordId>": "self-contained" | "workflow-relevant" }`
- *     map after reviewing the source; otherwise every record stays `unknown`,
- *     which cannot trigger a retirement recommendation.
+ *     map after reviewing the source. Every other record stays `unknown`,
+ *     which cannot trigger a retirement recommendation. When `--write` runs
+ *     without `--assessments`, an existing persisted non-unknown assessment is
+ *     carried forward only when the record's `sourceSha256` still matches its
+ *     persisted row; the carried row is marked `assessmentCarried: true`. A
+ *     changed source or a previous row without a source digest resets an
+ *     existing assessment to `unknown` (and is reported on stderr), never
+ *     inheriting a stale verdict; a new record has no previous assessment and
+ *     simply starts `unknown`. An explicit `--assessments` value always wins
+ *     and is not marked carried.
  *
  * Incompleteness is never rounded down to zero. If any session log cannot be
  * read, decompressed or parsed, or a published plugin's own source cannot be
@@ -59,7 +67,8 @@
  * `--write` persists the projection at `<dataRoot>/shared-plugins/usage.json`,
  * which is the only place the explicit `evolution_plan` / `evolution_desktop
  * audit` reads. The persisted file is a counts table (record id, counts, tool
- * assessment); it never contains transcript text, tool arguments or results.
+ * assessment, and the additive `sourceSha256` / `assessmentCarried` fields);
+ * it never contains transcript text, tool arguments, results or source paths.
  *
  * `--template <file>` writes a read-only assessments template: every published
  * record with its registered tool names, source path and current counts, and
@@ -78,6 +87,8 @@ import path from 'node:path';
 import {
   assessmentsFromDocument,
   buildAssessmentsTemplate,
+  carryUsageAssessments,
+  readUsageProjection,
   summarizeCapabilityUsage,
   writeUsageProjection,
 } from '../../../lib/capability-usage.js';
@@ -143,7 +154,7 @@ if (assessmentsFile) {
 }
 
 const metadata = {};
-const projection = await summarizeCapabilityUsage({
+let projection = await summarizeCapabilityUsage({
   dataRoot,
   sessionsRoot: path.join(home, 'sessions'),
   // A template is generated blank regardless of any input file: it is the
@@ -151,6 +162,27 @@ const projection = await summarizeCapabilityUsage({
   assessments: templateFile ? {} : assessments,
   metadata,
 });
+
+// A plain `--write` rescan must not silently discard a reviewed assessment when
+// the record's source bytes are provably unchanged. An explicit assessments
+// file is authoritative and never goes through the carry path.
+if (!templateFile && !assessmentsFile && process.argv.includes('--write')) {
+  const previous = await readUsageProjection({ dataRoot });
+  if (previous.status === 'ok') {
+    const reconciled = carryUsageAssessments({ projection, previousUsage: previous.usage });
+    projection = reconciled.projection;
+    const boundedIds = (ids) => {
+      const shown = ids.slice(0, 8).join(', ');
+      return ids.length > 8 ? `${shown}, ... (${ids.length} total)` : shown;
+    };
+    if (reconciled.carried.length > 0) {
+      console.error(`carried ${reconciled.carried.length} recorded assessment(s) for unchanged source: ${boundedIds(reconciled.carried)}`);
+    }
+    if (reconciled.reset.length > 0) {
+      console.error(`reset ${reconciled.reset.length} assessment(s) to unknown for changed or unverified source: ${boundedIds(reconciled.reset)}`);
+    }
+  }
+}
 
 if (templateFile) {
   const template = buildAssessmentsTemplate({ projection, records: metadata.records });

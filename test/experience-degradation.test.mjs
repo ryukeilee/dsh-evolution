@@ -89,7 +89,9 @@ test('verification roots cannot create or recover workflow losses on the same ag
   emit('grep', 'ordinary-recovery-2', success);
 
   const store = app.get('evolutionExperience').store;
-  assert.equal(store.stats().events, 3);
+  // Two degradation facts, one ordinary grep failure and the bounded clean
+  // success checkpoint written after that local failure episode.
+  assert.equal(store.stats().events, 4);
   const { records } = store.discover();
   const losses = records.filter((row) => row.issueType === 'tool degradation');
   assert.deepEqual(losses.map((row) => [row.failureMode, row.occurrences, row.recoveryTool, row.metrics.recoverycalls.sum]), [
@@ -927,8 +929,12 @@ test('scoped success validation refuses invalid kinds and legacy rows keep no ne
   assert.equal(Object.hasOwn(conclusionRows[0], 'verifiedLossKinds'), false);
   assert.equal(Object.hasOwn(conclusionRows[0], 'verifiedLossScopes'), false);
   assert.equal(Object.hasOwn(conclusionRows[0], 'applicability'), false);
-  const resolved = planToolRead(store);
-  assert.equal(resolved.candidates.some((candidate) => candidate.problemKey === 'tool read'), false);
+  // An unscoped legacy adopted conclusion keeps its whole-target resolution
+  // only while no qualifying loss remains unresolved. Both seeded loss kinds
+  // still qualify, so the target stays actionable instead of being masked.
+  const stillOpen = toolReadCandidate(planToolRead(store));
+  assert.ok(stillOpen, 'an unscoped adopted conclusion cannot mask qualifying unresolved loss kinds');
+  assert.deepEqual(stillOpen.loss.kinds.sort(), ['line-truncated', 'output-capped']);
 });
 
 test('a re-read settles only its own path and keeps the other loss pending', async (t) => {

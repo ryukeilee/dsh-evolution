@@ -44,9 +44,9 @@ node scripts/setup-experience.mjs --tarball dist/dsh-evolution-0.5.1.tgz --apply
 
 - 通过官方 Cordis runner 做隔离实验，保留首次修改运行时前捕获的基线。
 - Trial 可以回滚；回滚路径比较运行时签名，恢复失败时拒绝继续晋升。
-- 晋升需通过 8 项证据门禁，并由所有者显式传入 `confirmation: true`。
+- 晋升需通过 8 项证据门禁，并由所有者显式传入 `confirmation: true`。门禁只接受内核从 probe 配对派生或经 `validateTaskBenefit` 校验并标记的 task-coupled 证据；调用方自报的指标、窗口、样本数、重复性/回归布尔值与 `benefitEvidence` 文本不单独构成门禁凭证，未验证测量归为 `insufficient-evidence`，不写永久负面学习。
 - 晋升后进入 canary；启动健康、依赖或屏障上报告的指标回归会按规则提交或回滚候选。
-- 失败与观测可在无模型参与下保存；经验只在提交 proposal 或带查询的 history 时读取。
+- 失败与观测可在无模型参与下保存；经验只在提交 proposal 或带查询的 history 时读取。同一假设按最新有效判决与 loss kind 作用域复用结论：较新的 adopted 不被旧 no-benefit 压制，未带作用域的 adopted 不遮蔽仍未解决的 loss kind。
 - CLI 和会话内 doctor 不依赖模型；CLI 无法观测的运行时项目会明确标为 `not-evaluated`。
 
 ### 跨入口共享已验证的晋升插件
@@ -66,7 +66,7 @@ Desktop 是唯一的晋升权威：Trial、measure、promotion、canary 与 roll
   一条失败不影响其它记录。
 - **操作与撤销。** `dsh-evolution-shared`（`scripts/shared-plugins.mjs`）提供只读 `list`、逐 profile 的
   `disable` / `enable`、清除 sticky 失败的 `reset`，以及在宿主升级后采用真实隔离宿主验证证据的
-  `revalidate --evidence <json>`。证据不需要手写：仓库内的 `scripts/acceptance/run-revalidation.mjs`
+  `revalidate --evidence <json>`。证据不需要手写：仓库检出中的 `scripts/acceptance/run-revalidation.mjs`
   会克隆数据根、用当前宿主启动真实 ACP / Web 入口取证，先与撤销快照、索引摘要一起人工审阅，
   采纳前重查并确认人工禁写窗口，再用官方
   `revalidate --evidence` 采纳；runner 的 `--apply` 是既有一步“验证并立即采纳”路径，不用于该流程采纳
@@ -112,7 +112,9 @@ kernel 时挂载插件并执行一次、重启后只挂载一次，同时覆盖�
 `docs/evidence/verification-experience-isolation-20261121.md` 与 `docs/evidence/ptc-read-recovery-attribution-20261121.md`；
 `0.2.17` 的 capped read 闭环与 planner 形态证据见
 `docs/evidence/task-benefit-0.2.16-capped-tail-20261124.json` 与
-`docs/evidence/task-benefit-0.2.16-plan-driven-form-final-20261124.json`；`0.2.18` 的跨入口闭环证据见
+`docs/evidence/task-benefit-0.2.16-plan-driven-form-final-20261124.json`。这些 task-benefit 证据由仓库检出的
+`scripts/acceptance/task-benefit.mjs` / `run-task-benefit-loop.mjs`（及 `model-bridge.mjs`）在隔离真实宿主与模型中产出；
+这些 producer 属于验收 harness，不在安装 tarball 内，安装包用户需要从仓库检出运行。`0.2.18` 的跨入口闭环证据见
 `docs/evidence/cross-entry-0.2.2-rc.5.json`，跨进程 target claim 的互斥与释放边界见
 `test/target-claim-ownership.test.mjs`。`0.2.19` 的五轮研究与最终收敛记录见
 `docs/audit/2026-11-24-evolution-loop-reliability.md`、`docs/audit/2026-11-24-open-reliability-round2.md`、
@@ -170,11 +172,11 @@ Stable、Rollback 仍然只存在于 Desktop 进程**；ACP 侧没有 orchestrat
 
 Desktop 或 ACP 的自我进化模式里，用户直接用自然语言说“自我进化”时，助手第一步不是写新插件，而是做一次只读统一检查：
 Desktop 的 `evolution_plan` 同时返回 `stablePlugins`（已发布 stable 插件对当前宿主的兼容性）与 `selfEvolution`
-（有排序的 `nextActions`）；ACP 用既有 `evolution_desktop` 的只读 `audit` 动作调用同一份分类逻辑。检查同时覆盖两类
+（有排序的 `nextActions`，以及只读 `productionSignals`：usage 投影状态、consumer 状态、待重验证数与共享库结论索引建议；最多列出 3 个 `experience-candidate`，阻塞性 stable 动作仍优先）；ACP 用既有 `evolution_desktop` 的只读 `audit` 动作调用同一份分类逻辑。检查同时覆盖两类
 已有事实：旧 stable 记录的可用性，以及共享经验里证据排序后的候选。
 
 1. `revalidate`：记录因兼容身份变化（DSH 精确版本，或 Cordis / Include 的 `major.minor`）停在 `pending-revalidation`。`scripts/acceptance/run-revalidation.mjs`
-   在数据根副本上用当前宿主启动真实 ACP / Web 入口重新验证并产出证据；先不带 `--apply`、用 `--out` 取证，
+   （位于仓库检出，不在安装 tarball 内；安装包用户需要从仓库检出运行取证）在数据根副本上用当前宿主启动真实 ACP / Web 入口重新验证并产出证据；先不带 `--apply`、用 `--out` 取证，
    把证据与撤销快照、索引摘要一起人工审阅，再用 `dsh-evolution-shared revalidate --evidence <json>`
    只采纳已审阅证据（采纳前需重查快照与摘要、并确认人工禁写窗口）；不修改、不重新生成、不重新晋升插件源码。
    `--apply` 是既有的一步“验证并立即采纳”
@@ -209,7 +211,7 @@ native 发布调用仍按真实工作流计数（native 调用不可能嵌套在
 会话形状记为未扫描并令投影不完整，而不是计入一个实测的 0。只有“同一会话里晋升生命周期调用尚未返回时”发生的
 调用才算验证流量；调用无法归因（日志截断、同名工具属于多条记录）或投影不完整、超过 30 天时，零调用按未知处理，
 不能触发停用建议。投影带扫描覆盖标记；没有 coverage 标记的投影与升级前生成、缺少 PTC/明文会话覆盖的旧投影同判为 legacy coverage，零调用同样按未知处理，
-显式重新运行扫描后才恢复“实测零”的含义。
+显式重新运行扫描后才恢复“实测零”的含义。未传 `--assessments` 且用 `--write` 重扫时，只有记录的源摘要 `sourceSha256` 与既有投影一致时才会沿用已记录的非 `unknown` 评估，并写入加法标记 `assessmentCarried: true`；源变化或旧投影缺少源摘要会把既有评估重置为 `unknown` 并在 stderr 提示；新记录没有可沿用的旧评估，直接保持 `unknown`。显式 `--assessments` 提供的合法值始终覆盖/更新且不标 carried。
 
 检查完全只读：不写发布索引、不启动 Trial、不创建任务；Desktop 仍是唯一执行与晋升权威，ACP 只负责审计并把
 新计划交给 Desktop。ACP 的 `audit` 不会在本机执行 revalidate，它返回需要操作者执行的证据步骤。设计见
@@ -286,7 +288,14 @@ evolution_doctor ──────────── 无模型诊断
 
 `evolution_measure` 在 baseline/candidate 成对存在时，用 probe 的真实执行样本自行派生
 `beforeMetrics` / `afterMetrics` / `sampleCount` / `observationWindow` / `solvesProblem` /
-`repeatable` / `regressionPassed`，并覆盖调用方填写的同名字段；8 项晋升门禁的数量、owner 确认、
+`repeatable` / `regressionPassed`，并覆盖调用方填写的同名字段；只有内核派生的 probe 观测，或经
+`validateTaskBenefit()` 校验并由内核在观测上标记 `taskBenefitVerified` 的 task-coupled artifact，
+才能满足晋升门禁的收益、可测证据与回归项。调用方传入的 `metrics`、窗口、样本数、`repeatable`、
+`regressionPassed` 与自由文本 `benefitEvidence` 只归档用于诊断，不单独构成门禁凭证；旧归档仍可读取，但升级前
+的自报观测不会自动变成可晋升证据。taskBenefit 校验从逐轮数据派生确定性统计（efficiency 要求完整
+逐轮归因并受逐轮回归约束；repair 的 baseline 部分正确是合法负测量，归为 `benefit=false` /
+`insufficient-evidence`）；未验证、混合或证据不足的测量保持 `insufficient-evidence`，不写永久
+`no-benefit` / `regression` 学习，也不成为后续同假设的永久阻断。8 项晋升门禁的数量、owner 确认、
 canary 与回滚语义不变（`noOrphans` 的判定按下一句收紧）。**`orphanResources` 不会被派生，也不会被默认填成空数组：** 它是
 “这次候选留下了什么孤儿资源”的声明，必须由调用方显式给出——无孤儿时传 `["none"]`（旧的
 `[]` 仍然算干净）。**省略字段**时 `noOrphans` 无法判定，门禁按未证明失败；传入 `null` 时
@@ -296,7 +305,9 @@ canary 与回滚语义不变（`noOrphans` 的判定按下一句收紧）。**`o
 上下文的余量（schema 里只留 `Required; ["none"] = none.`），门禁拒绝时会给出完整提示。实验结束（revert 证明恢复、门禁拒绝、canary 回滚或 stable）时，
 结构化结论（问题、策略、根因、决策、实测 delta、DSH/Cordis/Evolution 适用版本）写回统一共享
 经验；同 target + 同 strategy + 同适用条件已被证明无效时，`evolution_propose` 返回
-`strategy-already-proven-ineffective`，换假设或换适用版本即可继续。详见
+`strategy-already-proven-ineffective`，换假设或换适用版本即可继续；阻断按同一假设的最新有效判决
+（较新的 `adopted` 不被旧 `no-benefit` 压制），带作用域的 `adopted` 只覆盖声明的 loss kind，未带
+作用域的 `adopted` 不会遮蔽仍合格且未解决的 loss kind。详见
 `docs/design/experience-driven-evolution.md`。
 
 `evolution_probe` 只执行官方工具定义中 `isConcurrencySafe(args) === true` 的步骤：该契约要求
@@ -328,9 +339,9 @@ Trial 的恢复基线在首次修改运行时之前同步捕获一次，后续 i
 7. 无孤儿资源（`noOrphans`）
 8. Runtime 已恢复（`runtimeRecovered`）
 
-领域 evaluator 只提供 advisory 判断，并在识别到 regression 时否决；`promotionGates` 才是生产晋升权威。
+领域 evaluator 只提供 advisory 判断（已识别 task-coupled 指标与 `testResult`），并在识别到 regression 时否决；`promotionGates` 才是生产晋升权威。
 
-晋升先一次性捕获三份计划文件与回滚基线，把备份持久写入，再以 `prepared` / `committing` 落 journal，然后原子写入并做 Include 校验。证据 sidecar 的持久写入属于同一事务：写入失败会回滚已落盘的 prepared journal 并恢复本次尝试之前的 sidecar 状态；`promote()` 在失败后仍残留 promotion journal 或 state 目录时保留归档面并以 `.failure.json` 记录失败证据。成功后持久 Plugin 行与 archive 指针供下一 session 加载。canary 必须由调用方在确定性屏障上报告结果；指标回归由调用方报告，插件不会自行比较指标数值。达到观察条件后提交 stable；启动健康或依赖不成立、或屏障报告指标回归时会自动回滚，而且只回滚新候选。已 stable 并清理 journal 的晋升不能从 evidence sidecar 或 archive 重新打开为 canary。
+晋升先一次性捕获三份计划文件与回滚基线，把备份持久写入，再以 `prepared` / `committing` 落 journal，然后原子写入并做 Include 校验。证据 sidecar 的持久写入属于同一事务：写入失败会回滚已落盘的 prepared journal 并恢复本次尝试之前的 sidecar 状态；`promote()` 在失败后仍残留 promotion journal 或 state 目录时保留归档面并以 `.failure.json` 记录失败证据。成功后持久 Plugin 行与 archive 指针供下一 session 加载。canary 必须由调用方在确定性屏障上报告结果；指标回归由调用方报告，插件不会自行比较指标数值。canary 观测记录 `verificationKind` / `healthOnly` 与 `metricRegressionSource`（`host-assertion` 或 `none`），供审查与档案区分健康观察与功能/工作负载/样本复验。达到观察条件后提交 stable；启动健康或依赖不成立、或屏障报告指标回归时会自动回滚，而且只回滚新候选。已 stable 并清理 journal 的晋升不能从 evidence sidecar 或 archive 重新打开为 canary。
 
 晋升生成的 Host-only 模块会给 Trial 中的 `harness.defineTool` / `harness.registerTool` 提供真实等价物：生成源码导入本机安装的官方 runner sandbox helper（与 Trial 使用同一实现：参数规范化、带标记的 defineTool 与 guard 后的注册），所以工具型候选在晋升后与 Trial 中行为一致，也能在 ACP / Web 的 consumer 入口加载执行。其它 runner-only helper（如 `harness.handle`）与裸 `harness` 引用仍被拒绝；这仍是合作式 `Function(hostCode)()` gate，不是安全沙箱。
 
@@ -354,7 +365,9 @@ Trial 的恢复基线在首次修改运行时之前同步捕获一次，后续 i
 
 原始错误文本不会写入领域存储或工具输出。失败记录、实验档案、事件桥与运行时报告使用 `errorCode`、`errorCategory`、`errorDigest`（`sha256:` 加 16 位十六进制）和脱敏短摘要 `errorSummary`（最多 240 字符，并记录原始长度）。
 
-经验检索/发现只由显式动作触发：`evolution_plan`（有界发现候选）、`evolution_propose`（附带 recall）与带 `query` 的 `evolution_history`；自主观察者提交 proposal 时走同一入口。inspect、measurement、canary、定时器、轮询和后台模型回合都不会单独触发检索。检索与发现只读：结果由已知字段重建为副本并夹在上限内，不修改来源记录；读取失败会在 `unavailable` 中显式报告，不伪装成没有历史。
+经验检索/发现只由显式动作触发：`evolution_plan`（有界发现候选）、`evolution_propose`（附带 recall）与带 `query` 的 `evolution_history`；自主观察者提交 proposal 时走同一入口。inspect、measurement、canary、定时器、轮询和后台模型回合都不会单独触发检索。检索与发现只读：结果由已知字段重建为副本并夹在上限内，不修改来源记录；读取失败会在 `unavailable` 中显式报告，不伪装成没有历史。发现候选附带结构化 `acceptance` / `structuredAcceptance`（按 loss kind 给出验收指标）与 `evidenceStrength`（`count-only` / `structured` / `verified`）；只有带实测 delta 的同适用条件 `adopted` 结论会获得有界的小幅评分加成。
+
+失败后的连续干净成功在达到恢复阈值前，以中性 `tool outcome` 事实持久化（不进入失败分母，也不表示已恢复）；重启后继续累计同一失败事件的恢复进度，达到阈值并满足原恢复规则时才写入 `tool recovery`。
 
 结果包含三类事实：
 
@@ -553,7 +566,7 @@ DSH_HOME=/isolated/home dsh plugin --profile web add ./dsh-evolution-<old>.tgz
 dsh plugin --profile web remove dsh-evolution
 ```
 
-升级只替换插件包；Evolution 数据、`promoted.cordis.yml`、promoted 子插件源码、archive 和 evidence 保留，不迁移、不下线。回滚旧插件包不会自动撤销已 stable 提交的 promotion。残留的 `prepared` / `committing` journal 会按边界校验回滚；`stable-committed` / `committed` 只清理 journal。stable commit 后若要移除 composition 引用，需人工处理后重启。卸载不删除用户数据；官方 pluginManager 禁用 / 启用可热切换或要求重启，dispose promoted 子 Fiber 时 composition、源码和档案仍保留。
+升级只替换插件包；Evolution 数据、`promoted.cordis.yml`、promoted 子插件源码、archive 和 evidence 保留，不迁移、不下线。回滚旧插件包不会自动撤销已 stable 提交的 promotion。旧归档仍可读取，但升级前由调用方自报的观测不会自动成为可晋升证据；在途旧实验需要重新测量（probe 配对或经校验的 taskBenefit）才能通过门禁。残留的 `prepared` / `committing` journal 会按边界校验回滚；`stable-committed` / `committed` 只清理 journal。stable commit 后若要移除 composition 引用，需人工处理后重启。卸载不删除用户数据；官方 pluginManager 禁用 / 启用可热切换或要求重启，dispose promoted 子 Fiber 时 composition、源码和档案仍保留。
 
 ### 共享经验库 schema 2 与一次性迁移
 
@@ -667,6 +680,8 @@ node scripts/acceptance/run-revalidation.mjs --home ~/.dsh --out <evidence-path>
 node scripts/shared-plugins.mjs revalidate --home ~/.dsh --evidence <evidence-path>
 # runner 的 --apply 是既有一步路径（验证并立即采纳），不用于本流程采纳，见 docs/revalidation.md
 ```
+
+分发边界：`scripts/acceptance/`（包括 `run-revalidation.mjs`、task-benefit 生产器 `task-benefit.mjs` / `run-task-benefit-loop.mjs`、`run-host-acceptance.mjs` 与模型桥）是仓库检出中的验收 / 取证 harness，不在安装 tarball（`package.json#files`）中；安装包用户需要从仓库检出运行这些操作者流程，并自行准备官方宿主与模型环境。随包提供的是运行时、`scripts/shared-plugins.mjs`（`dsh-evolution-shared`）、`scripts/doctor.mjs`、`scripts/setup-experience.mjs`、迁移 CLI 与 `docs/audit/replay/capability-usage.mjs`，不含上述验收 harness。
 
 `scripts/acceptance/run-host-acceptance.mjs` 按实际记录路径生成 21 个步骤：每个宿主包含官方安装、CLI doctor、核心 Trial / revert、pluginManager 禁用 / 启用、卸载与重装、升级 / 回滚，以及真实 promotion、跨重启 canary 和最终 doctor。十三个宿主的验收矩阵结构为：三个旧宿主各 21 步，`0.2.2-rc.1` 至 `0.2.2-rc.5`、`0.3.0-rc.1` 与 `0.3.0-rc.2` 以 `--no-hmr --experience-evolution` 各 25 步，`0.3.0-rc.3` 以 `--no-hmr --experience-evolution` 27 步（额外的 `tool-visibility-standard-chat` 与 `ptc-default-persistent-scoped-repl` 在真实隔离宿主内验证：Standard 可见并执行 12 个 Evolution 工具，Chat 只列出当时可用的 Web 工具且对 Evolution 与 `run_code` 返回 `UNKNOWN_TOOL`，默认 `scoped-repl` 持久运行时支持包装程序重复调用、捕获日志结果传输、保留状态、顶层 `return` 拒绝与嵌套失败后恢复），`0.3.0-rc.4` 以 `--no-hmr --experience-evolution` 28 步（保留 rc.3 两步并增加 `bash-description-optional`：Standard 会话经官方批量工具管线分别以省略与提供的 `description` 调用内置 `bash`，要求 `isError !== true`、`exitCode === 0` 且输出包含固定夹具标记），`0.4.0-rc.1` 以 `--no-hmr --experience-evolution` 28 步（保留 rc.3 两步并增加 `o4-custom-preset-tool-registration`：官方 `@deepseek-ai/dsh-agent-preset` 自定义预设、`ctx.tools.register()` 自定义工具、`tool-registry-ptc` 根上的 `run_code` SDK 调用与已移除 workflow 工具/服务缺位检查）；`--cross-entry` 是在此之上追加的独立覆盖，共 42 步，不替代任一基础宿主记录；逐宿主的通过数与最终 doctor 状态以 `docs/evidence/dsh-<host>.json` 的记录为准。
 

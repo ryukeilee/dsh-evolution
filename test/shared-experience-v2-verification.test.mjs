@@ -325,6 +325,8 @@ test('v2: knowledge rows are exactly the canonical normalize+merge result', () =
       status: 'no-benefit',
       recordedAt: '2025-03-04T05:06:07.000Z',
       success: false,
+      substantiveDecision: 'no-benefit',
+      substantiveAt: '2025-03-04T05:06:07.000Z',
     };
     const conclusionEventId = experienceEventId('conclusion', 'desktop', 'exp-know-1', 'no-benefit', '0.2.4|4.0.1|0.2.4');
     const conclusionNormalized = normalizeKnowledgeEvent({ ...conclusionEvent, eventId: conclusionEventId }, { sourceCollection: 'learnings' });

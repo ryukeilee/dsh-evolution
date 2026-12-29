@@ -297,6 +297,10 @@ dsh-evolution-shared supersede --old <id> --new <id> --profile acp|web --approva
 dsh-evolution-shared revoke-supersede --old <id> --profile acp|web --approval "<所有者明确批准原文>"
 ```
 
+证据产出 runner `scripts/acceptance/run-revalidation.mjs` 位于仓库检出，不在安装 tarball 内；随包的
+`dsh-evolution-shared revalidate` 只负责采纳已审阅证据。安装包用户需要从仓库检出运行取证流程，
+详见[宿主升级后的重验证](revalidation.md)。
+
 `revalidate` 的证据格式为：
 
 ```json
@@ -439,7 +443,8 @@ Desktop 布局验收，也不覆盖真实的 Desktop Electron 入口。
 
 ### 9.1 真实 Desktop Electron 三入口验收
 
-`scripts/acceptance/run-cross-entry.mjs` 在本机用已安装的 macOS Desktop 应用执行同一角色分离流程，
+`scripts/acceptance/run-cross-entry.mjs`（以及 `scripts/acceptance/` 下的其它验收与 task-benefit 生产器，
+都在仓库检出中而不在安装 tarball 内）在本机用已安装的 macOS Desktop 应用执行同一角色分离流程，
 隔离 `$DSH_HOME` 与 Electron user-data-dir，证据记录在
 `docs/evidence/cross-entry-desktop-0.2.2-rc.1.json`（本树实测：Desktop 应用与 DSH `0.2.2-rc.1`、
 Electron `44.7.0`、Chrome `152.0.7977.130`、Electron 内置 Node `24.21.0`、Cordis `4.1.0`、

@@ -94,7 +94,7 @@ test('insufficient-evidence is neutral and does not demote a recorded success', 
   const insufficient = store.recordConclusion(conclude({ experimentId: 'exp-i', decision: 'insufficient-evidence', occurredAt: at(2) }), ORIGIN);
   assert.equal(adopted.knowledgeKey, insufficient.knowledgeKey);
   const found = store.findConclusions({ target: TARGET, applicability: VERSIONS });
-  assert.equal(found.matches[0].decision, 'insufficient-evidence');
+  assert.equal(found.matches[0].decision, 'adopted', 'a neutral write must not erase the effective adopted verdict');
   assert.equal(found.matches[0].outcome, 'neutral');
   assert.equal(found.matches[0].state, 'KNOWN');
   assert.equal(found.matches[0].regressionCount, 0);

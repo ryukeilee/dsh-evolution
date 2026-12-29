@@ -22,6 +22,9 @@ const fullMeasurement = {
   regressionPassed: true,
   reversible: true,
   cleanupEvidence: 'cleanup done',
+  // A kernel-derived tool probe: the only admissible evidence source now.
+  probeDerived: true,
+  probe: { comparison: { benefit: true, benefitKind: 'tool-improvement' } },
 };
 
 await test('gate: negative (empty observations, unknown recovery) is REJECTED', () => {
@@ -152,6 +155,7 @@ await test('decision gates: conditional qualityControl failure is projected and 
       cleanupEvidence: 'disposed',
       orphanResources: [],
       evidenceKind: 'task-coupled',
+      taskBenefitVerified: true,
       taskBenefit: { benefit: true, regression: false, qualityBenefit: true, mechanismRan: true },
       probe: { comparison: { benefitKind: 'workflow', workload: { quality: false }, controlStable: true } },
     },
@@ -182,6 +186,7 @@ await test('decision gates: unrecovered runtime is a fact, not a rejection reaso
       cleanupEvidence: 'disposed',
       orphanResources: [],
       evidenceKind: 'task-coupled',
+      taskBenefitVerified: true,
       taskBenefit: { benefit: true, regression: false, qualityBenefit: true, mechanismRan: true },
       probe: { comparison: { benefitKind: 'workflow', workload: { quality: false }, controlStable: true } },
     },

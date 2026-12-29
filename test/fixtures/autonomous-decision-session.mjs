@@ -18,6 +18,7 @@ import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json';
 import { openDomainStorage } from '../../lib/domain-storage.js';
 import { apply } from '../../lib/registration.js';
 import { context } from './runtime-inspect.mjs';
+import { AUTONOMOUS_HOST_VERSIONS, attachVerifiedAutonomousEvidence } from './autonomous-task-evidence.mjs';
 
 const settings = JSON.parse(process.argv[2] || '{}');
 const root = settings.root;
@@ -78,12 +79,14 @@ const config = {
   patternThreshold: Number(settings.threshold ?? 2),
   mode: 'autonomous',
   unattended: true,
+  runtimeVersions: AUTONOMOUS_HOST_VERSIONS,
   autonomousStrategies: { AGENT_ERROR: declaration },
   ...(settings.cleanupRecoveryCooldownMs === undefined ? {} : { cleanupRecoveryCooldownMs: settings.cleanupRecoveryCooldownMs }),
 };
 
 const port = await openDomainStorage(ctx, config);
 const core = apply(ctx, { ...config, domainStorage: port });
+attachVerifiedAutonomousEvidence(core);
 const exec = { agent: { id: 'decision-owner' }, signal: new AbortController().signal };
 const input = { type: 'agent/error', code: 'AGENT_ERROR', message: settings.message ?? 'provider call failed' };
 const identity = `${core.patternKey(input)}:${core.strategyFingerprint(declaration)}`;

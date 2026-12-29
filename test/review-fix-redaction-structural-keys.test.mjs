@@ -45,6 +45,7 @@ import {
 } from '../lib/orchestrator.js';
 import {
   promotionPaths, unitPromotionRuntime, orchestratorContext, execFor, HOST_CODE,
+  TEST_RUNTIME_VERSIONS, withTaskEvidence,
 } from './orchestrator-durability-fixtures.mjs';
 
 const SECRET = 'Z7r6Secret9Qx4Lm2Vb8Np1';
@@ -86,6 +87,7 @@ async function harness(t, name) {
   const core = new EvolutionOrchestrator(ctx, {
     ...paths,
     startupDrift: false,
+    runtimeVersions: TEST_RUNTIME_VERSIONS,
     driftStatePath: path.join(root, 'drift.json'),
     memoryPath: path.join(root, 'memory.json'),
   });
@@ -432,11 +434,12 @@ test('measure() stores projected evidence and the bridge carries no plaintext', 
   assert.equal(measured.observation.cleanupEvidence, 'cleanup token: [redacted]');
   assert.deepEqual(measured.observation.metrics, { errors: 0, access_token: '[redacted]' });
   assert.equal(measured.observation.observationWindow, 'window api_key: [redacted]');
-  // The gates read the projected values and still see evidence: redaction may not
-  // turn a passing gate into a failing one, and the credential-shaped metric is
-  // still counted as a metric key present.
+  // Redaction still preserves the non-evidence gate fact (projected cleanup
+  // text is non-empty). The legacy self-report is archived but is not verified
+  // evidence, so realBenefit is false by contract, not because of redaction.
   assert.equal(measured.gates.cleanupEvidence, true);
-  assert.equal(measured.gates.realBenefit, true);
+  assert.equal(measured.gates.realBenefit, false);
+  assert.equal(measured.decision.kind, 'insufficient-evidence');
 
   // Every durable surface that carries the measurement.
   const bridge = await readText(h.paths.eventBridgePath);
@@ -481,12 +484,12 @@ test('propose() target claims cross the credential boundary before the promotion
   await h.core.trial({ experimentId: proposal.experimentId, composition: COMPOSITION }, h.exec);
   h.core.measure({
     experimentId: proposal.experimentId,
-    observation: {
+    observation: withTaskEvidence(h.core, proposal.experimentId, {
       solvesProblem: true, performanceChange: 'decreased', metrics: { errors: 0 },
       beforeMetrics: { errors: 1 }, afterMetrics: { errors: 0 }, observationWindow: '1h',
       sampleCount: 2, benefitEvidence: 'measured', repeatable: true, regressionPassed: true,
       reversible: true, cleanupEvidence: 'clean', orphanResources: [],
-    },
+    }),
   }, h.exec);
   await h.core.promote({ experimentId: proposal.experimentId, confirmation: true }, h.exec);
   const journal = await readText(path.join(h.paths.promotionStateDir, 'journal.json'));
@@ -512,12 +515,12 @@ test('trial composition text is projected before it can reach a rollback receipt
   assert.equal(JSON.stringify(record.composition).includes(SECRET), false, 'the trial composition carries no plaintext');
   h.core.measure({
     experimentId: proposal.experimentId,
-    observation: {
+    observation: withTaskEvidence(h.core, proposal.experimentId, {
       solvesProblem: true, performanceChange: 'decreased', metrics: { errors: 0 },
       beforeMetrics: { errors: 1 }, afterMetrics: { errors: 0 }, observationWindow: '1h',
       sampleCount: 2, benefitEvidence: 'measured', repeatable: true, regressionPassed: true,
       reversible: true, cleanupEvidence: 'clean', orphanResources: [],
-    },
+    }),
   }, h.exec);
   const promoted = await h.core.promote({ experimentId: proposal.experimentId, confirmation: true }, h.exec);
   assert.equal(promoted.ok, true, 'the promotion committed');
@@ -546,12 +549,12 @@ test('canary observation identifiers cross the credential boundary before the jo
   await h.core.trial({ experimentId: proposal.experimentId, composition: COMPOSITION }, h.exec);
   h.core.measure({
     experimentId: proposal.experimentId,
-    observation: {
+    observation: withTaskEvidence(h.core, proposal.experimentId, {
       solvesProblem: true, performanceChange: 'decreased', metrics: { errors: 0 },
       beforeMetrics: { errors: 1 }, afterMetrics: { errors: 0 }, observationWindow: '1h',
       sampleCount: 2, benefitEvidence: 'measured', repeatable: true, regressionPassed: true,
       reversible: true, cleanupEvidence: 'clean', orphanResources: [],
-    },
+    }),
   }, h.exec);
   await h.core.promote({ experimentId: proposal.experimentId, confirmation: true }, h.exec);
   const observation = await h.core.observeCanary({
