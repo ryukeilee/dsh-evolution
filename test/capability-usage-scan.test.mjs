@@ -163,6 +163,7 @@ test('a complete scan reports the real counts', async (t) => {
     workflowInvocations: 1,
     verificationInvocations: 0,
     unattributedInvocations: 0,
+    sourceSha256: sha256(WIDGET_SOURCE),
     capabilityAssessment: 'unknown',
   });
 });
@@ -199,7 +200,7 @@ test('a call under a lifecycle call that never returned is unattributed, not zer
   assert.equal(projection.complete, true);
   assert.deepEqual(
     { ...projection.records[RECORD_ID], capabilityAssessment: undefined },
-    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, capabilityAssessment: undefined },
+    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, sourceSha256: sha256(WIDGET_SOURCE), capabilityAssessment: undefined },
   );
 });
 
@@ -718,6 +719,7 @@ test('a model run_code PTC dispatch of a published tool is workflow usage', asyn
     workflowInvocations: 1,
     verificationInvocations: 0,
     unattributedInvocations: 0,
+    sourceSha256: sha256(WIDGET_SOURCE),
     capabilityAssessment: 'unknown',
   });
   assert.equal(projection.scannedSessions, 1);
@@ -739,7 +741,7 @@ test('a PTC dispatch under an open evolution_probe is verification', async (t) =
   const { projection } = run(env.root);
   assert.deepEqual(
     { ...projection.records[RECORD_ID], capabilityAssessment: undefined },
-    { workflowInvocations: 0, verificationInvocations: 1, unattributedInvocations: 0, capabilityAssessment: undefined },
+    { workflowInvocations: 0, verificationInvocations: 1, unattributedInvocations: 0, sourceSha256: sha256(WIDGET_SOURCE), capabilityAssessment: undefined },
   );
 });
 
@@ -755,7 +757,7 @@ test('a PTC dispatch under a lifecycle call that never returns is unattributed',
   const { projection } = run(env.root);
   assert.deepEqual(
     { ...projection.records[RECORD_ID], capabilityAssessment: undefined },
-    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, capabilityAssessment: undefined },
+    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, sourceSha256: sha256(WIDGET_SOURCE), capabilityAssessment: undefined },
   );
 });
 
@@ -770,7 +772,7 @@ test('a host-driven PTC dispatch with no native parent call is unattributed', as
   assert.equal(projection.complete, true);
   assert.deepEqual(
     { ...projection.records[RECORD_ID], capabilityAssessment: undefined },
-    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, capabilityAssessment: undefined },
+    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, sourceSha256: sha256(WIDGET_SOURCE), capabilityAssessment: undefined },
   );
 });
 
@@ -785,7 +787,7 @@ test('a dangling PTC dispatch-start is unattributed, never a measured zero', asy
   assert.equal(projection.complete, true);
   assert.deepEqual(
     { ...projection.records[RECORD_ID], capabilityAssessment: undefined },
-    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, capabilityAssessment: undefined },
+    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 1, sourceSha256: sha256(WIDGET_SOURCE), capabilityAssessment: undefined },
   );
   assert.equal(projection.scannedToolCalls, 1, 'a start is not a completed call');
 });
@@ -802,7 +804,7 @@ test('a non-published PTC dispatch is ignored', async (t) => {
   assert.equal(status, 0);
   assert.deepEqual(
     { ...projection.records[RECORD_ID], capabilityAssessment: undefined },
-    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 0, capabilityAssessment: undefined },
+    { workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 0, sourceSha256: sha256(WIDGET_SOURCE), capabilityAssessment: undefined },
   );
 });
 
@@ -821,7 +823,7 @@ test('ignored PTC rows do not change the native call path', async (t) => {
   const { projection } = run(env.root);
   assert.deepEqual(
     { ...projection.records[RECORD_ID], capabilityAssessment: undefined },
-    { workflowInvocations: 1, verificationInvocations: 1, unattributedInvocations: 0, capabilityAssessment: undefined },
+    { workflowInvocations: 1, verificationInvocations: 1, unattributedInvocations: 0, sourceSha256: sha256(WIDGET_SOURCE), capabilityAssessment: undefined },
   );
 });
 

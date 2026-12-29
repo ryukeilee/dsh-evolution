@@ -15,6 +15,10 @@
 它们都在全新隔离 home 里先发布自己的探针插件，再对那条新记录取证，所以升级前就存在的记录仍须走本流程。
 取证不是采纳：证据必须与撤销状态快照一起人工审阅后才交给 `revalidate`，**不要手写证据 JSON**。
 
+分发边界：`run-revalidation.mjs`（连同 `scripts/acceptance/` 下的计划、探针与支撑脚本）位于仓库检出，
+不在安装 tarball（`package.json#files`）内。安装包只提供 `dsh-evolution-shared revalidate` 采纳入口，
+不包含取证 runner；安装包用户需要从仓库检出运行本流程，并具备仓库开发依赖与当前 DSH / ACP / Web 启动环境。
+
 ## 现在怎么做
 
 ### 1. 取证前快照与取证（不写正式发布索引）
@@ -30,6 +34,8 @@ shasum -a 256 ~/.dsh/storages/evolution/shared-plugins/published.json \
 
 node scripts/acceptance/run-revalidation.mjs --home ~/.dsh --out docs/evidence/revalidation-review.json
 ```
+
+`run-revalidation.mjs` 只在仓库检出的根目录运行，安装后的插件包不含 `scripts/acceptance/`。
 
 runner 默认启动 ACP 与 Web 两个消费入口，并要求两者报告的宿主事实一致。只准备验证其中一个入口时
 加 `--profile acp`（或 `--profile web`，可重复）：它会只启动该入口，证据里只有该入口的激活证明与
