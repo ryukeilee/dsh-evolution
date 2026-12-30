@@ -541,3 +541,28 @@ test('a single effective paired round cannot bypass the statistical evidence thr
   assert.equal(measured.decision.kind, 'insufficient-evidence',
     `one effective paired round must stay re-measurable, not benefit or permanent no-benefit; got ${measured.decision.kind}`);
 });
+
+test('a three-round paired efficiency interval uses df=2 t=4.303 so [6,4,2] is insufficient, not a benefit', async (t) => {
+  const baselineRounds = [
+    roundRow({ round: 1, turns: 10, toolCalls: 10, exercised: false }),
+    roundRow({ round: 2, turns: 8, toolCalls: 8, exercised: false }),
+    roundRow({ round: 3, turns: 6, toolCalls: 6, exercised: false }),
+  ];
+  const candidateRounds = [1, 2, 3].map((round) =>
+    roundRow({ round, turns: 4, toolCalls: 4, exercised: true }));
+  const { record, artifact, measured } = await measureArtifact(t, 'small-sample-df', (rec) =>
+    pairedArtifact({ taskId: rec.id, hostSha: rec.composition.hostSha256, baselineRounds, candidateRounds }));
+
+  const verdict = validateTaskBenefit(artifact, binding(artifact, record.id));
+  assert.equal(verdict.ok, true, verdict.issues.join('; '));
+  const turnsStats = verdict.artifact.statistics?.metrics?.turns;
+  assert.ok(turnsStats, 'turn statistics must be present');
+  assert.deepEqual(turnsStats.deltas, [6, 4, 2]);
+  assert.ok(turnsStats.interval && turnsStats.interval.low <= 0,
+    `df=2 t=4.303 must leave the 95% interval crossing zero: ${JSON.stringify(turnsStats.interval)}`);
+  assert.equal(verdict.benefit, false,
+    'three positive deltas with a df=2 interval crossing zero must not be a proven benefit');
+  assert.equal(measured.ok, true, JSON.stringify(measured));
+  assert.equal(measured.observation.taskBenefit.benefit, false);
+  assert.equal(measured.decision.kind, 'insufficient-evidence');
+});

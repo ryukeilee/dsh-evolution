@@ -14,6 +14,7 @@ function run(rows) {
     repetition: 0, index, step: row.step, role: row.role,
     isError: row.error !== undefined, code: row.error ?? null,
     valueDigest: row.error === undefined ? 'sha256:ok' : null,
+    ...(row.extra ?? {}),
   }));
   return { at: '2026-01-01T00:00:00.000Z', samples, summary: probeSummary({ samples }) };
 }
@@ -197,6 +198,22 @@ test('an unmeasurable output makes the paired workflow comparison invalid, not a
   assert.equal(comparison.measurementInvalid, true);
   assert.equal(comparison.regression, false);
   assert.equal(comparison.benefit, false);
+});
+
+test('compareProbeRuns treats an unmeasurable output as measurementInvalid, not a benefit or regression', () => {
+  const baseline = run([...control, { step: 't', role: 'target', error: 'E_TARGET_FAILED' }]);
+  const candidate = run([...control, { step: 't', role: 'target', error: undefined, extra: { outputUnmeasurable: true } }]);
+  assert.equal(candidate.summary.outputUnmeasurable, true);
+  const comparison = compareProbeRuns(baseline, candidate);
+  assert.equal(comparison.measurementInvalid, true);
+  assert.equal(comparison.benefit, false);
+  assert.equal(comparison.regression, false);
+
+  const normal = run([...control, { step: 't', role: 'target', error: undefined }]);
+  const unchanged = compareProbeRuns(baseline, normal);
+  assert.equal(unchanged.measurementInvalid, false);
+  assert.equal(unchanged.benefit, true);
+  assert.equal(unchanged.regression, false);
 });
 
 test('a measurement merge preserves probeDerived, so a budgeted workflow gain is not re-read as a regression', async () => {

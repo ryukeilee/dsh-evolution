@@ -333,3 +333,39 @@ test('the canary reader refuses a blocked journal instead of synthesizing over i
     assert.equal(await exists(stageDir), true);
   }
 });
+
+test('an interrupted committed cleanup never leaves a state directory without journal.json', async (t) => {
+  for (const [index, phase] of ['stable-committed', 'committed'].entries()) {
+    const { paths } = await fixture(t, `cleanup-crash-${index}`);
+    await writePhaseJournal(paths, phase, index);
+
+    // node:fs/promises is the same object as nodeFs.promises: patch its rm to
+    // delete journal.json and then fail, the crash window after the journal
+    // disappears but before the recursive removal completes.
+    const originalRm = fs.rm;
+    let interrupted = false;
+    fs.rm = async function observedRm(target, options) {
+      const targetPath = String(target);
+      const cleanup = targetPath === paths.promotionStateDir
+        || (path.dirname(targetPath) === path.dirname(paths.promotionStateDir)
+          && path.basename(targetPath).startsWith(`${path.basename(paths.promotionStateDir)}.cleanup-`));
+      if (!interrupted && cleanup) {
+        interrupted = true;
+        await originalRm.call(this, path.join(targetPath, 'journal.json'), { force: true });
+        throw new Error('simulated cleanup crash after journal removal');
+      }
+      return originalRm.call(this, target, options);
+    };
+    try {
+      await recoverInterruptedPromotion(paths).catch(() => {});
+    } finally {
+      fs.rm = originalRm;
+    }
+
+    assert.equal(interrupted, true, `${phase}: cleanup must reach rm`);
+    assert.equal(await exists(paths.promotionStateDir), false,
+      `${phase}: the live promotion state directory must be gone before cleanup removes its bytes`);
+    assert.deepEqual(await recoverInterruptedPromotion(paths), { recovered: false, status: 'none' },
+      `${phase}: a second recovery must see no transaction, not an unclassifiable orphan directory`);
+  }
+});

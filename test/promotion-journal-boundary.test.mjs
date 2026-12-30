@@ -128,6 +128,11 @@ const cases = [
     journal: (paths) => baseJournal(paths, { stageDir: path.join(paths.presetDir, 'stage-escape') }),
   },
   {
+    name: 'a stageDir equal to the state directory',
+    reason: /stageDir/,
+    journal: (paths) => baseJournal(paths, { stageDir: paths.promotionStateDir, records: promotionPlan(paths, 'exp-boundary-1') }),
+  },
+  {
     name: 'a non-string stageDir',
     reason: /stageDir escapes/,
     journal: (paths) => baseJournal(paths, { stageDir: 42 }),
@@ -246,6 +251,26 @@ test('a root path record cannot delete the durable knowledge it points at', asyn
   await assert.rejects(recoverInterruptedPromotion(paths), /not this transaction's promoted plugin directory/);
   assert.equal(await fs.readFile(marker, 'utf8'), '{"canonical":["real knowledge"]}\n');
   assert.equal(await fs.access(journalFile).then(() => true, () => false), true, 'the journal is preserved for inspection');
+});
+
+test('a stageDir equal to the state directory is refused without removing the scene', async (t) => {
+  const { paths } = await fixture(t, 'stage-equals-state');
+  const marker = path.join(paths.promotionStateDir, 'stage-marker.txt');
+  await fs.writeFile(marker, 'stage bytes\n');
+  const journal = baseJournal(paths, { stageDir: paths.promotionStateDir, records: promotionPlan(paths, 'exp-boundary-1') });
+  const file = await writeJournal(paths, journal);
+
+  const reason = recoveryBoundary(journal, paths);
+  assert.ok(reason, 'a stageDir equal to the state directory must be rejected');
+  assert.match(reason, /stageDir/);
+  await assert.rejects(recoverInterruptedPromotion(paths), (error) => {
+    assert.equal(error instanceof TypeError, false);
+    assert.match(error.message, /stageDir/);
+    assert.doesNotMatch(error.message, /ENOENT/);
+    return true;
+  });
+  assert.equal(await fs.readFile(file, 'utf8').then(() => true, () => false), true, 'the journal is preserved');
+  assert.equal(await fs.readFile(marker, 'utf8'), 'stage bytes\n', 'the stage directory contents are preserved');
 });
 
 test('an empty change plan is refused instead of reported as a successful rollback', async (t) => {
