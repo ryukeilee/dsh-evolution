@@ -555,3 +555,46 @@ test("a payload whose __proto__ value is null stays distinguishable", () => {
   assert.equal(preFixSerialize(defined), '{"b":2}');
   assert.equal(workingSerialize(defined), '{"__proto__":null,"b":2}');
 });
+
+// Cluster A3: `compactValue()` used one global WeakSet as its cycle guard, so a
+// shared non-circular reference in a payload's second path was serialized as
+// "[Circular]". Its JSON round trip (which duplicates the shared sub-object)
+// then produced a different serialization and a different `knowledgeKey`. A DAG
+// must keep both positions; true cycles and own `__proto__` keys keep their
+// existing identities.
+test("a shared object in a payload keeps one knowledge key across a JSON round trip", () => {
+  const shared = { host: "example", note: "same" };
+  const payload = {
+    problem: "shared dag",
+    componentId: "plugin:dag",
+    semanticFact: "same shared object",
+    strategy: { first: shared, second: shared },
+  };
+  const roundTripped = JSON.parse(JSON.stringify(payload));
+  const key = knowledgeKeyOf(payload);
+  assert.match(key, /^knowledge:[0-9a-f]{32}$/);
+  assert.equal(key, knowledgeKeyOf(roundTripped), "a DAG payload and its JSON round trip must name one subject");
+  const dimensions = normalizeKnowledgeEvent(payload, OPTIONS).dimensions;
+  assert.equal(dimensions.strategy.includes("[Circular]"), false, "a shared reference is not circular");
+
+  // Non-shared structurally equal payloads still agree with their JSON round trip.
+  const plain = {
+    problem: "shared dag",
+    componentId: "plugin:dag",
+    semanticFact: "same shared object",
+    strategy: { first: shared, second: { host: "example", note: "same" } },
+  };
+  assert.equal(key, knowledgeKeyOf(plain), "structurally equal payloads keep the same knowledge key");
+  assert.equal(knowledgeKeyOf(plain), knowledgeKeyOf(JSON.parse(JSON.stringify(plain))));
+
+  // A true self-reference still compacts to "[Circular]".
+  const cycle = { label: "loop" };
+  cycle.self = cycle;
+  const cyclicDimensions = normalizeKnowledgeEvent({ problem: "cycle", componentId: "plugin:cycle", strategy: cycle }, OPTIONS).dimensions;
+  assert.equal(cyclicDimensions.strategy, '{"label":"loop","self":"[Circular]"}', "a true cycle must still compact to [Circular]");
+
+  // An own __proto__ key is still part of the identity.
+  const protoKey = knowledgeKeyOf({ problem: "proto", componentId: "plugin:proto", strategy: payloadWithObject() });
+  const plainKey = knowledgeKeyOf({ problem: "proto", componentId: "plugin:proto", strategy: payloadWithout() });
+  assert.notEqual(protoKey, plainKey, "an own __proto__ key must still be part of the identity");
+});

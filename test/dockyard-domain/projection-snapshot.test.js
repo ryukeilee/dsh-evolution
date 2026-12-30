@@ -218,3 +218,83 @@ test("domain memory drops every separator spelling of a credential key before it
   assert.deepEqual(JSON.parse(JSON.stringify(protoRow.evidence)), JSON.parse('{"__proto__":{},"keep":1}'));
   assert.equal((await readFile(file, "utf8")).includes("sk-live-G"), false);
 });
+
+// Cluster A1: `redact()` in `memory.js` returned an Error's message verbatim, so
+// a credential embedded in the text of an Error object was copied into both the
+// returned row and the durable state file. The observation boundary already runs
+// its text pass over an Error message; the memory boundary must redact it too
+// while keeping the non-sensitive part of the message.
+test("domain memory redacts credential shapes inside an Error message before returning and persisting", async (t) => {
+  const { writeFile, readFile } = await import("node:fs/promises");
+  const { EvolutionMemory: DomainMemory } = await import("../../lib/dockyard-domain/index.js");
+  const root = await mkdtemp(join(tmpdir(), "domain-error-redaction-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, "state.json");
+  let aggregate = { schema: 6, evolution: {} };
+  const stateStore = {
+    filePath: file,
+    load: async () => structuredClone(aggregate),
+    update: async (updater) => {
+      aggregate = updater(structuredClone(aggregate));
+      await writeFile(file, JSON.stringify(aggregate));
+      return aggregate;
+    },
+  };
+  const memory = new DomainMemory({ stateStore, mutationAuthority: { assertMutation() {} } });
+  await memory.load();
+  const error = new Error("boom api_key=sk-live-ERRORMSG Authorization: Bearer sk-live-BEARER");
+  const row = await memory.recordLineage({
+    id: "lin-error", lineageId: "L", generation: 1, evidence: { error },
+  });
+  assert.ok(row.evidence.error.message.includes("boom"), "the non-sensitive part of the message must stay readable");
+  assert.equal(row.evidence.error.message.includes("sk-live-ERRORMSG"), false, "the returned row must not carry the api_key value");
+  assert.equal(row.evidence.error.message.includes("sk-live-BEARER"), false, "the returned row must not carry the bearer value");
+  const durable = await readFile(file, "utf8");
+  assert.equal(durable.includes("sk-live-ERRORMSG"), false, "the durable state file must not carry the api_key value");
+  assert.equal(durable.includes("sk-live-BEARER"), false, "the durable state file must not carry the bearer value");
+
+  // Control: the observation boundary already redacts an Error message.
+  const observation = new EvolutionObservationStore({
+    memory: {
+      async load() {}, history() { return []; }, async recordObservation(value) { return value; },
+      async recordKnowledgeEvent() {}, get hasColdHistory() { return false; },
+    },
+    clock: () => new Date("2026-10-12T00:00:00.000Z"),
+  });
+  const observed = await observation.record({
+    type: "tool/error", problem: "error redaction", componentId: "plugin:error", evidence: { error },
+  });
+  assert.ok(observed.evidence.error.message.includes("boom"));
+  assert.equal(JSON.stringify(observed).includes("sk-live-ERRORMSG"), false);
+  assert.equal(JSON.stringify(observed).includes("sk-live-BEARER"), false);
+});
+
+// Cluster A2: `redact()` used one global WeakSet as the cycle guard, so a shared
+// non-circular reference at a second path was reported as "[Circular]". The DAG
+// must expand at both paths; only a true self-reference stays circular.
+test("domain memory keeps a shared object at both DAG positions and only marks true cycles circular", async (t) => {
+  const { EvolutionMemory: DomainMemory } = await import("../../lib/dockyard-domain/index.js");
+  const root = await mkdtemp(join(tmpdir(), "domain-dag-redaction-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let aggregate = { schema: 6, evolution: {} };
+  const stateStore = {
+    filePath: join(root, "state.json"),
+    load: async () => structuredClone(aggregate),
+    update: async (updater) => { aggregate = updater(structuredClone(aggregate)); return aggregate; },
+  };
+  const memory = new DomainMemory({ stateStore, mutationAuthority: { assertMutation() {} } });
+  await memory.load();
+  const shared = { host: "example", note: "same" };
+  const row = await memory.recordLineage({
+    id: "lin-dag", lineageId: "L", generation: 1, evidence: { first: shared, second: shared },
+  });
+  assert.deepEqual(row.evidence.first, shared);
+  assert.deepEqual(row.evidence.second, shared);
+  assert.equal(JSON.stringify(row.evidence).includes("[Circular]"), false, "a shared reference is not a cycle");
+  const cycle = { label: "loop" };
+  cycle.self = cycle;
+  const cyclic = await memory.recordLineage({
+    id: "lin-cycle", lineageId: "L", generation: 2, evidence: { cycle },
+  });
+  assert.equal(cyclic.evidence.cycle.self, "[Circular]", "a true self-reference must stay circular");
+});

@@ -100,3 +100,18 @@ test("the pattern key is derived from the redacted message", async () => {
   assert.equal(row.patternKey.includes("sk-secret"), false, JSON.stringify(row.patternKey));
   assert.ok(row.patternKey.includes(REDACTED), JSON.stringify(row.patternKey));
 });
+
+// Cluster A2 (observation path): the cycle guard is shared across sibling paths,
+// so a DAG's second reference was collapsed to "[Circular]". It must expand at
+// both positions while a true self-reference still produces "[Circular]".
+test("a shared object at two DAG positions stays intact while a true cycle is still circular", async () => {
+  const shared = { host: "example", note: "same" };
+  const row = await record({ problem: "dag", componentId: "plugin:dag", evidence: { first: shared, second: shared } });
+  assert.deepEqual(row.evidence.first, shared);
+  assert.deepEqual(row.evidence.second, shared);
+  assert.equal(JSON.stringify(row.evidence).includes("[Circular]"), false, "a shared reference is not a cycle");
+  const cycle = { label: "loop" };
+  cycle.self = cycle;
+  const cyclic = await record({ problem: "cycle", componentId: "plugin:cycle", evidence: { cycle } });
+  assert.equal(cyclic.evidence.cycle.self, "[Circular]", "a true self-reference must stay circular");
+});
