@@ -16,6 +16,105 @@ import { reverseMalformedRecordRedactionRound } from "./domain-storage-baseline.
 import { STAGED_SAVE_CHECK_TEXT } from "./staged-save-check-text.js";
 
 /**
+ * Revert the cluster A storage round (error-message redaction and DAG-preserving
+ * ancestor tracking in `redact()`) before the older reversal chain runs. Every
+ * hunk is [post-change text, pre-change text] and must match exactly once.
+ */
+function reverseClusterAStorageRound(file, source) {
+  if (file !== "lib/dockyard-domain/memory.js" && file !== "lib/dockyard-domain/observation.js") return source;
+  const hunks = file === "lib/dockyard-domain/memory.js" ? [
+    ["import { ValidationError } from \"./errors.js\";\n" +
+     "import { redactCredentialShapes } from \"../error-boundary.js\";\n" +
+     "import { normalizeComponentDefinition } from \"./manifest.js\";\n",
+     "import { ValidationError } from \"./errors.js\";\n" +
+     "import { normalizeComponentDefinition } from \"./manifest.js\";\n"],
+    ["  if (value instanceof Error) {\n" +
+     "    return { name: value.name, message: redactCredentialShapes(value.message), code: value.code };\n" +
+     "  }\n",
+     "  if (value instanceof Error) return { name: value.name, message: value.message, code: value.code };\n"],
+    ["  if (seen.has(value)) return \"[Circular]\";\n" +
+     "  // `seen` is the current ancestor chain, not every object ever visited: an\n" +
+     "  // object leaves the set in `finally` before a sibling path is walked, so a\n" +
+     "  // shared non-circular reference (a DAG) expands at every position and only a\n" +
+     "  // true ancestor cycle becomes \"[Circular]\".\n" +
+     "  seen.add(value);\n" +
+     "  try {\n" +
+     "    if (Array.isArray(value)) return value.map((entry) => redact(entry, \"\", seen)).filter((entry) => entry !== undefined);\n" +
+     "    // The pairs are collected and defined with `Object.fromEntries()`: an own key\n" +
+     "    // named `__proto__` (which `JSON.parse` really creates) must become an own\n" +
+     "    // data property, while `output[entryKey] = normalized` would reach\n" +
+     "    // `Object.prototype`'s `__proto__` setter, silently drop the key and make the\n" +
+     "    // payload the output's prototype.\n" +
+     "    const entries = [];\n" +
+     "    for (const [entryKey, entry] of Object.entries(value)) {\n" +
+     "      const normalized = redact(entry, entryKey, seen);\n" +
+     "      if (normalized !== undefined) entries.push([entryKey, normalized]);\n" +
+     "    }\n" +
+     "    return Object.fromEntries(entries);\n" +
+     "  } finally {\n" +
+     "    seen.delete(value);\n" +
+     "  }\n",
+     "  if (seen.has(value)) return \"[Circular]\";\n" +
+     "  seen.add(value);\n" +
+     "  if (Array.isArray(value)) return value.map((entry) => redact(entry, \"\", seen)).filter((entry) => entry !== undefined);\n" +
+     "  // The pairs are collected and defined with `Object.fromEntries()`: an own key\n" +
+     "  // named `__proto__` (which `JSON.parse` really creates) must become an own\n" +
+     "  // data property, while `output[entryKey] = normalized` would reach\n" +
+     "  // `Object.prototype`'s `__proto__` setter, silently drop the key and make the\n" +
+     "  // payload the output's prototype.\n" +
+     "  const entries = [];\n" +
+     "  for (const [entryKey, entry] of Object.entries(value)) {\n" +
+     "    const normalized = redact(entry, entryKey, seen);\n" +
+     "    if (normalized !== undefined) entries.push([entryKey, normalized]);\n" +
+     "  }\n" +
+     "  return Object.fromEntries(entries);\n"],
+  ] : [
+    ["  if (seen.has(value)) return \"[Circular]\";\n" +
+     "  // `seen` is the current ancestor chain, not every object ever visited: an\n" +
+     "  // object leaves the set in `finally` before a sibling path is walked, so a\n" +
+     "  // shared non-circular reference (a DAG) expands at every position and only a\n" +
+     "  // true ancestor cycle becomes \"[Circular]\".\n" +
+     "  seen.add(value);\n" +
+     "  try {\n" +
+     "    if (Array.isArray(value)) return value.map((entry) => redact(entry, \"\", seen)).filter((entry) => entry !== undefined);\n" +
+     "    // The pairs are collected and defined with `Object.fromEntries()`: an own key\n" +
+     "    // named `__proto__` (which `JSON.parse` really creates) must become an own\n" +
+     "    // data property, while `output[entryKey] = normalized` would reach\n" +
+     "    // `Object.prototype`'s `__proto__` setter, silently drop the key and make the\n" +
+     "    // payload the output's prototype.\n" +
+     "    const entries = [];\n" +
+     "    for (const [entryKey, entry] of Object.entries(value)) {\n" +
+     "      const normalized = redact(entry, entryKey, seen);\n" +
+     "      if (normalized !== undefined) entries.push([entryKey, normalized]);\n" +
+     "    }\n" +
+     "    return Object.fromEntries(entries);\n" +
+     "  } finally {\n" +
+     "    seen.delete(value);\n" +
+     "  }\n",
+     "  if (seen.has(value)) return \"[Circular]\";\n" +
+     "  seen.add(value);\n" +
+     "  if (Array.isArray(value)) return value.map((entry) => redact(entry, \"\", seen)).filter((entry) => entry !== undefined);\n" +
+     "  // The pairs are collected and defined with `Object.fromEntries()`: an own key\n" +
+     "  // named `__proto__` (which `JSON.parse` really creates) must become an own\n" +
+     "  // data property, while `output[entryKey] = normalized` would reach\n" +
+     "  // `Object.prototype`'s `__proto__` setter, silently drop the key and make the\n" +
+     "  // payload the output's prototype.\n" +
+     "  const entries = [];\n" +
+     "  for (const [entryKey, entry] of Object.entries(value)) {\n" +
+     "    const normalized = redact(entry, entryKey, seen);\n" +
+     "    if (normalized !== undefined) entries.push([entryKey, normalized]);\n" +
+     "  }\n" +
+     "  return Object.fromEntries(entries);\n"],
+  ];
+  for (const [post, pre] of hunks) {
+    assert.equal(source.split(post).length - 1, 1,
+      "cluster A storage round shape must occur exactly once before reconstruction");
+    source = source.replace(post, pre);
+  }
+  return source;
+}
+
+/**
  * Revert this round's fixes in the working memory/storage sources to the text
  * the older pinned rounds were written against: legacy cold-metadata
  * replacement tracking and malformed event-bridge replay redaction.
@@ -359,7 +458,7 @@ export async function loadProjectionBaseline() {
           reverseStagedWindowDeferredRound(file,
             reverseFloorGenerationRound(file, reverseSensitiveKeyMemoRound(file,
               reverseLockIdentityCompletionRound(file,
-                reverseReclaimPrefixEvidenceRound(file, reverseCurrentReviewRound(file, source)))))))))]));
+                reverseReclaimPrefixEvidenceRound(file, reverseCurrentReviewRound(file, reverseClusterAStorageRound(file, source))))))))))]));
   for (const { file, post, pre } of HUNKS) {
     const source = reconstructed.get(file);
     assert.ok(source !== undefined, `${file} is not part of the projection-free load round`);
