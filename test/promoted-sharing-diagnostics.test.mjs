@@ -111,6 +111,40 @@ test('an invalid record in an otherwise readable index blocks the check', async 
   assert.doesNotMatch(check.remediation, /dsh-evolution-shared disable/);
 });
 
+test('an invalid record id is bounded and redacted in the doctor report', async (t) => {
+  const env = await home(t);
+  const host = await observedHostOf(env.dshHome);
+  const dataRoot = { dataRoot: env.paths.dataRoot, pluginRoot: env.paths.pluginRoot };
+  await publishSharedRecord(dataRoot, await recordFor(env, host));
+  const secret = `sk-${'Z'.repeat(400)}`;
+  const indexPath = path.join(env.paths.dataRoot, 'shared-plugins', 'published.json');
+  const index = JSON.parse(await fs.readFile(indexPath, 'utf8'));
+  index.plugins.push({ id: secret, schemaVersion: 1 });
+  await fs.writeFile(indexPath, `${JSON.stringify(index, null, 2)}\n`);
+
+  const report = await collectDiagnostics({ dshHome: env.dshHome, home: true, probe: { skipComposition: true } });
+  const check = checkOf(report, 'promotion.sharing');
+  assert.equal(check.level, 'blocked', JSON.stringify(check.evidence));
+  assert.equal(JSON.stringify(report).includes(secret), false, 'the report must not carry the raw credential-shaped id');
+  assert.equal(JSON.stringify(check.evidence.invalidRecords).includes(secret), false);
+  assert.equal(JSON.stringify(check.evidence.problems).includes(secret), false);
+  assert.equal(check.evidence.invalidRecords.length, 1);
+  const invalidId = check.evidence.invalidRecords[0].id;
+  assert.equal(typeof invalidId, 'string');
+  assert.ok(invalidId.length > 0 && invalidId.length <= 120, `invalid id must be bounded, got length ${invalidId.length}`);
+  assert.notEqual(invalidId, secret);
+  assert.match(invalidId, /\[redacted\]/);
+  const problemIds = check.evidence.problems
+    .map((problem) => (problem && typeof problem === 'object' ? problem.id : null))
+    .filter((id) => typeof id === 'string');
+  assert.ok(problemIds.length > 0, 'the blocked check must name the invalid record');
+  for (const id of problemIds) {
+    assert.ok(id.length <= 120, `problem id must be bounded, got length ${id.length}`);
+    assert.equal(id.includes(secret), false);
+    assert.match(id, /\[redacted\]/);
+  }
+});
+
 test('an absent index with a still-active consumer mount is degraded, not healthy', async (t) => {
   const env = await home(t);
   const host = await observedHostOf(env.dshHome);

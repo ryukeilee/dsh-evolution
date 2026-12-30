@@ -215,6 +215,41 @@ test('streamed event bridge scan matches the frozen whole-file implementation', 
   }
 });
 
+test('unverifiable envelopes and their writers are bounded and redacted in the report', async () => {
+  const { home, paths } = freshHome('unverifiable-redaction');
+  const secret = `sk-${'Q'.repeat(500)}`;
+  try {
+    const lines = [];
+    for (let index = 0; index < 12; index += 1) {
+      const envelope = signed(event(`unverifiable-${index}`), index + 1, index === 0 ? secret : EVENT_BRIDGE_DEFAULT_WRITER);
+      envelope.mac = index % 2 === 0 ? 'b'.repeat(64) : 'c'.repeat(64);
+      lines.push(JSON.stringify(envelope));
+    }
+    fs.writeFileSync(paths.eventBridgePath, `${lines.join('\n')}\n`);
+    const report = await collectDiagnostics({ dshHome: home, paths, home: true, probe: { skipComposition: true } });
+    const check = report.checks.find((entry) => entry.id === 'state.event-bridge');
+    assert.ok(check, 'state.event-bridge is present');
+    assert.equal(check.level, 'blocked');
+    assert.ok(Array.isArray(check.evidence.unverifiable));
+    assert.ok(check.evidence.unverifiable.length >= 1);
+    assert.ok(check.evidence.unverifiable.length <= 8,
+      `unverifiable list must be bounded to 8, got ${check.evidence.unverifiable.length}`);
+    const serialized = JSON.stringify(report);
+    assert.equal(serialized.includes(secret), false, 'the report must not carry the raw writer credential');
+    const first = check.evidence.unverifiable.find((row) => row.line === 1) ?? check.evidence.unverifiable[0];
+    assert.equal(typeof first.writer, 'string');
+    assert.ok(first.writer.length <= 120, `writer must be bounded, got length ${first.writer.length}`);
+    assert.match(first.writer, /\[redacted\]/);
+    for (const row of check.evidence.unverifiable) {
+      if (typeof row.writer === 'string') {
+        assert.ok(row.writer.length <= 120, `every writer must be bounded, got length ${row.writer.length}`);
+      }
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('event bridge capacity evidence uses verified durable markers only', async () => {
   const { home, paths } = freshHome('capacity');
   const backend = new JsonStorageBackend(path.join(home, 'official-domain'));

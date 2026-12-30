@@ -210,6 +210,37 @@ test('a fresh, complete projection is healthy in both surfaces (no false warning
   assert.deepEqual(check.evidence.issues, []);
 });
 
+test('a projection with recordsComplete false cannot trust a zero or retire a plugin', async (t) => {
+  const env = await fixture(t, 'records-incomplete');
+  await writeProjection(env, {
+    recordsComplete: false,
+    records: {
+      [RECORD_ID]: {
+        workflowInvocations: 0,
+        verificationInvocations: 0,
+        unattributedInvocations: 0,
+        capabilityAssessment: 'self-contained',
+      },
+    },
+  });
+  const { loaded, stable } = await reviewed(env);
+  assert.equal(loaded.usage.complete, true, 'session coverage is still complete');
+  assert.equal(loaded.usage.recordsComplete, false, 'per-record coverage is incomplete');
+  assert.equal(stable.records[0].value.invoked, null, 'an incomplete per-record scan cannot prove zero usage');
+  assert.notEqual(stable.records[0].value.invoked, false);
+  assert.notEqual(stable.records[0].value.tier, 'in-use');
+  assert.equal(stable.retirementCandidates.length, 0);
+  assert.equal(stable.valueSummary.retirementCandidates, 0);
+  const actions = usageActions(stable);
+  assert.equal(actions.length, 1, JSON.stringify(stable.nextActions));
+  assert.deepEqual(actions[0].issues, ['incomplete']);
+  assert.equal(actions[0].code, `${USAGE_PROJECTION_ACTION_PREFIX}incomplete`);
+
+  const check = await doctorUsage(env);
+  assert.equal(check.level, 'degraded');
+  assert.deepEqual(check.evidence.issues, ['incomplete']);
+});
+
 test('each missing shape gets its own bounded hint; none swallows another', async (t) => {
   const shapes = [
     { name: 'stale', setup: (env) => writeProjection(env, { capturedAt: new Date(Date.now() - 60 * 86_400_000).toISOString() }), issue: 'stale', absentText: 'no usage projection has been written' },

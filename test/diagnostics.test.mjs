@@ -961,6 +961,42 @@ test('a verified import is ok, a tampered import is blocked, and a missing targe
   assert.equal(built.entries.length, 2);
 });
 
+test('migration manifest with a legacy-source entry missing or carrying an invalid sha256 never verifies', async () => {
+  const variants = [
+    { name: 'missing-sha256', entry: (target, bytes) => ({ target, bytes }) },
+    { name: 'invalid-sha256', entry: (target, bytes) => ({ target, sha256: 'not-a-sha256', bytes }) },
+  ];
+  for (const variant of variants) {
+    const fixture = freshHome(`migration-${variant.name}`);
+    const target = 'legacy-source/preset/knowledge/evolution-memory.json';
+    const content = '{"schema":1,"entries":[]}';
+    const filePath = path.join(fixture.paths.dataRoot, target);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, content);
+    const files = [variant.entry(target, Buffer.byteLength(content))];
+    const importId = sha256(JSON.stringify(files));
+    fs.writeFileSync(fixture.paths.migrationManifestPath, JSON.stringify({
+      schema: 1, importId, importedAt: new Date().toISOString(), files, boundaries: [],
+    }, null, 2));
+    const stage = `${fixture.paths.dataRoot}.migration-11111111-2222-3333-4444-555555555555`;
+    fs.mkdirSync(path.join(stage, 'legacy-source'), { recursive: true });
+    fs.writeFileSync(path.join(stage, 'legacy-source', 'staged.txt'), 'staged bytes');
+
+    const report = await collectDiagnostics(baseOptions(fixture.home));
+    const check = checkOf(report, 'migration.manifest');
+    assert.notEqual(check.level, 'ok', `${variant.name}: unverified evidence cannot be reported ok: ${check.summary}`);
+    assert.ok(['blocked', 'degraded'].includes(check.level), `${variant.name}: unexpected level ${check.level}`);
+    const problemText = check.evidence.problems.join(' ');
+    assert.match(problemText, /sha256/i, `${variant.name}: problems must name the missing or invalid sha256: ${problemText}`);
+    assert.equal(report.repairs.some((repair) => repair.id === 'migration-staging-cleanup'), false,
+      `${variant.name}: unverified evidence never offers staging cleanup`);
+    assert.equal(fs.existsSync(stage), true, `${variant.name}: the stage is not removed`);
+    const repaired = await runDiagnostics({ ...baseOptions(fixture.home), repair: true });
+    assert.deepEqual(repaired.repairsApplied, [], `${variant.name}: no repair may run`);
+    assert.equal(fs.existsSync(stage), true, `${variant.name}: the stage survives a repair run`);
+  }
+});
+
 test('migration manifest rejects traversal targets before reading external evidence', async () => {
   const mixed = freshHome('migration-outside-target-mixed');
   const valid = validManifest(mixed.paths, [
