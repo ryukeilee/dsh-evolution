@@ -243,3 +243,130 @@ test('P3-18 sequential canary observations still accumulate every barrier', asyn
   const journal = await readJournal(paths);
   assert.deepEqual(journal.canary.observations.map(entry => entry.barrierId).sort(), ['window:1', 'window:2']);
 });
+
+async function liveStableScene(name, { warnings = [] } = {}) {
+  const root = await scratchRoot(name);
+  const paths = promotionPaths(root);
+  await fsp.writeFile(paths.compositionPath, '[]\n');
+  paths.promotionRuntime = unitPromotionRuntime();
+  const experimentId = `exp-${name}`;
+  await writeDurablePromotion({
+    experiment: promotionExperiment(experimentId),
+    paths,
+    packageInspection: { code: { host: HOST_CODE } },
+    canaryWindow: 1,
+  });
+  const core = new EvolutionOrchestrator(orchestratorContext(warnings), {
+    ...paths, startupDrift: false, canaryWindow: 1, eventBridge: { emit: () => ({}) },
+  });
+  const observe = () => core.observeCanary({
+    experimentId,
+    barrier: { id: 'stable:cleanup-coverage', reached: true },
+    startupVerified: true,
+    componentHealth: 'active',
+    dependenciesPresent: true,
+  }, execFor());
+  return { root, paths, experimentId, core, observe };
+}
+
+test('live stable cleanup rm failure reports bounded redacted diagnostics and leaves recovery clean', async t => {
+  const warnings = [];
+  const { root, paths, experimentId, observe } = await liveStableScene('stable-live-cleanup-rm', { warnings });
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const secret = 'cleanup-secret-4f9a8b7c6d5e';
+  const rawErrorMessage = `password=${secret}\\ntoken=${secret}`;
+  const originalRm = fsp.rm;
+  let injected = false;
+  fsp.rm = async function observedRm(target, ...rest) {
+    if (String(target).startsWith(`${paths.promotionStateDir}.cleanup-`)) {
+      injected = true;
+      const failure = new Error(rawErrorMessage);
+      failure.code = 'EACCES';
+      throw failure;
+    }
+    return originalRm.call(this, target, ...rest);
+  };
+  let result;
+  try {
+    result = await observe();
+  } finally {
+    fsp.rm = originalRm;
+  }
+
+  assert.equal(injected, true, 'the live stable cleanup must reach rm');
+  assert.equal(result.ok, true);
+  assert.equal(result.stable, true);
+  assert.equal(result.phase, 'stable');
+  assert.equal(await exists(paths.promotionStateDir), false, 'the active state directory is atomically absent');
+  assert.equal(typeof result.cleanupDir, 'string');
+  assert.ok(result.cleanupDir.startsWith(`${paths.promotionStateDir}.cleanup-`), result.cleanupDir);
+  assert.ok(path.basename(result.cleanupDir).includes('.cleanup-'), result.cleanupDir);
+  assert.equal(await exists(result.cleanupDir), true, 'the residue is kept as diagnostic evidence');
+
+  const diagnostic = result.cleanupDiagnostic;
+  assert.ok(diagnostic && typeof diagnostic === 'object');
+  for (const key of ['errorCode', 'errorCategory', 'errorDigest', 'errorSummary', 'errorLength']) {
+    assert.equal(Object.hasOwn(diagnostic, key), true, `cleanupDiagnostic must expose ${key}`);
+  }
+  assert.equal(diagnostic.errorCode, 'EACCES');
+  assert.equal(typeof diagnostic.errorCategory, 'string');
+  assert.match(diagnostic.errorDigest, /^sha256:[0-9a-f]{16}$/);
+  assert.equal(typeof diagnostic.errorSummary, 'string');
+  assert.ok(diagnostic.errorSummary.length > 0 && diagnostic.errorSummary.length <= 240);
+  assert.equal(diagnostic.errorLength, rawErrorMessage.length);
+  assert.doesNotMatch(diagnostic.errorSummary, new RegExp(secret));
+  assert.doesNotMatch(JSON.stringify(diagnostic), new RegExp(secret));
+  assert.doesNotMatch(diagnostic.errorSummary, /cleanup-secret-4f9a8b7c6d5e/);
+
+  assert.ok(warnings.some(row => row.includes('cleanup remains')), JSON.stringify(warnings));
+  assert.doesNotMatch(warnings.join('\n'), new RegExp(secret));
+
+  assert.deepEqual(await recoverInterruptedPromotion(paths), { recovered: false, status: 'none' });
+
+  const next = await writeDurablePromotion({
+    experiment: promotionExperiment(`${experimentId}-next`),
+    paths,
+    packageInspection: { code: { host: HOST_CODE } },
+    canaryWindow: 1,
+  });
+  assert.match(next.pluginName, /^dsh-evolution-promoted-/);
+});
+
+test('live stable cleanup rename failure keeps the stable journal and recovers after retry', async t => {
+  const warnings = [];
+  const { root, paths, experimentId, core, observe } = await liveStableScene('stable-live-cleanup-rename', { warnings });
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const originalRename = fsp.rename;
+  let injected = false;
+  fsp.rename = async function observedRename(from, ...rest) {
+    if (String(from) === paths.promotionStateDir) {
+      injected = true;
+      throw new Error('synthetic live stable cleanup rename failure');
+    }
+    return originalRename.call(this, from, ...rest);
+  };
+  let error;
+  try {
+    await observe();
+  } catch (caught) {
+    error = caught;
+  } finally {
+    fsp.rename = originalRename;
+  }
+
+  assert.equal(injected, true, 'the live stable cleanup must reach rename');
+  assert.ok(error, 'the failed cleanup rename must reject rather than claim stable');
+  assert.match(error.message, /synthetic live stable cleanup rename failure/);
+  assert.notEqual(core.experiments.get(experimentId)?.state, 'stable');
+  assert.equal(await exists(paths.promotionStateDir), true, 'the active state directory is preserved');
+  const journalPath = path.join(paths.promotionStateDir, 'journal.json');
+  assert.equal(await exists(journalPath), true, 'the stable journal is preserved for recovery');
+  assert.equal((await readJournal(paths)).phase, 'stable-committed');
+
+  const recovered = await recoverInterruptedPromotion(paths);
+  assert.equal(recovered.recovered, true);
+  assert.equal(recovered.status, 'committed-cleaned');
+  assert.equal(await exists(paths.promotionStateDir), false, 'retried recovery removes the state directory');
+  assert.equal(await exists(journalPath), false);
+  assert.deepEqual(await recoverInterruptedPromotion(paths), { recovered: false, status: 'none' });
+});

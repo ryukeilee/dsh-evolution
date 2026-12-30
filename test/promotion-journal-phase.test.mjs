@@ -24,6 +24,7 @@ import { EvolutionOrchestrator, classifyPromotionJournal, recoverInterruptedProm
 import { promotionPlan } from './promotion-plan-fixture.mjs';
 import { promotionPaths, unitPromotionRuntime, promotionExperiment, HOST_CODE } from './orchestrator-durability-fixtures.mjs';
 import { collectDiagnostics, runDiagnostics, applyRepairs, resolveEvolutionPaths } from '../lib/diagnostics.js';
+import { ERROR_SUMMARY_MAX } from '../lib/error-boundary.js';
 
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
 
@@ -343,6 +344,8 @@ test('an interrupted committed cleanup never leaves a state directory without jo
     // node:fs/promises is the same object as nodeFs.promises: patch its rm to
     // delete journal.json and then fail, the crash window after the journal
     // disappears but before the recursive removal completes.
+    const secret = 'recovery-cleanup-secret-9a8b7c6d';
+    const rawErrorMessage = `simulated cleanup crash after journal removal password=${secret}`;
     const originalRm = fs.rm;
     let interrupted = false;
     fs.rm = async function observedRm(target, options) {
@@ -353,17 +356,38 @@ test('an interrupted committed cleanup never leaves a state directory without jo
       if (!interrupted && cleanup) {
         interrupted = true;
         await originalRm.call(this, path.join(targetPath, 'journal.json'), { force: true });
-        throw new Error('simulated cleanup crash after journal removal');
+        const failure = new Error(rawErrorMessage);
+        failure.code = 'EACCES';
+        throw failure;
       }
       return originalRm.call(this, target, options);
     };
+    let result;
     try {
-      await recoverInterruptedPromotion(paths).catch(() => {});
+      result = await recoverInterruptedPromotion(paths);
     } finally {
       fs.rm = originalRm;
     }
 
     assert.equal(interrupted, true, `${phase}: cleanup must reach rm`);
+    assert.equal(result.recovered, true, `${phase}: cleanup residue is diagnostic, not a failed recovery`);
+    assert.equal(result.status, 'committed-cleaned');
+    assert.equal(typeof result.cleanupDir, 'string');
+    assert.ok(result.cleanupDir.startsWith(`${paths.promotionStateDir}.cleanup-`), result.cleanupDir);
+    assert.equal(await exists(result.cleanupDir), true, `${phase}: residue is preserved for diagnostics`);
+    const diagnostic = result.cleanupDiagnostic;
+    assert.ok(diagnostic && typeof diagnostic === 'object');
+    for (const key of ['errorCode', 'errorCategory', 'errorDigest', 'errorSummary', 'errorLength']) {
+      assert.equal(Object.hasOwn(diagnostic, key), true, `${phase}: cleanupDiagnostic must expose ${key}`);
+    }
+    assert.equal(diagnostic.errorCode, 'EACCES');
+    assert.equal(typeof diagnostic.errorCategory, 'string');
+    assert.match(diagnostic.errorDigest, /^sha256:[0-9a-f]{16}$/);
+    assert.equal(typeof diagnostic.errorSummary, 'string');
+    assert.ok(diagnostic.errorSummary.length > 0 && diagnostic.errorSummary.length <= ERROR_SUMMARY_MAX);
+    assert.equal(diagnostic.errorLength, rawErrorMessage.length);
+    assert.doesNotMatch(diagnostic.errorSummary, new RegExp(secret));
+    assert.doesNotMatch(JSON.stringify(diagnostic), new RegExp(secret));
     assert.equal(await exists(paths.promotionStateDir), false,
       `${phase}: the live promotion state directory must be gone before cleanup removes its bytes`);
     assert.deepEqual(await recoverInterruptedPromotion(paths), { recovered: false, status: 'none' },
@@ -389,6 +413,8 @@ test('committed cleanup rename failure preserves the journal and retries after r
     }
     assert.equal(await exists(journalFile), true, `${phase}: the journal must survive a failed cleanup rename`);
     assert.equal(await exists(paths.promotionStateDir), true, `${phase}: the live state directory must remain recoverable`);
+    assert.equal(JSON.parse(await fs.readFile(journalFile, 'utf8')).phase, phase, `${phase}: the stable journal keeps its phase`);
+    assert.equal(await exists(path.join(paths.promotionStateDir, 'journal.json')), true);
 
     const recovered = await recoverInterruptedPromotion(paths);
     assert.equal(recovered.recovered, true, `${phase}: retry must recover after the rename failure clears`);
