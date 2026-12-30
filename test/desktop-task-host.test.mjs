@@ -5719,3 +5719,122 @@ test('C: host workload preflight rejects a forbidden descriptor even when reques
   );
   assert.deepEqual(calls, [], 'the host sample path must reject a forbidden target tool before calling it');
 });
+
+test('pendingRequests checks state existence without reading existing state documents', async (t) => {
+  const { home, plan, host, channel } = harness(t);
+  await fsp.mkdir(channel.inbox, { recursive: true });
+  await fsp.mkdir(channel.state, { recursive: true });
+  const writeRequest = async (taskId) => {
+    await fsp.writeFile(path.join(channel.inbox, `${taskId}.json`),
+      `${JSON.stringify(requestFor(taskId, plan.plan), null, 2)}\n`, { mode: 0o600 });
+  };
+
+  const ids = {
+    valid: mintTaskId(),
+    corrupt: mintTaskId(),
+    unknown: mintTaskId(),
+    empty: mintTaskId(),
+    nullValue: mintTaskId(),
+    directory: mintTaskId(),
+    symlink: mintTaskId(),
+    brokenSymlink: mintTaskId(),
+  };
+  for (const taskId of Object.values(ids)) await writeRequest(taskId);
+  const stateFile = (taskId) => path.join(channel.state, `${taskId}.json`);
+  const stateBytes = {
+    valid: `${JSON.stringify(createTaskState({ taskId: ids.valid }), null, 2)}\n`,
+    corrupt: '{not json',
+    unknown: `${JSON.stringify({ ...createTaskState({ taskId: ids.unknown }), schemaVersion: SCHEMA_VERSION + 1 }, null, 2)}\n`,
+    empty: '',
+    nullValue: 'null\n',
+  };
+  for (const [key, bytes] of Object.entries(stateBytes)) {
+    await fsp.writeFile(stateFile(ids[key]), bytes, { mode: 0o600 });
+  }
+  await fsp.mkdir(stateFile(ids.directory));
+  const symlinkTarget = path.join(channel.root, `${ids.symlink}.target.json`);
+  await fsp.writeFile(symlinkTarget, `${JSON.stringify(createTaskState({ taskId: ids.symlink }), null, 2)}\n`, { mode: 0o600 });
+  await fsp.symlink(symlinkTarget, stateFile(ids.symlink));
+  await fsp.symlink(path.join(channel.root, 'missing-state-target.json'), stateFile(ids.brokenSymlink));
+
+  const pendingId = mintTaskId();
+  await writeRequest(pendingId);
+
+  const snapshotState = async (taskId) => {
+    const file = stateFile(taskId);
+    const stat = await fsp.lstat(file);
+    if (stat.isSymbolicLink()) return { type: 'symlink', target: await fsp.readlink(file) };
+    if (stat.isDirectory()) return { type: 'directory' };
+    return { type: 'file', bytes: await fsp.readFile(file, 'utf8') };
+  };
+  const stateTaskIds = Object.values(ids);
+  const before = new Map();
+  for (const taskId of stateTaskIds) before.set(taskId, await snapshotState(taskId));
+
+  const trackedStateFiles = new Set(stateTaskIds.map((taskId) => path.resolve(stateFile(taskId))));
+  const originalReadFile = fsp.readFile;
+  const stateReads = [];
+  fsp.readFile = async function observedReadFile(file, ...args) {
+    if (typeof file === 'string' && trackedStateFiles.has(path.resolve(file))) stateReads.push(path.resolve(file));
+    return originalReadFile.call(this, file, ...args);
+  };
+  let pending;
+  try {
+    pending = await host.internals.pendingRequests();
+  } finally {
+    fsp.readFile = originalReadFile;
+  }
+
+  assert.deepEqual(pending.map((entry) => entry.taskId), [pendingId],
+    'only the task with no state document is pending');
+  assert.deepEqual(stateReads, [],
+    `pendingRequests must not read existing state documents; it read ${stateReads.length} (${[...new Set(stateReads.map((file) => path.basename(file)))].join(', ')})`);
+  for (const taskId of stateTaskIds) {
+    assert.deepEqual(await snapshotState(taskId), before.get(taskId), `state ${path.basename(stateFile(taskId))} must stay untouched`);
+  }
+});
+
+test('pendingRequests falls back to the original state checks when listing state fails with a non-ENOENT error', async (t) => {
+  const { plan, host, channel } = harness(t);
+  await fsp.mkdir(channel.inbox, { recursive: true });
+  await fsp.mkdir(channel.state, { recursive: true });
+  const writeRequest = async (taskId) => {
+    await fsp.writeFile(path.join(channel.inbox, `${taskId}.json`),
+      `${JSON.stringify(requestFor(taskId, plan.plan), null, 2)}\n`, { mode: 0o600 });
+  };
+  const validId = mintTaskId();
+  const corruptId = mintTaskId();
+  const unknownId = mintTaskId();
+  const pendingId = mintTaskId();
+  for (const taskId of [validId, corruptId, unknownId, pendingId]) await writeRequest(taskId);
+  const validBytes = `${JSON.stringify(createTaskState({ taskId: validId }), null, 2)}\n`;
+  const corruptBytes = '{not json';
+  const unknownBytes = `${JSON.stringify({ ...createTaskState({ taskId: unknownId }), protocol: PROTOCOL_VERSION + 1 }, null, 2)}\n`;
+  await fsp.writeFile(path.join(channel.state, `${validId}.json`), validBytes, { mode: 0o600 });
+  await fsp.writeFile(path.join(channel.state, `${corruptId}.json`), corruptBytes, { mode: 0o600 });
+  await fsp.writeFile(path.join(channel.state, `${unknownId}.json`), unknownBytes, { mode: 0o600 });
+
+  const stateDirectory = path.resolve(channel.state);
+  const originalReaddir = fsp.readdir;
+  let stateDirectoryReads = 0;
+  fsp.readdir = async function observedReaddir(directory, ...args) {
+    if (typeof directory === 'string' && path.resolve(directory) === stateDirectory) {
+      stateDirectoryReads += 1;
+      throw Object.assign(new Error('state directory is not readable'), { code: 'EACCES' });
+    }
+    return originalReaddir.call(this, directory, ...args);
+  };
+  let pending;
+  try {
+    pending = await host.internals.pendingRequests();
+  } finally {
+    fsp.readdir = originalReaddir;
+  }
+
+  assert.equal(stateDirectoryReads, 1, 'pendingRequests attempts one state directory listing before falling back');
+  assert.deepEqual(pending.map((entry) => entry.taskId), [pendingId],
+    'the non-ENOENT fallback must preserve the per-task state decisions');
+  assert.equal(await fsp.readFile(path.join(channel.state, `${validId}.json`), 'utf8'), validBytes);
+  assert.equal(await fsp.readFile(path.join(channel.state, `${corruptId}.json`), 'utf8'), corruptBytes);
+  assert.equal(await fsp.readFile(path.join(channel.state, `${unknownId}.json`), 'utf8'), unknownBytes);
+});

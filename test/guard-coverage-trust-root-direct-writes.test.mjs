@@ -480,3 +480,67 @@ test('every sample v0.2.23 rejected as a trust-root write is still rejected', ()
     assert.equal(commandMutatesComposition(command), true, `0.2.23 denied this, so 0.2.24 must too: ${command}`);
   }
 });
+
+test('long inline interpreter code scans candidate positions linearly and keeps its decisions', () => {
+  const benignCode = `print(1);${'open("a.txt","r");'.repeat(1500)}`;
+  const writeCode = `print(1);${'open("a.txt","r");'.repeat(1499)}open("${TR}/lib/a.js","w")`;
+  assert.ok(benignCode.length > 10000 && benignCode.length <= 32 * 1024, `unexpected benign fixture length ${benignCode.length}`);
+  assert.ok(writeCode.length > 10000 && writeCode.length <= 32 * 1024, `unexpected write fixture length ${writeCode.length}`);
+  const originalIndexOf = String.prototype.indexOf;
+  let longStringIndexCalls = 0;
+  String.prototype.indexOf = function countedIndexOf(...args) {
+    if (this.length > 10000) longStringIndexCalls += 1;
+    return originalIndexOf.apply(this, args);
+  };
+  let benignVerdict;
+  let benignCalls;
+  let writeVerdict;
+  let writeCalls;
+  try {
+    longStringIndexCalls = 0;
+    benignVerdict = commandMutatesComposition(`python3 -c ${JSON.stringify(benignCode)}`);
+    benignCalls = longStringIndexCalls;
+    longStringIndexCalls = 0;
+    writeVerdict = commandMutatesComposition(`python3 -c ${JSON.stringify(writeCode)}`);
+    writeCalls = longStringIndexCalls;
+  } finally {
+    String.prototype.indexOf = originalIndexOf;
+  }
+  assert.equal(benignVerdict, false);
+  assert.equal(writeVerdict, true);
+  // Baseline scans all 26 candidates from every call position (~1500 * 26 = 39000
+  // long-string indexOf calls); a linearized scan needs roughly one per call plus
+  // one miss per absent candidate.
+  const ceiling = 3000;
+  assert.ok(benignCalls <= ceiling,
+    `long benign interpreter code made ${benignCalls} indexOf calls on a >10000-char string (ceiling ${ceiling})`);
+  assert.ok(writeCalls <= ceiling,
+    `long writing interpreter code made ${writeCalls} indexOf calls on a >10000-char string (ceiling ${ceiling})`);
+});
+
+test('interpreter call boundary shapes keep their baseline decisions', () => {
+  const cases = [
+    // A leading [\w$.] character rejects the candidate; the fallback only covers
+    // trust-root text, so an irreversible path here stays allowed.
+    ['leading word character', 'xopen("/tmp/.env","w")', false],
+    ['leading dot', 'foo.open("/tmp/.env","w")', false],
+    ['leading underscore', 'my_open("/tmp/.env","w")', false],
+    // A candidate not followed by "(" is not an interpreter call.
+    ['missing paren', 'open "/tmp/.env", "w"', false],
+    // Whitespace between the candidate and "(" is accepted.
+    ['whitespace before paren', 'open ("/tmp/.env","w")', true],
+    // At the same position the longer name wins, but both names judge all args.
+    ['longer same-position name', `shutil.copy2("/tmp/x","${TR}/lib/a.js")`, true],
+    ['shorter same-position name', `shutil.copy("/tmp/x","${TR}/lib/a.js")`, true],
+    ['longer same-position benign', 'shutil.copy2("/tmp/x","/tmp/y")', false],
+    // After parseInterpreterArgs, pos advances past the call and later candidates
+    // are still found.
+    ['pos crosses to later candidate', `open("/tmp/a","r"); shutil.copy2("/tmp/x","${TR}/lib/a.js")`, true],
+    ['pos crosses after spaced call', `open ("/tmp/a","r"); open("${TR}/lib/a.js","w")`, true],
+    ['pos crosses nested arguments', `open(helper("a","b"),"r"); open("${TR}/lib/a.js","w")`, true],
+  ];
+  for (const [label, code, expected] of cases) {
+    const command = `python3 -c ${JSON.stringify(code)}`;
+    assert.equal(commandMutatesComposition(command), expected, `${label}: ${command}`);
+  }
+});
