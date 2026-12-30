@@ -145,6 +145,51 @@ test('an invalid record id is bounded and redacted in the doctor report', async 
   }
 });
 
+test('more than ten invalid records are bounded in evidence while the summary keeps the true count', async (t) => {
+  const env = await home(t);
+  const host = await observedHostOf(env.dshHome);
+  const dataRoot = { dataRoot: env.paths.dataRoot, pluginRoot: env.paths.pluginRoot };
+  assert.equal((await publishSharedRecord(dataRoot, await recordFor(env, host))).status, 'published');
+  const indexPath = path.join(env.paths.dataRoot, 'shared-plugins', 'published.json');
+  const index = JSON.parse(await fs.readFile(indexPath, 'utf8'));
+  const rawSecrets = [];
+  for (let position = 0; position < 15; position += 1) {
+    const secret = position % 2 === 0
+      ? `sk-${'Z'.repeat(300 + position)}`
+      : `token=${'Q'.repeat(300 + position)}`;
+    rawSecrets.push(secret);
+    index.plugins.push({ id: secret, schemaVersion: 1 });
+  }
+  await fs.writeFile(indexPath, `${JSON.stringify(index, null, 2)}\n`);
+
+  const report = await collectDiagnostics({ dshHome: env.dshHome, home: true, probe: { skipComposition: true } });
+  const check = checkOf(report, 'promotion.sharing');
+  assert.equal(check.level, 'blocked', JSON.stringify(check.evidence));
+  assert.equal(check.evidence.invalidRecords.length, 10, 'evidence.invalidRecords must stay bounded to ten rows');
+  assert.match(check.summary, /15 malformed record\(s\)/, 'the summary keeps the true invalid record count');
+  assert.ok(check.evidence.problems.some((problem) => typeof problem?.reason === 'string'
+    && /5 more invalid record\(s\) omitted/.test(problem.reason)),
+    `the omitted count must be reported: ${JSON.stringify(check.evidence.problems)}`);
+
+  const reportText = JSON.stringify(report);
+  for (const secret of rawSecrets) {
+    assert.equal(reportText.includes(secret), false, 'the report must not carry any raw credential-shaped id');
+  }
+  for (const invalid of check.evidence.invalidRecords) {
+    assert.equal(typeof invalid.id, 'string');
+    assert.ok(invalid.id.length > 0 && invalid.id.length <= 120, `invalid id must be bounded, got length ${invalid.id.length}`);
+    assert.match(invalid.id, /\[redacted\]/, 'every projected invalid id must be redacted');
+  }
+  const problemIds = check.evidence.problems
+    .map((problem) => (problem && typeof problem === 'object' ? problem.id : null))
+    .filter((id) => typeof id === 'string');
+  assert.equal(problemIds.length, 10, 'problems must include one id per projected invalid record');
+  for (const id of problemIds) {
+    assert.ok(id.length <= 120, `problem id must be bounded, got length ${id.length}`);
+    assert.match(id, /\[redacted\]/, 'problem ids must be redacted');
+  }
+});
+
 test('an absent index with a still-active consumer mount is degraded, not healthy', async (t) => {
   const env = await home(t);
   const host = await observedHostOf(env.dshHome);

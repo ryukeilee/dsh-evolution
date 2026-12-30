@@ -965,6 +965,10 @@ test('migration manifest with a legacy-source entry missing or carrying an inval
   const variants = [
     { name: 'missing-sha256', entry: (target, bytes) => ({ target, bytes }) },
     { name: 'invalid-sha256', entry: (target, bytes) => ({ target, sha256: 'not-a-sha256', bytes }) },
+    { name: 'number-sha256', entry: (target, bytes) => ({ target, sha256: 42, bytes }) },
+    { name: 'null-sha256', entry: (target, bytes) => ({ target, sha256: null, bytes }) },
+    { name: 'short-sha256', entry: (target, bytes) => ({ target, sha256: 'a'.repeat(63), bytes }) },
+    { name: 'long-sha256', entry: (target, bytes) => ({ target, sha256: 'a'.repeat(65), bytes }) },
   ];
   for (const variant of variants) {
     const fixture = freshHome(`migration-${variant.name}`);
@@ -985,6 +989,7 @@ test('migration manifest with a legacy-source entry missing or carrying an inval
     const report = await collectDiagnostics(baseOptions(fixture.home));
     const check = checkOf(report, 'migration.manifest');
     assert.notEqual(check.level, 'ok', `${variant.name}: unverified evidence cannot be reported ok: ${check.summary}`);
+    assert.equal(check.level, 'blocked', `${variant.name}: a non-string, null or wrong-length sha256 must block: ${check.summary}`);
     assert.ok(['blocked', 'degraded'].includes(check.level), `${variant.name}: unexpected level ${check.level}`);
     const problemText = check.evidence.problems.join(' ');
     assert.match(problemText, /sha256/i, `${variant.name}: problems must name the missing or invalid sha256: ${problemText}`);

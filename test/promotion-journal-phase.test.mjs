@@ -20,8 +20,9 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-import { EvolutionOrchestrator, classifyPromotionJournal, recoverInterruptedPromotion, persistEvidenceSnapshot } from '../lib/orchestrator.js';
+import { EvolutionOrchestrator, classifyPromotionJournal, recoverInterruptedPromotion, persistEvidenceSnapshot, writeDurablePromotion } from '../lib/orchestrator.js';
 import { promotionPlan } from './promotion-plan-fixture.mjs';
+import { promotionPaths, unitPromotionRuntime, promotionExperiment, HOST_CODE } from './orchestrator-durability-fixtures.mjs';
 import { collectDiagnostics, runDiagnostics, applyRepairs, resolveEvolutionPaths } from '../lib/diagnostics.js';
 
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
@@ -368,4 +369,56 @@ test('an interrupted committed cleanup never leaves a state directory without jo
     assert.deepEqual(await recoverInterruptedPromotion(paths), { recovered: false, status: 'none' },
       `${phase}: a second recovery must see no transaction, not an unclassifiable orphan directory`);
   }
+});
+
+test('committed cleanup rename failure preserves the journal and retries after rename recovers', async (t) => {
+  for (const [index, phase] of ['stable-committed', 'committed'].entries()) {
+    const { paths } = await fixture(t, `cleanup-rename-${index}`);
+    const journalFile = await writePhaseJournal(paths, phase, index);
+    const originalRename = fs.rename;
+    fs.rename = async function failingCleanupRename(oldPath, ...rest) {
+      if (String(oldPath) === paths.promotionStateDir) {
+        throw new Error('synthetic cleanup rename failure');
+      }
+      return originalRename.call(this, oldPath, ...rest);
+    };
+    try {
+      await assert.rejects(recoverInterruptedPromotion(paths), /synthetic cleanup rename failure/);
+    } finally {
+      fs.rename = originalRename;
+    }
+    assert.equal(await exists(journalFile), true, `${phase}: the journal must survive a failed cleanup rename`);
+    assert.equal(await exists(paths.promotionStateDir), true, `${phase}: the live state directory must remain recoverable`);
+
+    const recovered = await recoverInterruptedPromotion(paths);
+    assert.equal(recovered.recovered, true, `${phase}: retry must recover after the rename failure clears`);
+    assert.equal(recovered.status, 'committed-cleaned');
+    assert.equal(await exists(paths.promotionStateDir), false, `${phase}: the retried cleanup removes the state directory`);
+  }
+});
+
+test('a residual sibling cleanup directory does not block recovery or a later promotion', async (t) => {
+  const root = await scratch(t, 'cleanup-residue');
+  const paths = promotionPaths(root);
+  paths.promotionRuntime = unitPromotionRuntime();
+  await fs.writeFile(paths.compositionPath, '[]\n');
+  await fs.mkdir(paths.promotionStateDir, { recursive: true, mode: 0o700 });
+  await writePhaseJournal(paths, 'committed', 9);
+  const residue = `${paths.promotionStateDir}.cleanup-99999-residue`;
+  await fs.mkdir(residue, { recursive: true });
+  await fs.writeFile(path.join(residue, 'journal.json'), '{"phase":"stale"}\n');
+
+  const recovered = await recoverInterruptedPromotion(paths);
+  assert.equal(recovered.recovered, true);
+  assert.equal(recovered.status, 'committed-cleaned');
+  assert.equal(await exists(paths.promotionStateDir), false);
+  assert.equal(await exists(residue), true, 'cleanup residue is diagnostic, not an active transaction');
+
+  const durable = await writeDurablePromotion({
+    experiment: promotionExperiment('exp-after-cleanup-residue'),
+    paths,
+    packageInspection: { code: { host: HOST_CODE } },
+  });
+  assert.match(durable.pluginName, /^dsh-evolution-promoted-/);
+  assert.equal(await exists(residue), true, 'the residual cleanup directory does not interfere with a later promotion');
 });

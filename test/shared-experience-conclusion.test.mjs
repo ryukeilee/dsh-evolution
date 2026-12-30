@@ -180,6 +180,9 @@ test('pathological applicability versions keep the strategy parseable and the co
   const parsed = parseConclusionStrategy(record.strategy);
   assert.ok(parsed, 'a stored conclusion strategy must stay parseable JSON');
   assert.equal(parsed.fingerprint, FINGERPRINT);
+  assert.notEqual(parsed.dsh, pathological.dsh, 'the pathological version is normalized instead of overflowing');
+  assert.match(parsed.dsh, /#[a-f0-9]{16}$/, 'normalization carries a digest suffix');
+  assert.equal(found.matches[0].sameApplicability, true, 'the normalized version still matches on read');
 
   // A normal short-version conclusion keeps its full applicability verbatim.
   store.recordConclusion(conclude({
@@ -195,6 +198,52 @@ test('pathological applicability versions keep the strategy parseable and the co
   assert.equal(shortParsed.dsh, VERSIONS.dsh);
   assert.equal(shortParsed.cordis, VERSIONS.cordis);
   assert.equal(shortParsed.evolution, VERSIONS.evolution);
+});
+
+test('a 16-character fingerprint leaves room for 64-character versions without normalizing them', (t) => {
+  const store = open(t);
+  // Each version is 64 characters. With a 16-character fingerprint the complete
+  // six-key strategy JSON is about 351 characters, inside the 360-character
+  // dimension bound, so it must be stored verbatim instead of being normalized
+  // against a worst-case 32-character fingerprint.
+  const v = '\\'.repeat(17) + 'a'.repeat(47);
+  assert.equal(v.length, 64);
+  const applicability = { dsh: v, cordis: v, evolution: v };
+  const strategyFingerprint = '0123456789abcdef';
+  const input = conclude({
+    experimentId: 'exp-exact-boundary-versions',
+    strategy: 'a',
+    strategyFingerprint,
+    decision: 'adopted',
+    applicability,
+    occurredAt: at(10),
+  });
+  const result = store.recordConclusion(input, ORIGIN);
+  assert.equal(result.committed, true);
+  assert.equal(result.duplicate, false);
+
+  const records = store.discover({ window: 500 }).records;
+  assert.equal(records.length, 1);
+  const record = records[0];
+  assert.ok(record.strategy.length <= 360, `strategy JSON exceeded 360 characters (${record.strategy.length})`);
+  const parsed = parseConclusionStrategy(record.strategy);
+  assert.ok(parsed, 'a stored conclusion strategy must stay parseable JSON');
+  assert.equal(parsed.dsh, v, 'dsh version must survive byte-for-byte');
+  assert.equal(parsed.cordis, v, 'cordis version must survive byte-for-byte');
+  assert.equal(parsed.evolution, v, 'evolution version must survive byte-for-byte');
+  assert.equal(parsed.fingerprint, strategyFingerprint);
+
+  const found = store.findConclusions({ target: TARGET, applicability, strategyFingerprint });
+  assert.equal(found.matches.length, 1);
+  assert.equal(found.matches[0].sameApplicability, true);
+  assert.equal(found.matches[0].decision, 'adopted');
+  assert.equal(found.matches[0].applicability.dsh, v);
+  assert.equal(found.matches[0].applicability.cordis, v);
+  assert.equal(found.matches[0].applicability.evolution, v);
+
+  const replay = store.recordConclusion(input, ORIGIN);
+  assert.equal(replay.duplicate, true, 'the same conclusion replays as the same knowledge identity');
+  assert.equal(replay.knowledgeKey, result.knowledgeKey);
 });
 
 test('a later neutral write cannot erase an older substantive adoption regardless of write order', (t) => {
