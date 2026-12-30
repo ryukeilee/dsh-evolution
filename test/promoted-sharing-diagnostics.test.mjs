@@ -701,3 +701,116 @@ test('a null activation row is dropped while a valid active row is kept', async 
   assert.equal(review.consumers.acp.rowCount, 1);
   assert.equal(review.consumers.acp.rows[0].id, pluginId);
 });
+
+test('duplicate consumer rows keep first-row lookup and attach mismatch detail to inactive rows', async (t) => {
+  const env = await home(t);
+  const recordHost = { ...SYNTHETIC_HOST, dsh: '0.2.2-rc.5' };
+  const consumerHost = { ...SYNTHETIC_HOST, profile: 'acp', dsh: '0.2.2-rc.1' };
+  const dataRoot = { dataRoot: env.paths.dataRoot, pluginRoot: env.paths.pluginRoot };
+  const published = await publishSharedRecord(dataRoot, await recordFor(env, recordHost));
+  assert.equal(published.status, 'published');
+  const index = JSON.parse(await fs.readFile(path.join(env.paths.dataRoot, 'shared-plugins', 'published.json'), 'utf8'));
+  await writeConsumerState({ dataRoot: env.paths.dataRoot }, 'acp', consumerStateDocument({
+    profile: 'acp', host: consumerHost, indexUpdatedAt: index.updatedAt, compositionPath: null,
+    plugins: [
+      { id: pluginId, status: 'skipped-incompatible', reason: 'first-wins-row' },
+      { id: pluginId, status: 'active', reason: null },
+    ],
+  }));
+
+  const report = await collectDiagnostics({ dshHome: env.dshHome, home: true, probe: { skipComposition: true } });
+  const check = checkOf(report, 'promotion.sharing');
+  assert.equal(check.level, 'degraded');
+  const recordEntry = check.evidence.records.find((entry) => entry.id === pluginId);
+  assert.equal(recordEntry.hostCompatibleByProfile.acp.status, 'pending-revalidation',
+    'the first duplicate row (skipped-incompatible) decides record compatibility');
+  assert.equal(recordEntry.hostCompatibleByProfile.acp.reason, 'host-version-mismatch');
+  assert.equal(check.evidence.hostMismatches.length, 1);
+  const mismatch = check.evidence.hostMismatches[0];
+  assert.equal(mismatch.profile, 'acp');
+  assert.equal(mismatch.recordId, pluginId);
+  assert.equal(mismatch.reason, 'host-version-mismatch');
+  assert.equal(mismatch.consumerHost.dsh, '0.2.2-rc.1');
+  assert.equal(mismatch.verifiedHost.dsh, '0.2.2-rc.5');
+  const inactive = check.evidence.inactiveConsumers.find((row) => row.profile === 'acp' && row.id === pluginId);
+  assert.ok(inactive, 'the first duplicate row stays an inactive consumer');
+  assert.equal(inactive.status, 'skipped-incompatible');
+  assert.equal(inactive.reason, 'first-wins-row');
+  assert.equal(inactive.hostCompatible, false);
+  assert.equal(inactive.consumerHost.dsh, '0.2.2-rc.1');
+  assert.equal(inactive.verifiedHost.dsh, '0.2.2-rc.5');
+  assert.deepEqual(check.evidence.consumers.acp.active, [pluginId],
+    'the later duplicate active row still reports its own active status');
+  assert.deepEqual(check.evidence.consumers.acp.plugins, [
+    { id: pluginId, status: 'skipped-incompatible', reason: 'first-wins-row' },
+    { id: pluginId, status: 'active', reason: null },
+  ]);
+});
+
+test('sharing diagnosis indexes records and consumer rows instead of quadratic find scans', async (t) => {
+  const env = await home(t);
+  const count = 101;
+  const recordHost = { ...SYNTHETIC_HOST, dsh: '0.2.2-rc.5' };
+  const consumerHost = { ...SYNTHETIC_HOST, dsh: '0.2.2-rc.1' };
+  const sourceSha256 = HEX(env.source);
+  const records = [];
+  for (let i = 1; i <= count; i += 1) {
+    const suffix = i.toString(16).padStart(12, '0');
+    const id = `evolution-promoted-${suffix}`;
+    const pluginName = `dsh-${id}`;
+    const dir = path.join(env.paths.pluginRoot, pluginName);
+    await fs.mkdir(path.join(dir, 'lib'), { recursive: true });
+    const modulePath = path.join(dir, 'lib', 'index.js');
+    const manifest = `${JSON.stringify({ name: pluginName, version: '0.1.0', type: 'module', main: 'lib/index.js' })}\n`;
+    await fs.writeFile(modulePath, env.source);
+    await fs.writeFile(path.join(dir, 'package.json'), manifest);
+    records.push({
+      id, schemaVersion: 1, experimentId: `exp-bulk-${suffix}`, pluginName,
+      moduleUrl: pathToFileURL(modulePath).href, entry: 'lib/index.js',
+      sourceSha256, manifestSha256: HEX(manifest),
+      publisherProfile: 'desktop', approvedProfiles: ['acp', 'web'],
+      stable: {
+        committedAt: '2026-01-02T00:00:00.000Z', promotionTimestamp: '2026-01-01T00:00:00.000Z',
+        decision: 'benefit', canary: { healthObservationWindow: 2, observations: 2, startupVerified: true },
+      },
+      requiredServices: ['tools'], serviceMembers: {},
+      requiredCapabilities: ['fiberLifecycle', 'fiberAwait', 'include', 'toolsRegistry'],
+      hostOnly: true, host: recordHost, revalidation: [], publishedAt: '2026-01-02T00:00:00.000Z',
+    });
+  }
+  const updatedAt = '2026-01-02T00:00:00.000Z';
+  await fs.mkdir(path.join(env.paths.dataRoot, 'shared-plugins'), { recursive: true, mode: 0o700 });
+  await fs.writeFile(path.join(env.paths.dataRoot, 'shared-plugins', 'published.json'),
+    `${JSON.stringify({ schemaVersion: 1, kind: 'dsh-evolution-shared-plugins', updatedAt, plugins: records }, null, 2)}\n`);
+  for (const profile of ['acp', 'web']) {
+    await writeConsumerState({ dataRoot: env.paths.dataRoot }, profile, consumerStateDocument({
+      profile, host: { ...consumerHost, profile }, indexUpdatedAt: updatedAt, compositionPath: null,
+      plugins: records.map((record) => ({ id: record.id, status: 'skipped-incompatible', reason: 'host-version-mismatch' })),
+    }));
+  }
+
+  const originalFind = Array.prototype.find;
+  let largeFindCalls = 0;
+  Array.prototype.find = function countedFind(callback, thisArg) {
+    if (this.length >= 100) largeFindCalls += 1;
+    return originalFind.call(this, callback, thisArg);
+  };
+  let check;
+  try {
+    const report = await collectDiagnostics({ dshHome: env.dshHome, home: true, probe: { skipComposition: true } });
+    check = checkOf(report, 'promotion.sharing');
+  } finally {
+    Array.prototype.find = originalFind;
+  }
+
+  assert.equal(check.level, 'degraded');
+  assert.equal(check.evidence.records.length, count);
+  assert.equal(check.evidence.records.every((entry) => entry.source === 'verified'), true);
+  assert.equal(check.evidence.hostMismatches.length, count * 2);
+  assert.equal(check.evidence.hostMismatches.every((entry) => entry.reason === 'host-version-mismatch'), true);
+  assert.equal(check.evidence.inactiveConsumers.length, count * 2);
+  assert.equal(check.evidence.inactiveConsumers.every((row) => row.hostCompatible === false
+    && row.consumerHost?.dsh === '0.2.2-rc.1' && row.verifiedHost?.dsh === '0.2.2-rc.5'), true);
+  assert.equal(largeFindCalls, 0,
+    `diagnoseSharing must not call find() on arrays of length >= 100; observed ${largeFindCalls} call(s)`);
+});

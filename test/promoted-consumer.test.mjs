@@ -2240,3 +2240,91 @@ test('a session that loses its context after a successful mount publishes nothin
   await env.live.dispose();
 });
 
+
+test('normal consumer startup does not linearly scan decisions by object identity', async (t) => {
+  const { dataRoot, createRecord, writeIndex, readComposition } = await fixture(t);
+  const count = 32;
+  const createdRecords = [];
+  for (let index = 0; index < count; index += 1) {
+    createdRecords.push(await createRecord({ toolName: `bulk_normal_tool_${index}` }));
+  }
+  await writeIndex(createdRecords.map((entry) => entry.record));
+  const ctx = await boot();
+  const mountInclude = async (_mountCtx, config) => fakeIncludeAdapter(config, { fiberFor: () => fakeFiber() });
+  const originalFind = Array.prototype.find;
+  let decisionScans = 0;
+  Array.prototype.find = function countedFind(callback, thisArg) {
+    if (this.length >= 16 && this[0] && typeof this[0] === 'object'
+      && Object.hasOwn(this[0], 'record') && Object.hasOwn(this[0], 'decision')) {
+      decisionScans += 1;
+    }
+    return originalFind.call(this, callback, thisArg);
+  };
+  let session;
+  try {
+    session = await mountSession(ctx, dataRoot, { mountInclude });
+  } finally {
+    Array.prototype.find = originalFind;
+  }
+  assert.equal(decisionScans, 0,
+    `a normal start with no failures must not scan the decisions array with find(); observed ${decisionScans} call(s)`);
+  assert.equal(session.rows.length, count);
+  assert.equal(session.rows.every((row) => row.status === 'active' && row.reason === null), true);
+  assert.equal(session.mounted.size, count);
+  assert.deepEqual(
+    (await readComposition('acp')).map((row) => row.id).sort(),
+    createdRecords.map((entry) => `shared-${entry.record.id}`).sort(),
+  );
+  await session.dispose();
+});
+
+test('a failed replacement still restores its predecessor without scanning decisions by object identity', async (t) => {
+  const { dataRoot, createRecord, writeIndex, readComposition } = await fixture(t);
+  const predecessor = await createRecord({ toolName: 'bulk_predecessor_tool' });
+  const broken = await createRecord({
+    toolName: 'bulk_broken_tool', inject: [], requiredServices: [],
+    source: "export const name = 'bulk-broken';\nexport function apply() { throw new Error('broken'); }\n",
+  });
+  const siblings = [];
+  for (let index = 0; index < 18; index += 1) {
+    siblings.push(await createRecord({ toolName: `bulk_sibling_tool_${index}` }));
+  }
+  await writeIndex([
+    { ...predecessor.record, supersededBy: { acp: supersedeMarker(broken.record) } },
+    broken.record,
+    ...siblings.map((entry) => entry.record),
+  ]);
+  const ctx = await boot();
+  const mountInclude = async (_mountCtx, config) => fakeIncludeAdapter(config, {
+    fiberFor: (rowId) => (rowId === `shared-${broken.record.id}` ? fakeFiber({ failApply: true }) : fakeFiber()),
+  });
+  const originalFind = Array.prototype.find;
+  let decisionScans = 0;
+  Array.prototype.find = function countedFind(callback, thisArg) {
+    if (this.length >= 16 && this[0] && typeof this[0] === 'object'
+      && Object.hasOwn(this[0], 'record') && Object.hasOwn(this[0], 'decision')) {
+      decisionScans += 1;
+    }
+    return originalFind.call(this, callback, thisArg);
+  };
+  let session;
+  try {
+    session = await mountSession(ctx, dataRoot, { mountInclude });
+  } finally {
+    Array.prototype.find = originalFind;
+  }
+  assert.equal(decisionScans, 0,
+    `the fallback path must index decisions once by identity; observed ${decisionScans} find() scan(s)`);
+  const rows = new Map(session.rows.map((row) => [row.id, row]));
+  assert.equal(rows.get(broken.record.id).status, 'failed');
+  assert.equal(rows.get(broken.record.id).reason, 'plugin-apply-failed');
+  assert.equal(rows.get(predecessor.record.id).status, 'active', 'the predecessor is restored in the same start');
+  assert.ok(session.mounted.has(predecessor.record.id));
+  for (const sibling of siblings) {
+    assert.equal(rows.get(sibling.record.id).status, 'active');
+    assert.ok(session.mounted.has(sibling.record.id));
+  }
+  const compositionIds = (await readComposition('acp')).map((row) => row.id).sort();
+  assert.deepEqual(compositionIds, [predecessor, ...siblings].map((entry) => `shared-${entry.record.id}`).sort());
+  await session.dispose();
+});
