@@ -1415,7 +1415,7 @@ test('recall: metric getters cannot escape the projection and the cap is key-ord
   const reverse = finalizeExperienceRecall(INPUT, [{
     source: 'knowledge', considered: 1, scanned: 1, records: [{ ...base, key: 'knowledge:many-reverse', metrics: manyMetrics([...keys].reverse()) }],
   }], {});
-  assert.deepEqual(Object.keys(forward.failures[0].metrics), ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6']);
+  assert.deepEqual(Object.keys(forward.failures[0].metrics), ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7']);
   assert.deepEqual(forward.failures[0].metrics, reverse.failures[0].metrics);
 });
 
