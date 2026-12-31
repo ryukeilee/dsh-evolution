@@ -152,6 +152,200 @@ test('discover is bounded and keeps a conclusion strategy parseable', (t) => {
   assert.equal(windowed.records.length, 1);
 });
 
+test('pathological applicability versions keep the strategy parseable and the conclusion findable', (t) => {
+  const store = open(t);
+  // Each version is exactly 64 characters inside the allowed version bound,
+  // but JSON-escaping three of them made the serialized strategy exceed the
+  // 360-character dimension bound and knowledge.js truncated it into non-JSON.
+  const pathological = {
+    dsh: '\\'.repeat(64),
+    cordis: '\\'.repeat(64),
+    evolution: '\\'.repeat(64),
+  };
+  const result = store.recordConclusion(conclude({
+    experimentId: 'exp-pathological-versions',
+    applicability: pathological,
+    occurredAt: at(8),
+  }), ORIGIN);
+  assert.equal(result.committed, true);
+  const found = store.findConclusions({
+    target: TARGET,
+    applicability: pathological,
+    strategyFingerprint: FINGERPRINT,
+  });
+  assert.ok(found.matches.length >= 1, 'a recorded conclusion must remain findable under the same versions');
+  assert.equal(found.matches[0].decision, 'adopted');
+  const [record] = store.discover({ window: 500 }).records;
+  assert.ok(record.strategy.length <= 360, `strategy JSON exceeded 360 characters (${record.strategy.length})`);
+  const parsed = parseConclusionStrategy(record.strategy);
+  assert.ok(parsed, 'a stored conclusion strategy must stay parseable JSON');
+  assert.equal(parsed.fingerprint, FINGERPRINT);
+  assert.notEqual(parsed.dsh, pathological.dsh, 'the pathological version is normalized instead of overflowing');
+  assert.match(parsed.dsh, /#[a-f0-9]{16}$/, 'normalization carries a digest suffix');
+  assert.equal(found.matches[0].sameApplicability, true, 'the normalized version still matches on read');
+
+  // A normal short-version conclusion keeps its full applicability verbatim.
+  store.recordConclusion(conclude({
+    experimentId: 'exp-short-versions',
+    strategy: 'short version strategy',
+    strategyFingerprint: '1111111111111111',
+    occurredAt: at(9),
+  }), ORIGIN);
+  const shortRecord = store.discover({ window: 500 }).records
+    .find((row) => parseConclusionStrategy(row.strategy)?.fingerprint === '1111111111111111');
+  assert.ok(shortRecord);
+  const shortParsed = parseConclusionStrategy(shortRecord.strategy);
+  assert.equal(shortParsed.dsh, VERSIONS.dsh);
+  assert.equal(shortParsed.cordis, VERSIONS.cordis);
+  assert.equal(shortParsed.evolution, VERSIONS.evolution);
+});
+
+test('a 16-character fingerprint leaves room for 64-character versions without normalizing them', (t) => {
+  const store = open(t);
+  // Each version is 64 characters. With a 16-character fingerprint the complete
+  // six-key strategy JSON is about 351 characters, inside the 360-character
+  // dimension bound, so it must be stored verbatim instead of being normalized
+  // against a worst-case 32-character fingerprint.
+  const v = '\\'.repeat(17) + 'a'.repeat(47);
+  assert.equal(v.length, 64);
+  const applicability = { dsh: v, cordis: v, evolution: v };
+  const strategyFingerprint = '0123456789abcdef';
+  const input = conclude({
+    experimentId: 'exp-exact-boundary-versions',
+    strategy: 'a',
+    strategyFingerprint,
+    decision: 'adopted',
+    applicability,
+    occurredAt: at(10),
+  });
+  const result = store.recordConclusion(input, ORIGIN);
+  assert.equal(result.committed, true);
+  assert.equal(result.duplicate, false);
+
+  const records = store.discover({ window: 500 }).records;
+  assert.equal(records.length, 1);
+  const record = records[0];
+  assert.ok(record.strategy.length <= 360, `strategy JSON exceeded 360 characters (${record.strategy.length})`);
+  const parsed = parseConclusionStrategy(record.strategy);
+  assert.ok(parsed, 'a stored conclusion strategy must stay parseable JSON');
+  assert.equal(parsed.dsh, v, 'dsh version must survive byte-for-byte');
+  assert.equal(parsed.cordis, v, 'cordis version must survive byte-for-byte');
+  assert.equal(parsed.evolution, v, 'evolution version must survive byte-for-byte');
+  assert.equal(parsed.fingerprint, strategyFingerprint);
+
+  const found = store.findConclusions({ target: TARGET, applicability, strategyFingerprint });
+  assert.equal(found.matches.length, 1);
+  assert.equal(found.matches[0].sameApplicability, true);
+  assert.equal(found.matches[0].decision, 'adopted');
+  assert.equal(found.matches[0].applicability.dsh, v);
+  assert.equal(found.matches[0].applicability.cordis, v);
+  assert.equal(found.matches[0].applicability.evolution, v);
+
+  const replay = store.recordConclusion(input, ORIGIN);
+  assert.equal(replay.duplicate, true, 'the same conclusion replays as the same knowledge identity');
+  assert.equal(replay.knowledgeKey, result.knowledgeKey);
+});
+
+test('a later neutral write cannot erase an older substantive adoption regardless of write order', (t) => {
+  const identity = {
+    target: TARGET,
+    strategy: 'prewarm cache',
+    strategyFingerprint: FINGERPRINT,
+    rootCause: 'cache warms before dependencies',
+    applicability: VERSIONS,
+  };
+  // Neutral newer fact written first, then the older substantive adoption
+  // backfilled afterwards. Effective verdict must be order-independent.
+  const backfilled = open(t);
+  backfilled.recordConclusion(conclude({
+    ...identity,
+    experimentId: 'exp-neutral-newer',
+    decision: 'insufficient-evidence',
+    occurredAt: '2026-01-02T00:00:00.000Z',
+  }), ORIGIN);
+  backfilled.recordConclusion(conclude({
+    ...identity,
+    experimentId: 'exp-adopted-older',
+    decision: 'adopted',
+    occurredAt: '2026-01-01T00:00:00.000Z',
+  }), ORIGIN);
+  const foundBackfilled = backfilled.findConclusions({
+    target: TARGET,
+    applicability: VERSIONS,
+    strategyFingerprint: FINGERPRINT,
+  });
+  assert.equal(foundBackfilled.matches.length, 1);
+  assert.equal(foundBackfilled.matches[0].decision, 'adopted');
+
+  // The ordinary chronological order still returns the adoption.
+  const chronological = open(t);
+  chronological.recordConclusion(conclude({
+    ...identity,
+    experimentId: 'exp-adopted-older-2',
+    decision: 'adopted',
+    occurredAt: '2026-01-01T00:00:00.000Z',
+  }), ORIGIN);
+  chronological.recordConclusion(conclude({
+    ...identity,
+    experimentId: 'exp-neutral-newer-2',
+    decision: 'insufficient-evidence',
+    occurredAt: '2026-01-02T00:00:00.000Z',
+  }), ORIGIN);
+  const foundChronological = chronological.findConclusions({
+    target: TARGET,
+    applicability: VERSIONS,
+    strategyFingerprint: FINGERPRINT,
+  });
+  assert.equal(foundChronological.matches[0].decision, 'adopted');
+
+  // A substantive verdict that is actually newer still supersedes an older
+  // adoption (no regression of the existing precedence rule).
+  const superseded = open(t);
+  superseded.recordConclusion(conclude({
+    ...identity,
+    experimentId: 'exp-adopted-oldest',
+    decision: 'adopted',
+    occurredAt: '2026-01-01T00:00:00.000Z',
+  }), ORIGIN);
+  superseded.recordConclusion(conclude({
+    ...identity,
+    experimentId: 'exp-regression-newest',
+    decision: 'regression',
+    occurredAt: '2026-01-03T00:00:00.000Z',
+  }), ORIGIN);
+  assert.equal(superseded.findConclusions({
+    target: TARGET,
+    applicability: VERSIONS,
+    strategyFingerprint: FINGERPRINT,
+  }).matches[0].decision, 'regression');
+});
+
+test('all eight recorded conclusion metrics survive discovery projection', (t) => {
+  const store = open(t);
+  const metrics = {
+    successRateDelta: 0.25,
+    errorsDelta: -2,
+    failuresDelta: -1,
+    turnsDelta: -3,
+    toolCallsDelta: -4,
+    tokensDelta: -500,
+    durationMsDelta: -1200,
+    correctDelta: 1,
+  };
+  store.recordConclusion(conclude({
+    experimentId: 'exp-eight-metrics',
+    metrics,
+    occurredAt: at(10),
+  }), ORIGIN);
+  const [record] = store.discover({ window: 500 }).records;
+  const keys = Object.keys(record.metrics);
+  for (const name of Object.keys(metrics)) {
+    const projected = name.toLowerCase();
+    assert.ok(Object.hasOwn(record.metrics, projected),
+      `${projected} must not be dropped by the projection cap (got ${keys.join(', ')})`);
+  }
+});
+
 test('hostile and oversized conclusion text is cleaned and bounded', (t) => {
   const store = open(t);
   const result = store.recordConclusion(conclude({

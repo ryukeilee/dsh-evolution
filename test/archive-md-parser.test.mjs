@@ -456,4 +456,175 @@ await test('archive() and writeDurablePromotion use the same lossless proposal m
   assert(isDeepStrictEqual(promoted.proposal, TRICKY_PROPOSAL), `writeDurablePromotion round-trips the proposal (got ${JSON.stringify(promoted.proposal)})`);
 });
 
+await test('archive(): canary observations render a Canary section and read back as canary evidence', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evo-archive-canary-'));
+  registerCleanup(root);
+  const core = new mod.EvolutionOrchestrator(orchestratorContext(), {
+    presetDir: root,
+    startupDrift: false,
+    eventBridge: { emit: () => ({}) },
+    eventBridgePath: path.join(root, 'events.jsonl'),
+    eventBridgeKey: 'k'.repeat(32),
+    driftStatePath: path.join(root, 'drift.json'),
+    memoryPath: path.join(root, 'memory.json'),
+  });
+  fs.mkdirSync(core.paths.archiveDir, { recursive: true });
+  const canary = {
+    promotionTimestamp: '2026-01-01T00:00:00.000Z',
+    healthObservationWindow: 2,
+    startupVerified: true,
+    observations: [
+      { barrierId: 'window:1', startupVerified: true, at: '2026-01-01T00:00:01.000Z', metrics: { latencyMs: 12 } },
+    ],
+  };
+  const record = {
+    id: 'exp-archive-canary',
+    ownerId: 'owner-a',
+    state: 'stable',
+    runtimeRecovered: true,
+    proposal: {
+      owner: 'owner-a', why: 'keep the canary evidence', target: 'plugin:canary',
+      impactScope: ['test'], successMetrics: ['m'], createdAt: '2026-01-01T00:00:00.000Z',
+    },
+    observations: [],
+    latestObservation: {},
+    canary,
+  };
+  await core.archive(record, 'stable-commit');
+  const text = fs.readFileSync(path.join(core.paths.archiveDir, `${record.id}.md`), 'utf8');
+  assert(text.includes('## Canary'), 'the archive renders a Canary section');
+  assert(text.includes('window:1'), 'the canary observation is rendered');
+
+  const parsed = await mod.readArchiveMdEvidence(core.paths.archiveDir, record.id);
+  assert(parsed, 'the archive parses');
+  assert(parsed.canary && Array.isArray(parsed.canary.observations),
+    `canary evidence must be read back (got ${JSON.stringify(parsed.canary)})`);
+  assert(isDeepStrictEqual(parsed.canary.observations, canary.observations), 'the canary observations round-trip');
+});
+
+await test('archive(): a record without canary keeps no Canary section and no fabricated canary evidence', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evo-archive-no-canary-'));
+  registerCleanup(root);
+  const core = new mod.EvolutionOrchestrator(orchestratorContext(), {
+    presetDir: root,
+    startupDrift: false,
+    eventBridge: { emit: () => ({}) },
+    eventBridgePath: path.join(root, 'events.jsonl'),
+    eventBridgeKey: 'k'.repeat(32),
+    driftStatePath: path.join(root, 'drift.json'),
+    memoryPath: path.join(root, 'memory.json'),
+  });
+  fs.mkdirSync(core.paths.archiveDir, { recursive: true });
+  const record = {
+    id: 'exp-archive-no-canary',
+    ownerId: 'owner-a',
+    state: 'measured',
+    runtimeRecovered: false,
+    proposal: {
+      owner: 'owner-a', why: 'no canary yet', target: 'plugin:no-canary',
+      impactScope: ['test'], successMetrics: ['m'], createdAt: '2026-01-01T00:00:00.000Z',
+    },
+    observations: [],
+    latestObservation: {},
+  };
+  await core.archive(record, 'measured');
+  const text = fs.readFileSync(path.join(core.paths.archiveDir, `${record.id}.md`), 'utf8');
+  assert(text.includes('## Canary') === false, 'no Canary section is rendered without canary observations');
+  const parsed = await mod.readArchiveMdEvidence(core.paths.archiveDir, record.id);
+  assert(parsed, 'the archive parses');
+  assert((parsed.canary ?? null) === null, 'no canary evidence is fabricated');
+});
+
+await test('archive(): Canary section matches renderExperimentArchive and replay restores it from the md after sidecar deletion', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evo-archive-canary-replay-'));
+  registerCleanup(root);
+  const core = new mod.EvolutionOrchestrator(orchestratorContext(), {
+    presetDir: root,
+    startupDrift: false,
+    eventBridge: { emit: () => ({}) },
+    eventBridgePath: path.join(root, 'events.jsonl'),
+    eventBridgeKey: 'k'.repeat(32),
+    driftStatePath: path.join(root, 'drift.json'),
+    memoryPath: path.join(root, 'memory.json'),
+  });
+  fs.mkdirSync(core.paths.archiveDir, { recursive: true });
+  const canary = {
+    promotionTimestamp: '2026-02-01T00:00:00.000Z',
+    healthObservationWindow: 2,
+    startupVerified: true,
+    observations: [
+      { barrierId: 'window:1', startupVerified: true, at: '2026-02-01T00:00:01.000Z', metrics: { latencyMs: 12 } },
+      { barrierId: 'window:2', startupVerified: true, at: '2026-02-01T00:00:02.000Z', metrics: { latencyMs: 11 } },
+    ],
+  };
+  const record = {
+    id: 'exp-archive-canary-replay',
+    ownerId: 'owner-a',
+    state: 'stable',
+    runtimeRecovered: true,
+    proposal: {
+      owner: 'owner-a', why: 'restore canary from markdown', target: 'plugin:canary-replay',
+      impactScope: ['test'], successMetrics: ['m'], createdAt: '2026-02-01T00:00:00.000Z',
+    },
+    observations: [],
+    latestObservation: {},
+    recoveryProof: { status: 'recovered' },
+    canary,
+  };
+  await core.archive(record, 'stable-commit');
+  const archivePath = path.join(core.paths.archiveDir, `${record.id}.md`);
+  const archiveText = fs.readFileSync(archivePath, 'utf8');
+  const sectionOf = (text) => {
+    const marker = '## Canary';
+    const start = text.indexOf(marker);
+    assert(start >= 0, 'the document must carry a Canary section');
+    const rest = text.slice(start);
+    const next = rest.indexOf('\n## ', marker.length);
+    return next === -1 ? rest : rest.slice(0, next);
+  };
+  const rendered = mod.renderExperimentArchive({
+    id: record.id,
+    state: 'stable',
+    reason: 'stable-commit',
+    proposal: record.proposal,
+    pluginId: 'none',
+    packageId: 'none',
+    observations: [],
+    latestMeasurement: {},
+    recoveryProof: record.recoveryProof,
+    recovered: true,
+    failure: null,
+    memorySignature: 'sig',
+    duplicateCount: 1,
+    retention: 200,
+    canary,
+  });
+  assert(sectionOf(archiveText) === sectionOf(rendered),
+    'archive() and renderExperimentArchive must render byte-identical Canary sections');
+
+  // Write a sidecar, then delete it: only the Markdown archive remains as evidence.
+  const sidecarPath = path.join(core.paths.archiveDir, `${record.id}.evidence.json`);
+  await mod.persistEvidenceSnapshot(core.paths.archiveDir, record.id, {
+    version: 1,
+    source: 'stale-sidecar',
+    capturedAt: '2026-02-01T00:00:00.000Z',
+    observations: [],
+    latestObservation: null,
+    canary: null,
+  });
+  assert(fs.existsSync(sidecarPath), 'fixture sidecar exists before deletion');
+  fs.rmSync(sidecarPath);
+  assert(!fs.existsSync(sidecarPath), 'the sidecar is deleted before replay');
+
+  const replayed = await mod.replayExperimentEvidence(core.paths, record.id);
+  assert(replayed.experimentId === record.id, 'replay reports the experiment');
+  assert(fs.existsSync(sidecarPath), 'replay writes the recovered sidecar');
+  const sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
+  assert(sidecar.canary && Array.isArray(sidecar.canary.observations), 'replay restored canary evidence from the archive md');
+  assert(isDeepStrictEqual(sidecar.canary.observations, canary.observations), 'the canary observations round-trip through md-only replay');
+  const reparsed = await mod.readArchiveMdEvidence(core.paths.archiveDir, record.id);
+  assert(reparsed && reparsed.canary && isDeepStrictEqual(reparsed.canary.observations, canary.observations),
+    'the replayed archive still parses the same canary evidence');
+});
+
 summary();

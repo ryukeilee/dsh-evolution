@@ -129,6 +129,46 @@ test('a failure before the journal is durable removes the state directory this c
   assert.match(durable.pluginName, /^dsh-evolution-promoted-/);
 });
 
+test('a prepare failure whose cleanup rename also fails keeps the original error and leaves no live orphan', async (t) => {
+  const { root, paths, experiment } = await fixture(t, 'prejournal-cleanup-rename-failure');
+  const originalWriteFile = fs.writeFile;
+  const originalRename = fs.rename;
+  fs.writeFile = async function failingBackupWrite(file, ...rest) {
+    if (String(file).startsWith(`${paths.promotionStateDir}${path.sep}`) && String(file).endsWith('.tmp')) {
+      throw new Error('synthetic backup write failure');
+    }
+    return originalWriteFile.call(this, file, ...rest);
+  };
+  fs.rename = async function failingCleanupRename(oldPath, ...rest) {
+    if (String(oldPath) === paths.promotionStateDir) {
+      throw new Error('synthetic cleanup rename failure');
+    }
+    return originalRename.call(this, oldPath, ...rest);
+  };
+  let error;
+  try {
+    await writeDurablePromotion({ experiment, paths, packageInspection: { code: { host } } });
+  } catch (caught) {
+    error = caught;
+  } finally {
+    fs.writeFile = originalWriteFile;
+    fs.rename = originalRename;
+  }
+  assert.ok(error, 'the promotion reported the backup write failure');
+  assert.match(error.message, /synthetic backup write failure/,
+    'the original prepare failure must not be replaced by the cleanup failure');
+  assert.doesNotMatch(error.message, /synthetic cleanup rename failure/);
+
+  assert.deepEqual(await recoverInterruptedPromotion(paths), { recovered: false, status: 'none' },
+    'recovery sees no orphan state directory and does not refuse');
+  assert.equal(await fs.readdir(root).then((names) => names.includes('promotion')), false,
+    'no active state directory without journal.json remains');
+  assert.equal(await fs.readdir(root).then((names) => names.includes('promotion.lock')), false,
+    'the promotion lock is released');
+  const durable = await writeDurablePromotion({ experiment, paths, packageInspection: { code: { host } } });
+  assert.match(durable.pluginName, /^dsh-evolution-promoted-/);
+});
+
 test('an absent state directory is still "no transaction", and a clean promotion still works', async (t) => {
   const { paths, experiment } = await fixture(t, 'clean');
   assert.deepEqual(await recoverInterruptedPromotion(paths), { recovered: false, status: 'none' });

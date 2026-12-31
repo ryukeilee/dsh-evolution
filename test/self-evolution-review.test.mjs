@@ -375,6 +375,9 @@ test('Include-level consumer failures are host-unavailable, not sticky plugin fa
 
     const result = await review(env);
     assert.equal(result.summary.hostUnavailable, 1, `${reason} is a host fact`);
+    assert.notEqual(result.status, 'inactive', `${reason} must not collapse the review to inactive`);
+    assert.ok(['restart-required', 'blocked'].includes(result.status),
+      `${reason}: expected at least restart-required, got ${result.status}`);
     const [record] = result.records;
     assert.equal(record.status, 'host-unavailable', `${reason} must not be classified as an apply failure`);
     assert.equal(record.action, REVIEW_ACTIONS.RESTART);

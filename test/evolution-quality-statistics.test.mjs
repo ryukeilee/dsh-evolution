@@ -541,3 +541,84 @@ test('a single effective paired round cannot bypass the statistical evidence thr
   assert.equal(measured.decision.kind, 'insufficient-evidence',
     `one effective paired round must stay re-measurable, not benefit or permanent no-benefit; got ${measured.decision.kind}`);
 });
+
+test('a three-round paired efficiency interval uses df=2 t=4.303 so [6,4,2] is insufficient, not a benefit', async (t) => {
+  const baselineRounds = [
+    roundRow({ round: 1, turns: 10, toolCalls: 10, exercised: false }),
+    roundRow({ round: 2, turns: 8, toolCalls: 8, exercised: false }),
+    roundRow({ round: 3, turns: 6, toolCalls: 6, exercised: false }),
+  ];
+  const candidateRounds = [1, 2, 3].map((round) =>
+    roundRow({ round, turns: 4, toolCalls: 4, exercised: true }));
+  const { record, artifact, measured } = await measureArtifact(t, 'small-sample-df', (rec) =>
+    pairedArtifact({ taskId: rec.id, hostSha: rec.composition.hostSha256, baselineRounds, candidateRounds }));
+
+  const verdict = validateTaskBenefit(artifact, binding(artifact, record.id));
+  assert.equal(verdict.ok, true, verdict.issues.join('; '));
+  const turnsStats = verdict.artifact.statistics?.metrics?.turns;
+  assert.ok(turnsStats, 'turn statistics must be present');
+  assert.deepEqual(turnsStats.deltas, [6, 4, 2]);
+  assert.ok(turnsStats.interval && turnsStats.interval.low <= 0,
+    `df=2 t=4.303 must leave the 95% interval crossing zero: ${JSON.stringify(turnsStats.interval)}`);
+  assert.equal(verdict.benefit, false,
+    'three positive deltas with a df=2 interval crossing zero must not be a proven benefit');
+  assert.equal(measured.ok, true, JSON.stringify(measured));
+  assert.equal(measured.observation.taskBenefit.benefit, false);
+  assert.equal(measured.decision.kind, 'insufficient-evidence');
+});
+
+test('a ten-round paired efficiency interval uses df=9 t=2.262, so [9,1,1,1,1,1,1,1,1,1] is insufficient, not a benefit', async (t) => {
+  // Ten positive deltas: mean 1.8, sample sd 0.8, se 0.8. The df=9 critical
+  // value 2.262 gives low = 1.8 - 2.262 * 0.8 = -0.0096 <= 0; a wrong df=10
+  // critical value 2.228 would give a positive low (+0.0176) and falsely pass.
+  const baselineRounds = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((round) =>
+    roundRow({ round, turns: 10, toolCalls: 10, exercised: false }));
+  const candidateRounds = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((round) =>
+    roundRow({ round, turns: round === 1 ? 1 : 9, toolCalls: 10, exercised: true }));
+  const { record, artifact, measured } = await measureArtifact(t, 'ten-round-df', (rec) =>
+    pairedArtifact({ taskId: rec.id, hostSha: rec.composition.hostSha256, baselineRounds, candidateRounds }));
+
+  assert.equal(artifact.baseline.sessions, 10);
+  const verdict = validateTaskBenefit(artifact, binding(artifact, record.id));
+  assert.equal(verdict.ok, true, verdict.issues.join('; '));
+  assert.equal(verdict.artifact.statistics.effectivePairs, 10);
+  const turnsStats = verdict.artifact.statistics?.metrics?.turns;
+  assert.ok(turnsStats, 'turn statistics must be present');
+  assert.deepEqual(turnsStats.deltas, [9, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+  assert.equal(turnsStats.medianDelta, 1);
+  assert.equal(turnsStats.positiveRounds, 10);
+  assert.deepEqual(turnsStats.interval, { low: -0.0096, high: 3.6096 },
+    'the 95% interval must use df=9 t=2.262');
+  assert.equal(verdict.benefit, false,
+    'ten same-direction positive deltas whose df=9 interval crosses zero must not be a proven benefit');
+  assert.equal(measured.ok, true, JSON.stringify(measured));
+  assert.equal(measured.observation.taskBenefit.benefit, false);
+  assert.equal(measured.decision.kind, 'insufficient-evidence');
+});
+
+test('eleven paired sessions are rejected by the maxSessions=10 bound', () => {
+  const taskId = 'exp-too-many-sessions';
+  const hostSha = sha256('candidate-source');
+  const rounds = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+  const baselineRounds = rounds.map((round) =>
+    roundRow({ round, turns: 10, toolCalls: 10, exercised: false }));
+  const candidateRounds = rounds.map((round) =>
+    roundRow({ round, turns: 8, toolCalls: 8, exercised: true }));
+  const artifact = pairedArtifact({ taskId, hostSha, baselineRounds, candidateRounds });
+
+  const verdict = validateTaskBenefit(artifact, {
+    hostSha256: hostSha,
+    taskId,
+    improvement: 'context-policy',
+    applicability: HOST,
+  });
+  assert.equal(verdict.ok, false, 'eleven sessions exceed the declared maximum of ten');
+  assert.equal(verdict.benefit, false);
+  assert.ok(verdict.issues.some((issue) => /3 through 10/.test(issue)),
+    `the rejection must name the bounded round count: ${verdict.issues.join('; ')}`);
+  assert.ok(verdict.issues.some((issue) => /bounded non-negative integer/.test(issue)),
+    `the aggregate session count must be bounded as well: ${verdict.issues.join('; ')}`);
+  // n=1 is unreachable through the public entry: validateTaskBenefit requires
+  // baseline/candidate sessions >= 3 and rounds length 3..10, so the degenerate
+  // single-pair interval is only a defensive internal branch.
+});
