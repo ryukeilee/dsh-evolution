@@ -13,7 +13,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { collectDiagnostics, resolveEvolutionPaths } from '../lib/diagnostics.js';
-import { consumerStateDocument, publishSharedRecord, readSharedIndex, setDisabledForProfile, sharingPaths, writeConsumerState } from '../lib/promoted-sharing.js';
+import { consumerStateDocument, pendingRestartDetails, pendingRestartProfiles, publishSharedRecord, readSharedIndex, setDisabledForProfile, sharingPaths, writeConsumerState } from '../lib/promoted-sharing.js';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(testDir, '..', 'scripts', 'shared-plugins.mjs');
@@ -269,3 +269,172 @@ test('CLI normal path reports an empty pending-restart list when every consumer 
   assert.deepEqual(run.json.pendingRestartProfiles, []);
   assert.equal(run.json.restartGuidance, undefined);
 });
+
+// ---------------------------------------------------------------------------
+// F1: pendingRestartDetails equivalence boundaries and activation-row work.
+// These call the exported decision directly with synthetic state documents.
+// ---------------------------------------------------------------------------
+
+test('pendingRestartDetails keeps duplicate, malformed, disable and readability boundaries', () => {
+  const indexAt = '2026-01-02T00:00:00.000Z';
+  const record = (id, approvedProfiles = ['acp', 'web']) => ({ id, approvedProfiles });
+
+  // Duplicate rows for one id: an active row plus a disabled operator row still
+  // prove restored eligibility, while malformed rows are filtered out.
+  const states = {
+    acp: {
+      observedIndexUpdatedAt: indexAt,
+      plugins: [
+        { id: 'p1', status: 'active', reason: null },
+        { id: 'p1', status: 'disabled', reason: 'operator-disabled' },
+        null, 'text', 42, {}, { id: '' }, { id: 123 }, ['id'],
+        { id: 'unused', status: 'disabled', reason: 'operator-disabled' },
+      ],
+    },
+    web: { observedIndexUpdatedAt: indexAt, plugins: [] },
+  };
+  assert.deepEqual(
+    pendingRestartDetails(indexAt, [record('p1')], states, [], 'ok'),
+    [{ profile: 'acp', reason: 'eligibility-restored' }],
+  );
+  assert.deepEqual(pendingRestartProfiles(indexAt, [record('p1')], states, [], 'ok'), ['acp']);
+
+  // Strict identity and type comparisons: numeric ids are filtered out by
+  // consumerActivationRows, non-array approvedProfiles are ignored, and
+  // status/reason must match as exact strings.
+  const strictStates = {
+    acp: {
+      observedIndexUpdatedAt: indexAt,
+      plugins: [
+        { id: 123, status: 'disabled', reason: 'operator-disabled' },
+        { id: 'p2', status: 'disabled', reason: 'operator-disabled' },
+        { id: 'p3', status: 'disabled', reason: 'OPERATOR-DISABLED' },
+        { id: 'p5', status: 'disabled', reason: {} },
+        { id: 'p5', status: 'disabled', reason: ['operator-disabled'] },
+        { id: 'p6', status: 'disabled', reason: 'operator-disabled' },
+      ],
+    },
+    web: { observedIndexUpdatedAt: indexAt, plugins: [] },
+  };
+  const strictRecords = [
+    null, 42,
+    { id: 123, approvedProfiles: ['acp'] },
+    { id: 'p2', approvedProfiles: 'acp' },
+    { id: 'p3', approvedProfiles: ['acp'] },
+    { id: 'p5', approvedProfiles: ['acp'] },
+    record('p6'),
+  ];
+  assert.deepEqual(
+    pendingRestartDetails(indexAt, strictRecords, strictStates, [], 'ok'),
+    [{ profile: 'acp', reason: 'eligibility-restored' }],
+  );
+
+  // A matching disable entry keeps the record ineligible, so operator re-enable
+  // is not reported as restored eligibility.
+  assert.deepEqual(
+    pendingRestartDetails(indexAt, strictRecords, strictStates, [{ profile: 'acp', pluginId: 'p6' }], 'ok'),
+    [],
+  );
+  // Malformed disable entries are ignored without changing the result.
+  assert.deepEqual(
+    pendingRestartDetails(indexAt, strictRecords, strictStates, [null, 'x', 7], 'ok'),
+    [{ profile: 'acp', reason: 'eligibility-restored' }],
+  );
+
+  // Only ok/absent/undefined revocation tables are readable; any other status
+  // suppresses eligibility-restored even when an operator-disabled row exists.
+  for (const status of [undefined, 'ok', 'absent']) {
+    assert.deepEqual(
+      pendingRestartDetails(indexAt, [record('p1')], states, [], status),
+      [{ profile: 'acp', reason: 'eligibility-restored' }],
+      `status ${String(status)}`,
+    );
+  }
+  for (const status of ['invalid', 'unreadable', 'corrupt', null]) {
+    assert.deepEqual(
+      pendingRestartDetails(indexAt, [record('p1')], states, [], status),
+      [],
+      `status ${String(status)}`,
+    );
+  }
+
+  // Missing/non-object consumer states and empty records produce no details.
+  assert.deepEqual(pendingRestartDetails(indexAt, [record('p1')], { acp: null, web: 'x' }, [], 'ok'), []);
+  assert.deepEqual(pendingRestartDetails(indexAt, [record('p1')], undefined, [], 'ok'), []);
+  assert.deepEqual(pendingRestartDetails(indexAt, [], states, [], 'ok'), []);
+});
+
+test('pendingRestartDetails keeps profile and reason ordering when several conditions hold', () => {
+  const indexAt = '2026-01-02T00:00:00.000Z';
+  const oldAt = '2020-01-01T00:00:00.000Z';
+  const records = [
+    { id: 'r-revoked', approvedProfiles: ['acp', 'web'] },
+    { id: 'r-restored', approvedProfiles: ['acp', 'web'] },
+  ];
+  const consumerStates = {
+    acp: {
+      observedIndexUpdatedAt: oldAt,
+      plugins: [
+        { id: 'r-revoked', status: 'active', reason: null },
+        { id: 'r-restored', status: 'disabled', reason: 'operator-disabled' },
+      ],
+    },
+    web: {
+      observedIndexUpdatedAt: oldAt,
+      plugins: [],
+    },
+  };
+  const details = pendingRestartDetails(
+    indexAt,
+    records,
+    consumerStates,
+    [{ profile: 'acp', pluginId: 'r-revoked' }],
+    'ok',
+  );
+  assert.deepEqual(details, [
+    { profile: 'acp', reason: 'revoked-active-mount' },
+    { profile: 'acp', reason: 'eligibility-restored' },
+    { profile: 'acp', reason: 'index-stale' },
+    { profile: 'web', reason: 'index-stale' },
+  ]);
+  assert.deepEqual(
+    pendingRestartProfiles(indexAt, records, consumerStates, [{ profile: 'acp', pluginId: 'r-revoked' }], 'ok'),
+    ['acp', 'web'],
+  );
+});
+
+test('pendingRestartDetails reads activation row ids once per profile, not records times activations', () => {
+  const indexAt = '2026-01-02T00:00:00.000Z';
+  const recordCount = 300;
+  const activationCount = 300;
+  const records = Array.from({ length: recordCount }, (_, index) => ({
+    id: `record-${index}`,
+    approvedProfiles: ['acp', 'web'],
+  }));
+  let idReads = 0;
+  const rows = Array.from({ length: activationCount }, (_, index) => {
+    const row = { status: 'active', reason: null };
+    Object.defineProperty(row, 'id', {
+      enumerable: true,
+      get() {
+        idReads += 1;
+        return `record-${index}`;
+      },
+    });
+    return row;
+  });
+  const states = {
+    acp: { observedIndexUpdatedAt: indexAt, plugins: rows },
+    web: { observedIndexUpdatedAt: indexAt, plugins: rows },
+  };
+  const details = pendingRestartDetails(indexAt, records, states, [], 'ok');
+  assert.deepEqual(details, []);
+  // Building a per-profile operator-disabled id Set costs O(A) row-id reads;
+  // the old nested scan reads every activation id for every record (R x A).
+  const budget = 2 * 8 * activationCount;
+  assert.ok(
+    idReads <= budget,
+    `activation row id getter read ${idReads} times for ${recordCount} records x ${activationCount} active rows x 2 profiles (budget ${budget})`,
+  );
+});
+

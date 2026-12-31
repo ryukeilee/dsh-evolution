@@ -353,3 +353,305 @@ test('S6 archive pruning keeps retryable, journal-owned and sidecar-bearing arch
   assert.equal(await exists(path.join(paths.archiveDir, 'exp-recent-one.md')), false, 'the prune continues past a protected entry');
   assert.equal(await exists(path.join(paths.archiveDir, 'exp-recent-two.md')), false, 'every unprotected archive is exhausted');
 });
+
+// ---------------------------------------------------------------------------
+// F4: archive() retention cleanup only probes deletion candidates.
+// ---------------------------------------------------------------------------
+
+function archiveRecordFor(id) {
+  return {
+    id,
+    state: 'trial-failed',
+    ownerId: 'durability-owner',
+    proposal: {
+      owner: 'durability-owner',
+      why: 'retention probe fixture',
+      target: 'plugin:retention',
+      impactScope: ['test'],
+      successMetrics: ['m'],
+      createdAt: '2026-01-01T00:00:00.000Z',
+    },
+    observations: [],
+    latestObservation: {},
+    targets: [],
+  };
+}
+
+async function seedArchiveFiles(archiveDir, ids, { sidecarIds = [], baseMs = Date.UTC(2020, 0, 1) } = {}) {
+  for (const [index, id] of ids.entries()) {
+    const file = path.join(archiveDir, `${id}.md`);
+    await fsp.writeFile(file, `# Evolution experiment ${id}\n\n- state: trial-failed\n`);
+    const stamp = new Date(baseMs + index * 10000);
+    await fsp.utimes(file, stamp, stamp);
+  }
+  for (const id of sidecarIds) {
+    await fsp.writeFile(path.join(archiveDir, `${id}.failure.json`), '{}\n');
+  }
+}
+
+/** Count fsp.access/fsp.stat probes against archive entries (.md and
+ *  .failure.json) under archiveDir. Other filesystem traffic is ignored. */
+function instrumentArchiveProbes(archiveDir) {
+  const root = path.resolve(archiveDir);
+  const original = { access: fsp.access, stat: fsp.stat };
+  const probes = [];
+  const record = (op, target) => {
+    const resolved = path.resolve(String(target));
+    const name = path.basename(resolved);
+    if (path.dirname(resolved) === root && (name.endsWith('.md') || name.endsWith('.failure.json'))) {
+      probes.push({ op, path: resolved });
+    }
+  };
+  fsp.access = function observedAccess(target, ...args) {
+    record('access', target);
+    return original.access.call(this, target, ...args);
+  };
+  fsp.stat = function observedStat(target, ...args) {
+    record('stat', target);
+    return original.stat.call(this, target, ...args);
+  };
+  return {
+    probes,
+    accesses: () => probes.filter((entry) => entry.op === 'access'),
+    stats: () => probes.filter((entry) => entry.op === 'stat'),
+    restore() {
+      fsp.access = original.access;
+      fsp.stat = original.stat;
+    },
+  };
+}
+
+test('S6 archive retention below or at maxEntries performs no cleanup probes', async t => {
+  const cases = [
+    ['below-cap', 10],
+    ['at-cap', 6],
+  ];
+  for (const [label, maxEntries] of cases) {
+    const root = await scratchRoot(`archive-retention-${label}`);
+    t.after(() => fsp.rm(root, { recursive: true, force: true }));
+    const paths = promotionPaths(root);
+    await fsp.mkdir(paths.archiveDir, { recursive: true });
+    const core = new EvolutionOrchestrator(orchestratorContext(), {
+      ...paths, startupDrift: false, memoryMaxEntries: maxEntries, eventBridge: { emit: () => ({}) },
+    });
+    const existing = ['exp-a', 'exp-b', 'exp-c', 'exp-d', 'exp-e'];
+    await seedArchiveFiles(paths.archiveDir, existing);
+    const probe = instrumentArchiveProbes(paths.archiveDir);
+    let written;
+    try {
+      written = await core.archive(archiveRecordFor('exp-fresh'), 'trial-failed');
+    } finally {
+      probe.restore();
+    }
+    assert.equal(written, path.join(paths.archiveDir, 'exp-fresh.md'), label);
+    for (const name of ['exp-fresh.md', ...existing.map((id) => `${id}.md`)]) {
+      assert.equal(await exists(path.join(paths.archiveDir, name)), true, `${label}: ${name} stays`);
+    }
+    assert.ok(
+      probe.probes.length <= 1,
+      `${label}: expected the cleanup block to skip probing, got ${probe.probes.length} probe(s): ${JSON.stringify(probe.probes)}`,
+    );
+  }
+});
+
+test('S6 archive retention only probes deletion candidates above maxEntries and keeps no cross-call cache', async t => {
+  const root = await scratchRoot('archive-retention-probes');
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const paths = promotionPaths(root);
+  await fsp.mkdir(paths.archiveDir, { recursive: true });
+  const core = new EvolutionOrchestrator(orchestratorContext(), {
+    ...paths, startupDrift: false, memoryMaxEntries: 13, eventBridge: { emit: () => ({}) },
+  });
+  const existing = Array.from({ length: 15 }, (_, index) => `exp-old-${String(index).padStart(2, '0')}`);
+  await seedArchiveFiles(paths.archiveDir, existing);
+
+  let probe = instrumentArchiveProbes(paths.archiveDir);
+  let written;
+  try {
+    written = await core.archive(archiveRecordFor('exp-fresh-1'), 'trial-failed');
+  } finally {
+    probe.restore();
+  }
+  assert.equal(written, path.join(paths.archiveDir, 'exp-fresh-1.md'));
+  for (const index of [0, 1, 2]) {
+    assert.equal(await exists(path.join(paths.archiveDir, `${existing[index]}.md`)), false, `oldest ${existing[index]} pruned`);
+  }
+  for (const index of [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]) {
+    assert.equal(await exists(path.join(paths.archiveDir, `${existing[index]}.md`)), true, `${existing[index]} stays`);
+  }
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-fresh-1.md')), true, 'the fresh archive stays');
+  // The old block probed every archive sidecar and stat'ed every archive
+  // (15 access + 15 stat, plus the fresh archive for 16+16). The lazy block
+  // stats only unprotected candidates and accesses only the examined sidecars.
+  assert.ok(probe.accesses().length <= 4, `access probes should be limited to examined candidates: ${JSON.stringify(probe.accesses())}`);
+  assert.ok(
+    probe.probes.length <= existing.length + 3 + 2,
+    `total probes should be O(candidates + excess), got ${probe.probes.length}: ${JSON.stringify(probe.probes)}`,
+  );
+
+  // A second archive() call must re-evaluate the current directory rather than
+  // reuse protection state from the previous call.
+  probe = instrumentArchiveProbes(paths.archiveDir);
+  let writtenSecond;
+  try {
+    writtenSecond = await core.archive(archiveRecordFor('exp-fresh-2'), 'trial-failed');
+  } finally {
+    probe.restore();
+  }
+  assert.equal(writtenSecond, path.join(paths.archiveDir, 'exp-fresh-2.md'));
+  assert.equal(await exists(path.join(paths.archiveDir, `${existing[3]}.md`)), false, 'the next oldest archive is pruned on the next call');
+  assert.equal(await exists(path.join(paths.archiveDir, `${existing[4]}.md`)), true);
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-fresh-1.md')), true);
+  assert.ok(probe.accesses().length <= 2, `second call access probes: ${JSON.stringify(probe.accesses())}`);
+  assert.ok(probe.probes.length <= 13 + 1 + 2, `second call probes: ${probe.probes.length}`);
+});
+
+test('S6 archive retention keeps sidecar pairs, skips protected entries, and keeps pruning past them', async t => {
+  const root = await scratchRoot('archive-retention-protected');
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const paths = promotionPaths(root);
+  await fsp.mkdir(paths.archiveDir, { recursive: true });
+  const core = new EvolutionOrchestrator(orchestratorContext(), {
+    ...paths, startupDrift: false, memoryMaxEntries: 10, eventBridge: { emit: () => ({}) },
+  });
+  const existing = Array.from({ length: 12 }, (_, index) => `exp-p-${String(index).padStart(2, '0')}`);
+  await seedArchiveFiles(paths.archiveDir, existing, { sidecarIds: ['exp-p-01'] });
+  // p-02 is a retryable live record; p-03 is owned by a live promotion journal.
+  core.experiments.set('exp-p-02', {
+    id: 'exp-p-02', state: 'revert-failed', ownerId: 'durability-owner',
+    proposal: archiveRecordFor('exp-p-02').proposal,
+    observations: [], latestObservation: {},
+  });
+  await fsp.mkdir(paths.promotionStateDir, { recursive: true });
+  await fsp.writeFile(
+    path.join(paths.promotionStateDir, 'journal.json'),
+    JSON.stringify({ experimentId: 'exp-p-03', phase: 'canary-observing' }),
+  );
+
+  const probe = instrumentArchiveProbes(paths.archiveDir);
+  let written;
+  try {
+    written = await core.archive(archiveRecordFor('exp-fresh'), 'trial-failed');
+  } finally {
+    probe.restore();
+  }
+  assert.equal(written, path.join(paths.archiveDir, 'exp-fresh.md'));
+  // excess = 13 - 10 = 3: delete p-00, skip protected p-01/02/03, delete p-04 and p-05.
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-p-00.md')), false);
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-p-04.md')), false);
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-p-05.md')), false);
+  for (const id of ['exp-p-01', 'exp-p-02', 'exp-p-03', 'exp-p-06', 'exp-p-07', 'exp-p-08', 'exp-p-09', 'exp-p-10', 'exp-p-11']) {
+    assert.equal(await exists(path.join(paths.archiveDir, `${id}.md`)), true, `${id} stays`);
+  }
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-p-01.failure.json')), true, 'the sidecar stays with its archive');
+  assert.equal(await exists(path.join(paths.archiveDir, 'exp-fresh.md')), true);
+  // 13 archives exist; the lazy sidecar check probes only candidates it
+  // examines (p-00, p-01 sidecar, p-04, p-05), not every archive.
+  assert.ok(probe.accesses().length <= 5, `access probes: ${JSON.stringify(probe.accesses())}`);
+});
+
+test('S6 archive retention swallows cleanup failures and deletes nothing when protection cannot be built', async t => {
+  // (1) Corrupt journal: protection construction throws, the outer catch keeps
+  // every archive and archive() still returns the written path.
+  {
+    const root = await scratchRoot('archive-retention-corrupt-journal');
+    t.after(() => fsp.rm(root, { recursive: true, force: true }));
+    const paths = promotionPaths(root);
+    await fsp.mkdir(paths.archiveDir, { recursive: true });
+    const core = new EvolutionOrchestrator(orchestratorContext(), {
+      ...paths, startupDrift: false, memoryMaxEntries: 2, eventBridge: { emit: () => ({}) },
+    });
+    const existing = ['exp-a', 'exp-b', 'exp-c', 'exp-d'];
+    await seedArchiveFiles(paths.archiveDir, existing);
+    await fsp.mkdir(paths.promotionStateDir, { recursive: true });
+    await fsp.writeFile(path.join(paths.promotionStateDir, 'journal.json'), '{invalid\n');
+    const written = await core.archive(archiveRecordFor('exp-fresh'), 'trial-failed');
+    assert.equal(written, path.join(paths.archiveDir, 'exp-fresh.md'));
+    for (const id of existing) {
+      assert.equal(await exists(path.join(paths.archiveDir, `${id}.md`)), true, `corrupt journal keeps ${id}`);
+    }
+  }
+  // (2) Unsafe live experiment id: protectExperiment throws, no archive is deleted.
+  {
+    const root = await scratchRoot('archive-retention-unsafe-id');
+    t.after(() => fsp.rm(root, { recursive: true, force: true }));
+    const paths = promotionPaths(root);
+    await fsp.mkdir(paths.archiveDir, { recursive: true });
+    const core = new EvolutionOrchestrator(orchestratorContext(), {
+      ...paths, startupDrift: false, memoryMaxEntries: 2, eventBridge: { emit: () => ({}) },
+    });
+    const existing = ['exp-a', 'exp-b', 'exp-c', 'exp-d'];
+    await seedArchiveFiles(paths.archiveDir, existing);
+    core.experiments.set('exp-unsafe', {
+      id: 'unsafe/id', state: 'revert-failed', ownerId: 'durability-owner',
+      proposal: archiveRecordFor('exp-unsafe').proposal,
+      observations: [], latestObservation: {},
+    });
+    const written = await core.archive(archiveRecordFor('exp-fresh'), 'trial-failed');
+    assert.equal(written, path.join(paths.archiveDir, 'exp-fresh.md'));
+    for (const id of existing) {
+      assert.equal(await exists(path.join(paths.archiveDir, `${id}.md`)), true, `unsafe id keeps ${id}`);
+    }
+  }
+  // (3) readdir failure: swallowed after the archive was written, nothing pruned.
+  {
+    const root = await scratchRoot('archive-retention-readdir-fail');
+    t.after(() => fsp.rm(root, { recursive: true, force: true }));
+    const paths = promotionPaths(root);
+    await fsp.mkdir(paths.archiveDir, { recursive: true });
+    const core = new EvolutionOrchestrator(orchestratorContext(), {
+      ...paths, startupDrift: false, memoryMaxEntries: 2, eventBridge: { emit: () => ({}) },
+    });
+    const existing = ['exp-a', 'exp-b', 'exp-c', 'exp-d'];
+    await seedArchiveFiles(paths.archiveDir, existing);
+    const originalReaddir = fsp.readdir;
+    const archiveRoot = path.resolve(paths.archiveDir);
+    fsp.readdir = function failingReaddir(target, ...args) {
+      if (path.resolve(String(target)) === archiveRoot) {
+        throw Object.assign(new Error('EACCES: permission denied, scandir'), { code: 'EACCES' });
+      }
+      return originalReaddir.call(this, target, ...args);
+    };
+    let written;
+    try {
+      written = await core.archive(archiveRecordFor('exp-fresh'), 'trial-failed');
+    } finally {
+      fsp.readdir = originalReaddir;
+    }
+    assert.equal(written, path.join(paths.archiveDir, 'exp-fresh.md'));
+    for (const id of existing) {
+      assert.equal(await exists(path.join(paths.archiveDir, `${id}.md`)), true, `readdir failure keeps ${id}`);
+    }
+  }
+  // (4) Unreadable journal (non-ENOENT read error): swallowed, nothing pruned.
+  {
+    const root = await scratchRoot('archive-retention-journal-unreadable');
+    t.after(() => fsp.rm(root, { recursive: true, force: true }));
+    const paths = promotionPaths(root);
+    await fsp.mkdir(paths.archiveDir, { recursive: true });
+    const core = new EvolutionOrchestrator(orchestratorContext(), {
+      ...paths, startupDrift: false, memoryMaxEntries: 2, eventBridge: { emit: () => ({}) },
+    });
+    const existing = ['exp-a', 'exp-b', 'exp-c', 'exp-d'];
+    await seedArchiveFiles(paths.archiveDir, existing);
+    const journalPath = path.resolve(path.join(paths.promotionStateDir, 'journal.json'));
+    const originalReadFile = fsp.readFile;
+    fsp.readFile = function failingReadFile(target, ...args) {
+      if (path.resolve(String(target)) === journalPath) {
+        throw Object.assign(new Error('EACCES: permission denied, open journal'), { code: 'EACCES' });
+      }
+      return originalReadFile.call(this, target, ...args);
+    };
+    let written;
+    try {
+      written = await core.archive(archiveRecordFor('exp-fresh'), 'trial-failed');
+    } finally {
+      fsp.readFile = originalReadFile;
+    }
+    assert.equal(written, path.join(paths.archiveDir, 'exp-fresh.md'));
+    for (const id of existing) {
+      assert.equal(await exists(path.join(paths.archiveDir, `${id}.md`)), true, `unreadable journal keeps ${id}`);
+    }
+  }
+});
+

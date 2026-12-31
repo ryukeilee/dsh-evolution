@@ -237,6 +237,68 @@ test('the published source is hashed in bounded chunks and never retained as one
   await assert.rejects(readPromotedPlugin(env.paths, env.durable), /exceeds the 1048576-byte validation limit/);
 });
 
+test('readPromotedPlugin can opt in to the exact source bytes from the same bounded read', async (t) => {
+  const env = await fixture(t);
+  const source = Buffer.concat([
+    Buffer.from(`export const name = ${JSON.stringify(env.durable.pluginName)};\n// `),
+    Buffer.alloc((1024 * 1024) + 17, 0x61),
+    Buffer.from('é💠'),
+    Buffer.from([0xff, 0xfe, 0x80]),
+    Buffer.alloc((1024 * 1024) + 5, 0x62),
+  ]);
+  await fs.writeFile(env.modulePath, source);
+  const manifestPath = path.join(env.pluginDir, 'package.json');
+
+  const plain = await readPromotedPlugin(env.paths, env.durable);
+  assert.equal(Object.hasOwn(plain, 'source'), false, 'the default call must not add a source field');
+  assert.equal(plain.source, undefined);
+  assert.equal(plain.sourceSha256, HEX(source));
+  assert.equal(plain.moduleBytes, undefined);
+  assert.equal(plain.manifestBytes, undefined);
+
+  const explicitFalse = await readPromotedPlugin(env.paths, { ...env.durable, includeSource: false });
+  assert.equal(Object.hasOwn(explicitFalse, 'source'), false);
+  assert.equal(explicitFalse.sourceSha256, plain.sourceSha256);
+
+  // The opt-in call must still stream the source and manifest through handles,
+  // never materializing either as one fs.readFile buffer.
+  const originalReadFile = fs.readFile;
+  const readPaths = [];
+  fs.readFile = async function patchedReadFile(file, ...rest) {
+    readPaths.push(path.resolve(String(file)));
+    return originalReadFile.call(this, file, ...rest);
+  };
+  let opted;
+  try {
+    opted = await readPromotedPlugin(env.paths, { ...env.durable, includeSource: true });
+  } finally {
+    fs.readFile = originalReadFile;
+  }
+  assert.equal(readPaths.includes(path.resolve(env.modulePath)), false, 'opt-in source read must not use fs.readFile');
+  assert.equal(readPaths.includes(path.resolve(manifestPath)), false, 'manifest read must not use fs.readFile');
+  assert.equal(Buffer.isBuffer(opted.source), true, 'opt-in source is returned as a Buffer');
+  assert.deepEqual(opted.source, source, 'returned bytes equal the on-disk source across chunks and invalid UTF-8');
+  assert.equal(opted.source.length, source.length);
+  assert.equal(opted.sourceSha256, plain.sourceSha256);
+  assert.equal(opted.manifestSha256, plain.manifestSha256);
+  assert.equal(opted.modulePath, plain.modulePath);
+  assert.equal(opted.moduleBytes, undefined);
+  assert.equal(opted.manifestBytes, undefined);
+
+  // The size bound has the same error and boundary for both modes.
+  await assert.rejects(
+    readPromotedPlugin(env.paths, { ...env.durable, maxSourceBytes: source.length - 1 }),
+    /Shared plugin source exceeds its size bound/,
+  );
+  await assert.rejects(
+    readPromotedPlugin(env.paths, { ...env.durable, includeSource: true, maxSourceBytes: source.length - 1 }),
+    /Shared plugin source exceeds its size bound/,
+  );
+  const atLimit = await readPromotedPlugin(env.paths, { ...env.durable, includeSource: true, maxSourceBytes: source.length });
+  assert.equal(atLimit.source.length, source.length);
+  assert.deepEqual(atLimit.source, source);
+});
+
 test('the consumer decides eligibility without executing an ineligible plugin', async (t) => {
   const env = await fixture(t);
   const record = await buildRecord(env);
