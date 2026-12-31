@@ -14,8 +14,9 @@
  * `run` spawns one independent child process per (round x side) with
  * `--max-old-space-size=4096 --expose-gc`, alternates A/B order per round,
  * records process.cpuUsage()/wall/heap/RSS raw samples and medians, and
- * compares a SHA-256 fingerprint of the deterministic workload output. Any
- * fingerprint mismatch is written to the output JSON before the process exits
+ * compares a SHA-256 fingerprint of the deterministic workload output. After
+ * all rounds complete the fingerprints are summarized; any mismatch is still
+ * written with the complete rounds to the output JSON before the process exits
  * non-zero. Workload preparation (copying/resetting a per-sample temp archive
  * directory) happens outside the timed region.
  *
