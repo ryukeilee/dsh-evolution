@@ -96,9 +96,27 @@ function frozenEmptyArchiveIntegrity(paths) {
 /** The whole state.archives check the frozen diagnoseArchives produced for the
  *  dockyard-only fixtures used in this file. */
 function frozenArchivesCheck(paths) {
+  const archiveProblems = [];
+  let archiveEvidence = { dir: null, archives: 0, unreadable: [], malformed: [] };
+  if (fs.existsSync(paths.archiveDir)) {
+    const archiveNames = fs.readdirSync(paths.archiveDir);
+    const mdFiles = archiveNames.filter((name) => name.endsWith('.md')).sort();
+    archiveEvidence = { dir: paths.archiveDir, archives: mdFiles.length, unreadable: [], malformed: [] };
+    for (const name of mdFiles) {
+      const file = path.join(paths.archiveDir, name);
+      try {
+        const text = fs.readFileSync(file, 'utf8');
+        if (!/^# Evolution experiment /m.test(text)) archiveEvidence.malformed.push(name);
+      } catch (error) {
+        archiveEvidence.unreadable.push({ name, error: String(error.message || error) });
+      }
+    }
+  }
+  if (archiveEvidence.unreadable.length > 0) archiveProblems.push(`${archiveEvidence.unreadable.length} archive file(s) unreadable`);
+  if (archiveEvidence.malformed.length > 0) archiveProblems.push(`${archiveEvidence.malformed.length} archive file(s) without the experiment header`);
   const files = fs.readdirSync(paths.dockyardDir).sort();
   const jsonl = [];
-  const problems = [];
+  const problems = [...archiveProblems];
   for (const name of files.filter((candidate) => /^state\.json\..*\.jsonl$/.test(candidate) || /\.jsonl$/.test(candidate))) {
     const entry = frozenJsonlEntry(name, path.join(paths.dockyardDir, name));
     jsonl.push(entry);
@@ -112,12 +130,12 @@ function frozenArchivesCheck(paths) {
     level: problems.length > 0 ? 'degraded' : 'ok',
     summary: problems.length > 0
       ? `Cold archives and rotation files have ${problems.length} integrity issue(s); the append-only originals are preserved.`
-      : 'Cold archive and rotation files are readable (0 experiment file(s)).',
+      : `Cold archive and rotation files are readable (${archiveEvidence.archives} experiment file(s)).`,
     evidence: {
-      dir: null,
-      archives: 0,
-      unreadable: [],
-      malformed: [],
+      dir: archiveEvidence.dir,
+      archives: archiveEvidence.archives,
+      unreadable: archiveEvidence.unreadable,
+      malformed: archiveEvidence.malformed,
       dockyard: {
         files,
         sealTemporaries: [],
@@ -588,5 +606,349 @@ test('an unreadable immutable evidence file blocks the manifest check instead of
     assert.equal(check.recoverable, false, 'an unproven import never offers the staging cleanup repair');
     assert.equal(check.repair, undefined);
     assert.equal(check.evidence.staging.length, 0);
+  });
+});
+// ---------------------------------------------------------------------------
+// F2: experiment .md header checks are bounded reads, frozen-equivalent.
+// ---------------------------------------------------------------------------
+
+function writeArchiveMd(paths, name, data) {
+  fs.mkdirSync(paths.archiveDir, { recursive: true });
+  const file = path.join(paths.archiveDir, name);
+  fs.writeFileSync(file, data);
+  return file;
+}
+
+/** Count bytes read from one archive .md whether the implementation uses the
+ *  frozen whole-file read or the chunked open/readSync path. */
+function instrumentArchiveReads(targetFile) {
+  const target = path.resolve(targetFile);
+  const original = {
+    readFileSync: fs.readFileSync,
+    openSync: fs.openSync,
+    readSync: fs.readSync,
+  };
+  const openPaths = new Map();
+  const stats = { readFileSyncCalls: 0, readSyncCalls: 0, bytesRead: 0 };
+  fs.openSync = function (file, ...args) {
+    const descriptor = original.openSync.call(this, file, ...args);
+    openPaths.set(descriptor, path.resolve(String(file)));
+    return descriptor;
+  };
+  fs.readSync = function (descriptor, ...args) {
+    const bytesRead = original.readSync.call(this, descriptor, ...args);
+    if (openPaths.get(descriptor) === target) {
+      stats.readSyncCalls += 1;
+      stats.bytesRead += bytesRead;
+    }
+    return bytesRead;
+  };
+  fs.readFileSync = function (file, ...args) {
+    const matched = path.resolve(String(file)) === target;
+    const result = original.readFileSync.call(this, file, ...args);
+    if (matched) {
+      stats.readFileSyncCalls += 1;
+      const encoding = typeof args[0] === 'string' ? args[0] : (args[0]?.encoding ?? 'utf8');
+      stats.bytesRead += Buffer.isBuffer(result) ? result.length : Buffer.byteLength(result, encoding);
+    }
+    return result;
+  };
+  return {
+    stats,
+    restore() {
+      fs.readFileSync = original.readFileSync;
+      fs.openSync = original.openSync;
+      fs.readSync = original.readSync;
+    },
+  };
+}
+
+test('archive markdown header verdicts match the frozen whole-file reader across line terminators and encodings', async () => {
+  const cases = [
+    ['first-line header', Buffer.from('# Evolution experiment e1\nbody\n'), true],
+    ['header in a later line', Buffer.from('title\n# Evolution experiment e1\n'), true],
+    ['empty file', Buffer.alloc(0), false],
+    ['no header', Buffer.from('random body\n'), false],
+    ['missing trailing space', Buffer.from('# Evolution experiment\n'), false],
+    ['CRLF before header', Buffer.from('x\r\n# Evolution experiment e1\n'), true],
+    ['lone CR before header', Buffer.from('x\r# Evolution experiment e1\n'), true],
+    ['U+2028 before header', Buffer.from('x\u2028# Evolution experiment e1\n'), true],
+    ['U+2029 before header', Buffer.from('x\u2029# Evolution experiment e1\n'), true],
+    ['BOM before header without terminator', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('# Evolution experiment e1\n')]), false],
+    ['BOM then newline then header', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('\n# Evolution experiment e1\n')]), true],
+    ['invalid UTF-8 before header', Buffer.concat([Buffer.from([0xff, 0xfe, 0x80]), Buffer.from('\n# Evolution experiment e1\n')]), true],
+    ['invalid byte inside the header literal tail', Buffer.concat([Buffer.from('# Evolution experiment '), Buffer.from([0x80]), Buffer.from('e1\n')]), true],
+    ['header text not at a line start', Buffer.from('prefix# Evolution experiment e1\n'), false],
+  ];
+  await withHome(async (home, paths) => {
+    fs.mkdirSync(paths.archiveDir, { recursive: true });
+    for (const [label, bytes, matches] of cases) {
+      const file = writeArchiveMd(paths, 'case.md', bytes);
+      try {
+        const { actual } = await assertMatchesFrozen(home, paths);
+        assert.deepEqual(actual.evidence.malformed, matches ? [] : ['case.md'], label);
+        assert.deepEqual(actual.evidence.unreadable, [], label);
+        assert.equal(actual.evidence.archives, 1, label);
+      } finally {
+        fs.rmSync(file, { force: true });
+      }
+    }
+  });
+});
+
+test('archive markdown header detection across read chunk boundaries matches the whole-file oracle', async () => {
+  await withHome(async (home, paths) => {
+    fs.mkdirSync(paths.archiveDir, { recursive: true });
+    const boundaries = [64 * 1024, MiB];
+    const offsets = [0, 1, 2, 4, 8];
+    const header = '# Evolution experiment ';
+    const names = [];
+    for (const boundary of boundaries) {
+      for (const offset of offsets) {
+        // Header starts `offset` bytes before the boundary, so the literal is
+        // split across a 64 KiB or 1 MiB chunk boundary.
+        const prefixLength = boundary - offset - 1;
+        const name = `cross-${boundary}-${offset}.md`;
+        names.push(name);
+        writeArchiveMd(paths, name, Buffer.from(`${'a'.repeat(prefixLength)}\n${header}${name}\ntail\n`));
+      }
+    }
+    writeArchiveMd(paths, 'not-line-start.md', Buffer.from(`${'b'.repeat(MiB - 4)}${header}no\n`));
+    names.push('not-line-start.md');
+    const { actual } = await assertMatchesFrozen(home, paths);
+    assert.equal(actual.evidence.archives, names.length);
+    assert.deepEqual(actual.evidence.malformed, ['not-line-start.md']);
+    assert.deepEqual(actual.evidence.unreadable, []);
+  });
+});
+
+test('archive markdown special files, missing targets and ordering keep frozen verdicts', async (t) => {
+  await withHome(async (home, paths) => {
+    fs.mkdirSync(paths.archiveDir, { recursive: true });
+    fs.writeFileSync(path.join(paths.archiveDir, 'b.md'), '# Evolution experiment b\n');
+    fs.writeFileSync(path.join(paths.archiveDir, 'a.md'), 'no header\n');
+    fs.mkdirSync(path.join(paths.archiveDir, 'dir.md'));
+    fs.symlinkSync(path.join(home, 'missing-target'), path.join(paths.archiveDir, 'dangling.md'));
+    fs.writeFileSync(path.join(paths.archiveDir, 'ignored.txt'), 'no markdown extension\n');
+    const outside = path.join(home, 'outside.md');
+    fs.writeFileSync(outside, 'outside no header\n');
+    fs.symlinkSync(outside, path.join(paths.archiveDir, 'linked.md'));
+    const locked = path.join(paths.archiveDir, 'locked.md');
+    fs.writeFileSync(locked, '# Evolution experiment locked\n');
+    fs.chmodSync(locked, 0o000);
+    let modeEnforced = false;
+    try { fs.readFileSync(locked, 'utf8'); } catch (error) { modeEnforced = error?.code === 'EACCES'; }
+    try {
+      const { actual } = await assertMatchesFrozen(home, paths);
+      assert.equal(actual.evidence.archives, 6);
+      assert.deepEqual(actual.evidence.malformed, ['a.md', 'linked.md']);
+      const unreadableNames = actual.evidence.unreadable.map((entry) => entry.name);
+      assert.deepEqual(unreadableNames, modeEnforced
+        ? ['dangling.md', 'dir.md', 'locked.md']
+        : ['dangling.md', 'dir.md']);
+      const byName = Object.fromEntries(actual.evidence.unreadable.map((entry) => [entry.name, entry.error]));
+      assert.match(byName['dangling.md'], /^ENOENT: no such file or directory, open /);
+      assert.match(byName['dir.md'], /^EISDIR: illegal operation on a directory, read/);
+      if (modeEnforced) assert.match(byName['locked.md'], /^EACCES: permission denied, open /);
+      assert.deepEqual(actual.evidence.problems, [
+        `${actual.evidence.unreadable.length} archive file(s) unreadable`,
+        `${actual.evidence.malformed.length} archive file(s) without the experiment header`,
+      ]);
+    } finally {
+      fs.chmodSync(locked, 0o600);
+    }
+  });
+});
+
+test('an archive markdown file that disappears before the read is unreadable, not malformed', async () => {
+  await withHome(async (home, paths) => {
+    const file = writeArchiveMd(paths, 'vanished.md', '# Evolution experiment vanished\n');
+    const original = { readFileSync: fs.readFileSync, openSync: fs.openSync };
+    const error = Object.assign(new Error(`ENOENT: no such file or directory, open '${file}'`), { code: 'ENOENT' });
+    const throwForTarget = (target) => {
+      if (path.resolve(String(target)) === path.resolve(file)) throw error;
+    };
+    fs.readFileSync = function (target, ...args) {
+      throwForTarget(target);
+      return original.readFileSync.call(this, target, ...args);
+    };
+    fs.openSync = function (target, ...args) {
+      throwForTarget(target);
+      return original.openSync.call(this, target, ...args);
+    };
+    let check;
+    try {
+      check = await runArchivesCheck(home, paths);
+    } finally {
+      fs.readFileSync = original.readFileSync;
+      fs.openSync = original.openSync;
+    }
+    assert.deepEqual(check.evidence.malformed, []);
+    assert.deepEqual(check.evidence.unreadable, [{ name: 'vanished.md', error: error.message }]);
+    assert.deepEqual(check.evidence.problems, ['1 archive file(s) unreadable']);
+  });
+});
+
+test('an archive markdown header stops the read near the file start instead of reading the whole file', async () => {
+  await withHome(async (home, paths) => {
+    const size = (3 * MiB) + 123;
+    const header = Buffer.from('# Evolution experiment large\n');
+    const file = writeArchiveMd(paths, 'large-header.md', Buffer.concat([header, Buffer.alloc(size - header.length, 0x61)]));
+    const actualSize = fs.statSync(file).size;
+    const probe = instrumentArchiveReads(file);
+    let check;
+    try {
+      check = await runArchivesCheck(home, paths);
+    } finally {
+      probe.restore();
+    }
+    assert.deepEqual(check.evidence.malformed, []);
+    assert.deepEqual(check.evidence.unreadable, []);
+    assert.ok(probe.stats.bytesRead > 0, 'the header file was read');
+    assert.ok(
+      probe.stats.bytesRead < actualSize / 2,
+      `read ${probe.stats.bytesRead} of ${actualSize} bytes; expected the read to stop after the header`,
+    );
+  });
+});
+
+test('a large archive markdown without the header is still read to EOF and reported malformed', async () => {
+  await withHome(async (home, paths) => {
+    const size = (2 * MiB) + 333;
+    const file = writeArchiveMd(paths, 'large-malformed.md', Buffer.alloc(size, 0x78));
+    const probe = instrumentArchiveReads(file);
+    let check;
+    try {
+      check = await runArchivesCheck(home, paths);
+    } finally {
+      probe.restore();
+    }
+    assert.deepEqual(check.evidence.malformed, ['large-malformed.md']);
+    assert.deepEqual(check.evidence.unreadable, []);
+    assert.equal(probe.stats.bytesRead, size, 'a malformed file must be read to EOF so read errors are not missed');
+  });
+});
+
+
+/**
+ * Simulate POSIX short reads while one archive `.md` is being read: each entry
+ * in `limits` caps the byte count of one `fs.readSync` call on `targetFile`.
+ * The underlying read still advances the descriptor's own offset, so the
+ * remaining bytes stay available for the next call. Reads of every other file
+ * pass through unchanged, and the original functions are restored in finally.
+ */
+async function withShortReads(targetFile, limits, run) {
+  const target = path.resolve(targetFile);
+  const original = {
+    openSync: fs.openSync,
+    readSync: fs.readSync,
+  };
+  const openPaths = new Map();
+  const pending = [...limits];
+  const stats = { readSyncCalls: 0, bytesRead: 0, shortReadCalls: 0 };
+  fs.openSync = function (file, ...args) {
+    const descriptor = original.openSync.call(this, file, ...args);
+    openPaths.set(descriptor, path.resolve(String(file)));
+    return descriptor;
+  };
+  fs.readSync = function (descriptor, buffer, offset, length, position) {
+    let effectiveLength = length;
+    if (openPaths.get(descriptor) === target && pending.length > 0) {
+      const cap = pending.shift();
+      if (Number.isInteger(cap) && cap > 0 && cap < length) {
+        effectiveLength = cap;
+        stats.shortReadCalls += 1;
+      }
+    }
+    const bytesRead = original.readSync.call(this, descriptor, buffer, offset, effectiveLength, position);
+    if (openPaths.get(descriptor) === target) {
+      stats.readSyncCalls += 1;
+      stats.bytesRead += bytesRead;
+    }
+    return bytesRead;
+  };
+  try {
+    return await run(stats);
+  } finally {
+    fs.openSync = original.openSync;
+    fs.readSync = original.readSync;
+  }
+}
+
+test('an archive markdown header is detected when the first read is a short read', async () => {
+  await withHome(async (home, paths) => {
+    const file = writeArchiveMd(paths, 'short-first.md', '# Evolution experiment short\nbody\n');
+    const expected = frozenArchivesCheck(paths);
+    let check;
+    await withShortReads(file, [5], async (stats) => {
+      check = await runArchivesCheck(home, paths);
+      assert.equal(stats.shortReadCalls, 1, 'simulated a five-byte first read');
+    });
+    assert.deepEqual(check.evidence.malformed, []);
+    assert.deepEqual(check.evidence.unreadable, []);
+    assert.deepEqual(check.evidence.problems, []);
+    assert.deepEqual(check, expected);
+  });
+});
+
+test('an archive markdown header split across several short reads is still detected', async () => {
+  const schedules = [
+    ['1 then 10 bytes', [1, 10]],
+    ['7 then 7 then 9 bytes', [7, 7, 9]],
+  ];
+  await withHome(async (home, paths) => {
+    fs.mkdirSync(paths.archiveDir, { recursive: true });
+    for (const [label, limits] of schedules) {
+      const file = writeArchiveMd(paths, 'split-header.md', '# Evolution experiment split\nbody\n');
+      const expected = frozenArchivesCheck(paths);
+      let check;
+      await withShortReads(file, limits, async (stats) => {
+        check = await runArchivesCheck(home, paths);
+        assert.equal(stats.shortReadCalls, limits.length, `${label}: every scheduled short read happened`);
+      });
+      assert.deepEqual(check.evidence.malformed, [], label);
+      assert.deepEqual(check.evidence.unreadable, [], label);
+      assert.deepEqual(check.evidence.problems, [], label);
+      assert.deepEqual(check, expected, label);
+      fs.rmSync(file, { force: true });
+    }
+  });
+});
+
+test('a headerless archive markdown read through short reads reaches EOF and stays malformed', async () => {
+  await withHome(async (home, paths) => {
+    const size = (2 * MiB) + 333;
+    const file = writeArchiveMd(paths, 'large-short-malformed.md', Buffer.alloc(size, 0x78));
+    const expected = frozenArchivesCheck(paths);
+    let check;
+    await withShortReads(file, [5, 10, 64], async (stats) => {
+      check = await runArchivesCheck(home, paths);
+      assert.equal(stats.shortReadCalls, 3, 'the scheduled short reads were applied');
+      assert.equal(stats.bytesRead, size, 'the malformed file is still read to EOF through short reads');
+    });
+    assert.deepEqual(check.evidence.malformed, ['large-short-malformed.md']);
+    assert.deepEqual(check.evidence.unreadable, []);
+    assert.deepEqual(check.evidence.problems, ['1 archive file(s) without the experiment header']);
+    assert.deepEqual(check, expected);
+  });
+});
+
+test('simulated short reads affect only the target archive markdown file', async () => {
+  await withHome(async (home, paths) => {
+    const target = writeArchiveMd(paths, 'target-short.md', '# Evolution experiment target\nbody\n');
+    writeArchiveMd(paths, 'sibling-ok.md', '# Evolution experiment sibling\nbody\n');
+    writeArchiveMd(paths, 'sibling-malformed.md', 'no header in this sibling\n');
+    writeDockyardFile(paths, 'rotation.jsonl', '{"ok":true}\nnot json\n');
+    const expected = frozenArchivesCheck(paths);
+    let check;
+    await withShortReads(target, [5], async (stats) => {
+      check = await runArchivesCheck(home, paths);
+      assert.equal(stats.shortReadCalls, 1);
+    });
+    assert.ok(!check.evidence.malformed.includes('target-short.md'));
+    assert.deepEqual(check.evidence.malformed, ['sibling-malformed.md']);
+    assert.deepEqual(check.evidence.unreadable, []);
+    assert.equal(jsonlEntry(check, 'rotation.jsonl').invalid, 1);
+    assert.deepEqual(check, expected);
   });
 });

@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -1210,3 +1211,186 @@ test('carryUsageAssessments preserves an own __proto__ record key without protot
   assert.deepEqual([...result.carried].sort(), ['__proto__', 'other']);
   assert.deepEqual(result.reset, []);
 });
+
+// ---------------------------------------------------------------------------
+// F3: single source read per published record, with production output pinned.
+// ---------------------------------------------------------------------------
+
+test('summarizeCapabilityUsage reads each published source once and keeps descriptor/failure boundaries', async (t) => {
+  const env = scratch(t);
+  const ids = {
+    matched: 'evolution-promoted-000000000001',
+    ambiguousA: 'evolution-promoted-000000000002',
+    ambiguousB: 'evolution-promoted-000000000003',
+    mismatch: 'evolution-promoted-000000000004',
+    noTool: 'evolution-promoted-000000000005',
+    missing: 'evolution-promoted-000000000006',
+    oversized: 'evolution-promoted-000000000007',
+    secondMatched: 'evolution-promoted-000000000008',
+  };
+  const sources = {
+    matched: 'ctx.tools.register({ name: "matched_tool" });\n',
+    ambiguousA: 'ctx.tools.register({ name: "shared_tool" });\n',
+    ambiguousB: 'ctx.tools.register({ name: "shared_tool" });\n',
+    mismatch: 'ctx.tools.register({ name: "mismatch_tool" });\n',
+    noTool: 'return { name: "context-policy", apply() {} };\n',
+    missing: 'ctx.tools.register({ name: "missing_tool" });\n',
+    oversized: 'ctx.tools.register({ name: "oversized_tool" });\n',
+    secondMatched: 'ctx.tools.register({ name: "second_tool" });\n',
+  };
+  const modulePathFor = (id) => path.join(env.dataRoot, 'promoted', `dsh-${id}`, 'lib', 'index.js');
+  for (const key of Object.keys(ids)) {
+    writeRecord(env, { id: ids[key], source: sources[key] });
+  }
+  const modulePaths = Object.fromEntries(Object.keys(ids).map((key) => [key, modulePathFor(ids[key])]));
+  // A digest mismatch binds no sourceSha256 to the record, but its readable
+  // source still contributes tool names.
+  const indexFile = path.join(env.dataRoot, 'shared-plugins', 'published.json');
+  const indexDoc = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
+  const mismatchRow = indexDoc.plugins.find((row) => row.id === ids.mismatch);
+  mismatchRow.sourceSha256 = 'f'.repeat(64);
+  fs.writeFileSync(indexFile, `${JSON.stringify(indexDoc)}\n`);
+  // One record has no source file and one exceeds the source bound.
+  fs.rmSync(modulePaths.missing);
+  fs.writeFileSync(modulePaths.oversized, Buffer.alloc(CAPABILITY_USAGE_LIMITS.maxSourceBytes + 1, 0x61));
+  const sessionsRoot = path.join(env.root, 'sessions');
+  fs.mkdirSync(sessionsRoot, { recursive: true });
+
+  const originalOpen = fsp.open;
+  const opens = new Map();
+  fsp.open = function observedOpen(file, ...args) {
+    const key = path.resolve(String(file));
+    opens.set(key, (opens.get(key) ?? 0) + 1);
+    return originalOpen.call(this, file, ...args);
+  };
+  const metadata = {};
+  let projection;
+  try {
+    projection = await summarizeCapabilityUsage({
+      dataRoot: env.dataRoot,
+      sessionsRoot,
+      assessments: {},
+      now: Date.parse('2026-10-01T00:00:00.000Z'),
+      metadata,
+    });
+  } finally {
+    fsp.open = originalOpen;
+  }
+
+  assert.equal(projection.complete, true);
+  assert.equal(projection.recordsComplete, false);
+  assert.deepEqual(metadata.records, [
+    { id: ids.matched, toolNames: ['matched_tool'], sourcePath: modulePaths.matched, sourceSha256: sha256(sources.matched) },
+    { id: ids.ambiguousA, toolNames: ['shared_tool'], sourcePath: modulePaths.ambiguousA, sourceSha256: sha256(sources.ambiguousA) },
+    { id: ids.ambiguousB, toolNames: ['shared_tool'], sourcePath: modulePaths.ambiguousB, sourceSha256: sha256(sources.ambiguousB) },
+    { id: ids.mismatch, toolNames: ['mismatch_tool'], sourcePath: modulePaths.mismatch, sourceSha256: null },
+    { id: ids.noTool, toolNames: [], sourcePath: modulePaths.noTool, sourceSha256: sha256(sources.noTool) },
+    { id: ids.missing, toolNames: [], sourcePath: null, sourceSha256: null },
+    { id: ids.oversized, toolNames: [], sourcePath: null, sourceSha256: null },
+    { id: ids.secondMatched, toolNames: ['second_tool'], sourcePath: modulePaths.secondMatched, sourceSha256: sha256(sources.secondMatched) },
+  ]);
+  assert.deepEqual(projection.uncountableRecords, [{ id: ids.noTool, reason: 'no-tool-surface' }]);
+  assert.deepEqual(projection.failures.unreadableSources, [
+    { id: ids.missing, reason: 'source-unreadable' },
+    { id: ids.oversized, reason: 'source-unreadable' },
+  ]);
+  assert.deepEqual(projection.failures.ambiguousToolNames, [{
+    tool: 'shared_tool',
+    records: [ids.ambiguousA, ids.ambiguousB].sort(),
+  }]);
+  assert.deepEqual(projection.failures.unreadableSessions, []);
+  assert.deepEqual(projection.failures.undecompressableSessions, []);
+  assert.deepEqual(projection.records, {
+    [ids.matched]: {
+      workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 0,
+      sourceSha256: sha256(sources.matched), capabilityAssessment: 'unknown',
+    },
+    [ids.ambiguousA]: {
+      workflowInvocations: null, verificationInvocations: null, unattributedInvocations: null,
+      sourceSha256: sha256(sources.ambiguousA), capabilityAssessment: 'unknown',
+    },
+    [ids.ambiguousB]: {
+      workflowInvocations: null, verificationInvocations: null, unattributedInvocations: null,
+      sourceSha256: sha256(sources.ambiguousB), capabilityAssessment: 'unknown',
+    },
+    [ids.mismatch]: {
+      workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 0,
+      capabilityAssessment: 'unknown',
+    },
+    [ids.noTool]: {
+      workflowInvocations: null, verificationInvocations: null, unattributedInvocations: null,
+      measurement: 'no-tool-surface', sourceSha256: sha256(sources.noTool), capabilityAssessment: 'unknown',
+    },
+    [ids.missing]: {
+      workflowInvocations: null, verificationInvocations: null, unattributedInvocations: null,
+      capabilityAssessment: 'unknown',
+    },
+    [ids.oversized]: {
+      workflowInvocations: null, verificationInvocations: null, unattributedInvocations: null,
+      capabilityAssessment: 'unknown',
+    },
+    [ids.secondMatched]: {
+      workflowInvocations: 0, verificationInvocations: 0, unattributedInvocations: 0,
+      sourceSha256: sha256(sources.secondMatched), capabilityAssessment: 'unknown',
+    },
+  });
+
+  for (const key of ['matched', 'ambiguousA', 'ambiguousB', 'mismatch', 'noTool', 'secondMatched']) {
+    assert.equal(opens.get(path.resolve(modulePaths[key])) ?? 0, 1, `source ${ids[key]} must be opened exactly once`);
+  }
+  for (const key of ['missing', 'oversized']) {
+    assert.equal(opens.get(path.resolve(modulePaths[key])) ?? 0, 0, `unreadable source ${ids[key]} must not be opened`);
+  }
+});
+
+test('summarizeCapabilityUsage opens each of 200 published sources once', async (t) => {
+  const env = scratch(t);
+  const count = CAPABILITY_USAGE_LIMITS.maxRecords;
+  const sources = new Map();
+  const modulePaths = [];
+  for (let index = 0; index < count; index += 1) {
+    const id = `evolution-promoted-${index.toString(16).padStart(12, '0')}`;
+    const source = `ctx.tools.register({ name: "tool_${index}" });\n`;
+    writeRecord(env, { id, source });
+    sources.set(id, source);
+    modulePaths.push(path.join(env.dataRoot, 'promoted', `dsh-${id}`, 'lib', 'index.js'));
+  }
+  const sessionsRoot = path.join(env.root, 'sessions');
+  fs.mkdirSync(sessionsRoot, { recursive: true });
+
+  const originalOpen = fsp.open;
+  const moduleOpenCounts = new Map();
+  fsp.open = function observedOpen(file, ...args) {
+    const key = path.resolve(String(file));
+    if (modulePaths.some((modulePath) => path.resolve(modulePath) === key)) {
+      moduleOpenCounts.set(key, (moduleOpenCounts.get(key) ?? 0) + 1);
+    }
+    return originalOpen.call(this, file, ...args);
+  };
+  const metadata = {};
+  let projection;
+  try {
+    projection = await summarizeCapabilityUsage({
+      dataRoot: env.dataRoot,
+      sessionsRoot,
+      assessments: {},
+      now: Date.parse('2026-10-01T00:00:00.000Z'),
+      metadata,
+    });
+  } finally {
+    fsp.open = originalOpen;
+  }
+
+  assert.equal(projection.complete, true);
+  assert.equal(projection.recordsComplete, true);
+  assert.equal(metadata.records.length, count);
+  assert.equal(Object.keys(projection.records).length, count);
+  let totalOpens = 0;
+  for (const modulePath of modulePaths) {
+    const opens = moduleOpenCounts.get(path.resolve(modulePath)) ?? 0;
+    totalOpens += opens;
+    assert.equal(opens, 1, `source ${modulePath} must be opened exactly once`);
+  }
+  assert.equal(totalOpens, count);
+});
+
