@@ -829,3 +829,126 @@ test('a large archive markdown without the header is still read to EOF and repor
   });
 });
 
+
+/**
+ * Simulate POSIX short reads while one archive `.md` is being read: each entry
+ * in `limits` caps the byte count of one `fs.readSync` call on `targetFile`.
+ * The underlying read still advances the descriptor's own offset, so the
+ * remaining bytes stay available for the next call. Reads of every other file
+ * pass through unchanged, and the original functions are restored in finally.
+ */
+async function withShortReads(targetFile, limits, run) {
+  const target = path.resolve(targetFile);
+  const original = {
+    openSync: fs.openSync,
+    readSync: fs.readSync,
+  };
+  const openPaths = new Map();
+  const pending = [...limits];
+  const stats = { readSyncCalls: 0, bytesRead: 0, shortReadCalls: 0 };
+  fs.openSync = function (file, ...args) {
+    const descriptor = original.openSync.call(this, file, ...args);
+    openPaths.set(descriptor, path.resolve(String(file)));
+    return descriptor;
+  };
+  fs.readSync = function (descriptor, buffer, offset, length, position) {
+    let effectiveLength = length;
+    if (openPaths.get(descriptor) === target && pending.length > 0) {
+      const cap = pending.shift();
+      if (Number.isInteger(cap) && cap > 0 && cap < length) {
+        effectiveLength = cap;
+        stats.shortReadCalls += 1;
+      }
+    }
+    const bytesRead = original.readSync.call(this, descriptor, buffer, offset, effectiveLength, position);
+    if (openPaths.get(descriptor) === target) {
+      stats.readSyncCalls += 1;
+      stats.bytesRead += bytesRead;
+    }
+    return bytesRead;
+  };
+  try {
+    return await run(stats);
+  } finally {
+    fs.openSync = original.openSync;
+    fs.readSync = original.readSync;
+  }
+}
+
+test('an archive markdown header is detected when the first read is a short read', async () => {
+  await withHome(async (home, paths) => {
+    const file = writeArchiveMd(paths, 'short-first.md', '# Evolution experiment short\nbody\n');
+    const expected = frozenArchivesCheck(paths);
+    let check;
+    await withShortReads(file, [5], async (stats) => {
+      check = await runArchivesCheck(home, paths);
+      assert.equal(stats.shortReadCalls, 1, 'simulated a five-byte first read');
+    });
+    assert.deepEqual(check.evidence.malformed, []);
+    assert.deepEqual(check.evidence.unreadable, []);
+    assert.deepEqual(check.evidence.problems, []);
+    assert.deepEqual(check, expected);
+  });
+});
+
+test('an archive markdown header split across several short reads is still detected', async () => {
+  const schedules = [
+    ['1 then 10 bytes', [1, 10]],
+    ['7 then 7 then 9 bytes', [7, 7, 9]],
+  ];
+  await withHome(async (home, paths) => {
+    fs.mkdirSync(paths.archiveDir, { recursive: true });
+    for (const [label, limits] of schedules) {
+      const file = writeArchiveMd(paths, 'split-header.md', '# Evolution experiment split\nbody\n');
+      const expected = frozenArchivesCheck(paths);
+      let check;
+      await withShortReads(file, limits, async (stats) => {
+        check = await runArchivesCheck(home, paths);
+        assert.equal(stats.shortReadCalls, limits.length, `${label}: every scheduled short read happened`);
+      });
+      assert.deepEqual(check.evidence.malformed, [], label);
+      assert.deepEqual(check.evidence.unreadable, [], label);
+      assert.deepEqual(check.evidence.problems, [], label);
+      assert.deepEqual(check, expected, label);
+      fs.rmSync(file, { force: true });
+    }
+  });
+});
+
+test('a headerless archive markdown read through short reads reaches EOF and stays malformed', async () => {
+  await withHome(async (home, paths) => {
+    const size = (2 * MiB) + 333;
+    const file = writeArchiveMd(paths, 'large-short-malformed.md', Buffer.alloc(size, 0x78));
+    const expected = frozenArchivesCheck(paths);
+    let check;
+    await withShortReads(file, [5, 10, 64], async (stats) => {
+      check = await runArchivesCheck(home, paths);
+      assert.equal(stats.shortReadCalls, 3, 'the scheduled short reads were applied');
+      assert.equal(stats.bytesRead, size, 'the malformed file is still read to EOF through short reads');
+    });
+    assert.deepEqual(check.evidence.malformed, ['large-short-malformed.md']);
+    assert.deepEqual(check.evidence.unreadable, []);
+    assert.deepEqual(check.evidence.problems, ['1 archive file(s) without the experiment header']);
+    assert.deepEqual(check, expected);
+  });
+});
+
+test('simulated short reads affect only the target archive markdown file', async () => {
+  await withHome(async (home, paths) => {
+    const target = writeArchiveMd(paths, 'target-short.md', '# Evolution experiment target\nbody\n');
+    writeArchiveMd(paths, 'sibling-ok.md', '# Evolution experiment sibling\nbody\n');
+    writeArchiveMd(paths, 'sibling-malformed.md', 'no header in this sibling\n');
+    writeDockyardFile(paths, 'rotation.jsonl', '{"ok":true}\nnot json\n');
+    const expected = frozenArchivesCheck(paths);
+    let check;
+    await withShortReads(target, [5], async (stats) => {
+      check = await runArchivesCheck(home, paths);
+      assert.equal(stats.shortReadCalls, 1);
+    });
+    assert.ok(!check.evidence.malformed.includes('target-short.md'));
+    assert.deepEqual(check.evidence.malformed, ['sibling-malformed.md']);
+    assert.deepEqual(check.evidence.unreadable, []);
+    assert.equal(jsonlEntry(check, 'rotation.jsonl').invalid, 1);
+    assert.deepEqual(check, expected);
+  });
+});
