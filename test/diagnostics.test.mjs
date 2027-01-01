@@ -372,7 +372,7 @@ test('the declared support matrix is exactly the verified host versions', () => 
   // Every exact declared alternative is verified by a real install run; see
   // COMPATIBILITY.md. This test keeps the declaration and the code in step.
   const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-  assert.equal(manifest.peerDependencies['@deepseek-ai/dsh'], '0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.4.0-rc.1');
+  assert.equal(manifest.peerDependencies['@deepseek-ai/dsh'], '0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.4.0-rc.1 || 0.4.0-rc.2');
   assert.deepEqual(
     [...SUPPORTED_DSH_VERSIONS],
     manifest.peerDependencies['@deepseek-ai/dsh'].split('||').map((range) => range.trim()),
@@ -380,6 +380,7 @@ test('the declared support matrix is exactly the verified host versions', () => 
   for (const version of SUPPORTED_DSH_VERSIONS) {
     assert.equal(satisfiesRange(version, manifest.peerDependencies['@deepseek-ai/dsh']), true, `${version} must satisfy the declared range`);
   }
+  assert.equal(SUPPORTED_DSH_VERSIONS.includes('0.4.0-rc.2'), true, '0.4.0-rc.2 must be a verified host version');
   // Every declared module must declare a range that covers both hosts.
   for (const [name, range] of Object.entries(manifest.peerDependencies)) {
     if (name === 'js-yaml') continue;
@@ -397,7 +398,7 @@ test('unsupported host version is blocked with supported-range evidence', async 
   assert.equal(levelOf(report, 'host.version'), 'blocked');
   assert.equal(report.status, 'blocked');
   assert.equal(exitCodeFor(report), 2);
-  assert.match(checkOf(report, 'host.version').evidence.supported, /^0\.2\.0-rc\.2 \|\| 0\.2\.1-alpha\.1 \|\| 0\.2\.1-rc\.2 \|\| 0\.2\.2-rc\.1 \|\| 0\.2\.2-rc\.2 \|\| 0\.2\.2-rc\.3 \|\| 0\.2\.2-rc\.4 \|\| 0\.2\.2-rc\.5 \|\| 0\.3\.0-rc\.1 \|\| 0\.3\.0-rc\.2 \|\| 0\.3\.0-rc\.3 \|\| 0\.3\.0-rc\.4 \|\| 0\.4\.0-rc\.1$/);
+  assert.match(checkOf(report, 'host.version').evidence.supported, /^0\.2\.0-rc\.2 \|\| 0\.2\.1-alpha\.1 \|\| 0\.2\.1-rc\.2 \|\| 0\.2\.2-rc\.1 \|\| 0\.2\.2-rc\.2 \|\| 0\.2\.2-rc\.3 \|\| 0\.2\.2-rc\.4 \|\| 0\.2\.2-rc\.5 \|\| 0\.3\.0-rc\.1 \|\| 0\.3\.0-rc\.2 \|\| 0\.3\.0-rc\.3 \|\| 0\.3\.0-rc\.4 \|\| 0\.4\.0-rc\.1 \|\| 0\.4\.0-rc\.2$/);
   assert.match(checkOf(report, 'host.version').remediation, /0\.2\.0-rc\.2/);
   assert.match(checkOf(report, 'host.version').remediation, /0\.2\.1-alpha\.1/);
   assert.match(checkOf(report, 'host.version').remediation, /0\.2\.1-rc\.2/);
@@ -407,6 +408,21 @@ test('unsupported host version is blocked with supported-range evidence', async 
   assert.match(checkOf(report, 'host.version').remediation, /0\.2\.2-rc\.4/);
   assert.match(checkOf(report, 'host.version').remediation, /0\.2\.2-rc\.5/);
   assert.match(checkOf(report, 'host.version').remediation, /0\.3\.0-rc\.1/);
+  assert.match(checkOf(report, 'host.version').remediation, /0\.4\.0-rc\.2/);
+});
+
+test('host version 0.4.0-rc.2 is verified by the doctor, not merely range-compatible', async () => {
+  const dir = scratch('host-rc2');
+  const hostRoot = path.join(dir, 'fake-host', 'node_modules', '@deepseek-ai', 'dsh');
+  fs.mkdirSync(path.join(hostRoot, 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(hostRoot, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.4.0-rc.2', bin: { dsh: 'lib/bin.js' } }));
+  const { home } = freshHome('host-rc2-home');
+  const report = await collectDiagnostics(baseOptions(home, { cliPath: path.join(hostRoot, 'lib', 'bin.js') }));
+  const check = checkOf(report, 'host.version');
+  assert.equal(check.level, 'ok');
+  assert.equal(check.evidence.found, '0.4.0-rc.2');
+  assert.equal(check.evidence.verified, true);
+  assert.equal(check.evidence.verifiedHosts.includes('0.4.0-rc.2'), true);
 });
 
 test('a host version that only satisfies the range by build metadata is blocked, not accepted', async () => {

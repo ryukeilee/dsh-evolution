@@ -67,14 +67,16 @@ and repeated runs in one persistent scoped-REPL session do not redeclare
 bindings. The value travels through one tagged JSON record emitted via the
 official captured-output binding (`inspect`, with `console.log` as the fallback)
 and returned in `{ logs, outputTruncated?, sandbox? }`; the 0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0 programs do not
-rely on program completion. The real `0.3.0-rc.3` / `0.3.0-rc.4` / `0.4.0-rc.1`
-host probes confirm the same shipped default: `programFormat: "scoped-repl"`,
+rely on program completion. The real `0.3.0-rc.3` / `0.3.0-rc.4` / `0.4.0-rc.1` /
+`0.4.0-rc.2` host probes confirm the same shipped default: `programFormat: "scoped-repl"`,
 retained state, a top-level `return` rejected as `CODE_RUN_FAILED`
 (`Return statement is not allowed here`), and scoped-REPL allowing a top-level
 lexical name to be declared again in a later call; the wrapper still owns no
 top-level lexical declaration. DSH `0.4.0-rc.1` removed the plain REPL mode
 (only scoped-REPL remains), and its host probe confirms the same wrapper and
-captured-output transport still pass. `ptcWrappedEnvelope` still prefers a legacy `result`
+captured-output transport still pass; `0.4.0-rc.2` keeps the same dependency set
+and module generation with only the new-text-file POSIX mode difference described
+below. `ptcWrappedEnvelope` still prefers a legacy `result`
 wrapper when present and otherwise parses the tagged record from `logs` with the
 existing line-start marker, own-control-field and fail-closed rules. A missing or
 malformed projection surfaces as a failed task or a failed probe sample, never
@@ -84,9 +86,9 @@ this fix.
 
 | Component | Range |
 | --- | --- |
-| DSH | `0.2.0-rc.2`, `0.2.1-alpha.1`, `0.2.1-rc.2`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4` or `0.4.0-rc.1` (exact alternatives, enforced by `peerDependencies`; `0.2.2-rc.1` through `0.2.2-rc.5` require the host `hmr` row disabled, see [The upstream HMR transaction gap](#the-upstream-hmr-transaction-gap-on-022-rc1); `0.3.0-rc.1` through `0.4.0-rc.1` are accepted in that same deployment shape without a host defect being claimed for them) |
-| Include | `@deepseek-ai/cordis-plugin-include` exact alternatives `1.0.9`, `1.0.10-alpha.1`, `1.0.10-alpha.2`, `1.0.10`, `~1.1.0`, `1.2.0`, `1.2.1` or `1.3.0` (DSH `0.3.0-rc.3` and `0.3.0-rc.4` declare `~1.2.1`; DSH `0.4.0-rc.1` declares `~1.3.0`) |
-| Node | `^22.19.0 || >=24.0.0` for this bundle. Host requirements are separate and not ours to relax: DSH `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4` and `0.4.0-rc.1` declare `^24.22.3 || >=26.13.1`, DSH `0.2.2-rc.5` declares `>=24.9.0` |
+| DSH | `0.2.0-rc.2`, `0.2.1-alpha.1`, `0.2.1-rc.2`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4`, `0.4.0-rc.1` or `0.4.0-rc.2` (exact alternatives, enforced by `peerDependencies`; `0.2.2-rc.1` through `0.2.2-rc.5` require the host `hmr` row disabled, see [The upstream HMR transaction gap](#the-upstream-hmr-transaction-gap-on-022-rc1); `0.3.0-rc.1` through `0.4.0-rc.2` are accepted in that same deployment shape without a host defect being claimed for them) |
+| Include | `@deepseek-ai/cordis-plugin-include` exact alternatives `1.0.9`, `1.0.10-alpha.1`, `1.0.10-alpha.2`, `1.0.10`, `~1.1.0`, `1.2.0`, `1.2.1` or `1.3.0` (DSH `0.3.0-rc.3` and `0.3.0-rc.4` declare `~1.2.1`; DSH `0.4.0-rc.1` and `0.4.0-rc.2` declare `~1.3.0`) |
+| Node | `^22.19.0 || >=24.0.0` for this bundle. Host requirements are separate and not ours to relax: DSH `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4`, `0.4.0-rc.1` and `0.4.0-rc.2` declare `^24.22.3 || >=26.13.1`, DSH `0.2.2-rc.5` declares `>=24.9.0` |
 | Bundle format | `dsh.bundle.patch` + profile `dsh.profile.bundles` |
 | Retention floor (`0.2.19` ↔ `0.2.20`) | `0.2.19` cannot open an ambiguous floor written by a `0.2.20` reclaim; ordinary floors interoperate both ways ([docs/compatibility/retention-floor.md](https://github.com/ryukeilee/dsh-evolution/blob/main/docs/compatibility/retention-floor.md)) |
 
@@ -116,6 +118,37 @@ post-`0.4.1` fixes already in `0.4.2` plus the new adapter audit are recorded in
 `0.2.1-rc.2`) still require `application: "applied"` with live switches on both
 sides, while `0.2.2-rc.1` through `0.2.2-rc.5` and `0.3.0-rc.1` through
 `0.4.0-rc.1` keep the `--no-hmr` deployment shape.
+
+`0.7.0` is the stable successor of `0.6.0`: it appends the fourteenth exact DSH
+host `0.4.0-rc.2` and carries three main-chain quality fixes plus two main-chain
+performance fixes recorded in `CHANGELOG.md`. `0.4.0-rc.2` has the same
+dependency set and module generation as `0.4.0-rc.1` (Cordis `~4.3.0` resolved to
+`4.3.0`, Include `~1.3.0` resolved to `1.3.0`, loader `1.3.0`, `js-yaml ^4.3.2`,
+host `engines.node: ^24.22.3 || >=26.13.1`); its only observed behavioral
+difference is that newly created text files carry POSIX mode `0644`. The bundle
+`engines` remains `^22.19.0 || >=24.0.0`. `peerDependencies` only appends
+`|| 0.4.0-rc.2` to the exact `@deepseek-ai/dsh`, `@deepseek-ai/dsh-cordis-host-runner`
+and `@deepseek-ai/dsh-tools` alternatives; Include, Cordis and `js-yaml` ranges
+are unchanged. `lib/cordis-compat.js` only updates the `ToolsService.getAll`
+contract note to cover `0.4.0-rc.2`; runtime logic, persistence schema, 12-tool
+surface and parameters, authorization source, eight unconditional promotion
+gates, Host-only promotion, Cordis trust root and `package.json#files` whitelist
+are unchanged. The changed `lib/` modules are `cordis-compat`, `desktop-task-client`,
+`event-log-checkpoint`, `orchestrator`, `promoted-consumer` and `promoted-sharing`:
+the rollback receipt carries a bounded redacted canary projection (with a minimal
+canary fallback under the 2 MiB cap so the crash-window rebuilt archive keeps
+`## Canary`), `planLogPrune()` counts the `keep` quota over non-empty complete
+records only, `delegate` rejects an existing corrupt/unreadable same-id state
+with `E_DESKTOP_TASK_ID_CONFLICT` without writing an orphan request or changing
+state bytes, promoted reads bound allocation by file size, and the consumer
+projects previous activation rows once into a first-wins map passed to
+`evaluateSharedRecord` and both fallbacks. Performance data and its non-memory
+boundary: `docs/performance/main-chain-read-buffer-and-row-index-20270101.md`.
+The same fourteen exact hosts use the acceptance shape described below (three
+HMR-enabled hosts and eleven `--no-hmr` hosts, with `0.4.0-rc.2` using
+`--no-hmr --experience-evolution` on Node `24.x` and the rc.3 contract plus
+`o4-custom-preset-tool-registration` probes); per-host results are recorded in
+`docs/evidence/dsh-<host>.json` and bound by `release/manifest.json`.
 
 `0.6.0` is a quality release on top of `0.5.1`: it changes no host
 interface, compatibility range, declared host set, persistence schema version,
@@ -186,6 +219,7 @@ node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.2 --no-hmr --exp
 node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.3 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.3.0-rc.3.json
 node scripts/acceptance/run-host-acceptance.mjs --host 0.3.0-rc.4 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.3.0-rc.4.json
 node scripts/acceptance/run-host-acceptance.mjs --host 0.4.0-rc.1 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.4.0-rc.1.json
+node scripts/acceptance/run-host-acceptance.mjs --host 0.4.0-rc.2 --no-hmr --experience-evolution --out /tmp/dsh-acceptance-0.4.0-rc.2.json
 ```
 
 These explicit `--out` paths keep the committed `docs/evidence/` files intact.
@@ -200,10 +234,13 @@ Evidence: `docs/evidence/dsh-0.2.0-rc.2.json`,
 `docs/evidence/dsh-0.2.2-rc.4.json`,
 `docs/evidence/dsh-0.2.2-rc.5.json`, `docs/evidence/dsh-0.3.0-rc.1.json`,
 `docs/evidence/dsh-0.3.0-rc.2.json`, `docs/evidence/dsh-0.3.0-rc.3.json`,
-`docs/evidence/dsh-0.3.0-rc.4.json` and
-`docs/evidence/dsh-0.4.0-rc.1.json` (host scratch paths redacted; the
+`docs/evidence/dsh-0.3.0-rc.4.json`,
+`docs/evidence/dsh-0.4.0-rc.1.json` and
+`docs/evidence/dsh-0.4.0-rc.2.json` (host scratch paths redacted; the
 `0.4.0-rc.1` record was produced with `--no-hmr --experience-evolution
---cross-entry` and has 42 passing steps). Each file
+--cross-entry` and has 42 passing steps; the `0.4.0-rc.2` record is produced
+with `--no-hmr --experience-evolution` and its final result is read from the
+committed evidence file). Each file
 records the `contentSha256` of the package it installed and the `sha256` of the
 bytes it installed. `npm run pack:check` and `test/release-pin.test.mjs` keep the
 two records apart instead of comparing every file to the pin: a host the pin
@@ -212,8 +249,10 @@ host the pin never covered must describe the content this tree builds, because a
 older build's record proves nothing about this one. `0.4.2` pinned the previous
 twelve hosts; the `0.5.0` release added `0.4.0-rc.1` and pins all thirteen
 hosts; the `0.5.1` and `0.6.0` release pins cover the same thirteen declared hosts.
-This is why a host's record moves from the added-host lane to the pinned lane
-only when a new pin is cut.
+`0.7.0` declares `0.4.0-rc.2` as the fourteenth host; its pin covers all
+fourteen hosts including `0.4.0-rc.2` (the `0.6.0` pin keeps its thirteen).
+A host's record only moves from the added-host lane to the pinned lane when a
+new pin is cut.
 The split is `release/manifest.json#verifiedHosts`, so it moves only when a new
 pin is cut, never when the working tree changes. The harness is self-contained: it installs the
 official host release itself, so a fresh checkout can re-derive every file. CI
@@ -315,7 +354,12 @@ the same thirteen-host base plus `--experience-evolution` matrix for its
 pinned artifact; its base probes use honest lifecycle/failed-Trial and kernel
 probe paths described above (old hosts verify legacy gate refusal and clean
 revert instead of fabricating promotion evidence), while
-`--experience-evolution` keeps real probe-derived evidence.
+`--experience-evolution` keeps real probe-derived evidence. `0.7.0` extends the
+same base plus `--experience-evolution` matrix to fourteen hosts by adding
+`0.4.0-rc.2` (same Cordis 4.3 / Include 1.3 / loader 1.3 generation as
+`0.4.0-rc.1`, only the new-text-file `0644` behavior difference); its pin
+covers all fourteen hosts, and per-host results are recorded in
+`docs/evidence/dsh-<host>.json` and bound by `release/manifest.json`.
 
 ### Verified compatibility matrix
 
@@ -334,9 +378,10 @@ revert instead of fabricating promotion evidence), while
 | `0.3.0-rc.3` | `4.2.1` | `1.2.1` | `1.2.1` | yes — `docs/evidence/dsh-0.3.0-rc.3.json` (full acceptance, 27/27 steps, host `hmr` row disabled; includes the rc.3 Standard/Chat tool-visibility and default persistent scoped-REPL PTC contract steps) |
 | `0.3.0-rc.4` | `4.2.1` | `1.2.1` | `1.2.1` | yes — `docs/evidence/dsh-0.3.0-rc.4.json` (full acceptance, 28/28 steps, host `hmr` row disabled; includes the rc.3 Standard/Chat tool-visibility and default persistent scoped-REPL PTC contract steps plus the rc.4 Bash omitted/provided-description step) |
 | `0.4.0-rc.1` | `4.3.0` | `1.3.0` | `1.3.0` | yes — `docs/evidence/dsh-0.4.0-rc.1.json` (full acceptance with `--no-hmr --experience-evolution --cross-entry`, 42/42 steps; includes Standard/Chat visibility, default scoped-REPL PTC, removed workflow-tool absence and the `o4-custom-preset-tool-registration` step; host `hmr` row disabled) |
+| `0.4.0-rc.2` | `4.3.0` | `1.3.0` | `1.3.0` | yes — `docs/evidence/dsh-0.4.0-rc.2.json` (final result in the committed evidence file; `--no-hmr --experience-evolution`, 28-step structure including Standard/Chat visibility, default scoped-REPL PTC, removed workflow-tool absence and the `o4-custom-preset-tool-registration` step; host `hmr` row disabled) |
 
-The `0.2.2-rc.1` through `0.2.2-rc.5` hosts, all four `0.3.0-rc.*` hosts and
-`0.4.0-rc.1` additionally run the experience-driven acceptance
+The `0.2.2-rc.1` through `0.2.2-rc.5` hosts, all four `0.3.0-rc.*` hosts,
+`0.4.0-rc.1` and `0.4.0-rc.2` additionally run the experience-driven acceptance
 (`--experience-evolution`, four separate processes over one `$DSH_HOME`): real
 tool failures are recorded by the bundled collector, `evolution_plan` discovers
 the recurring target from that shared experience, a paired baseline/candidate
@@ -698,6 +743,24 @@ beside the pre-existing `^4.0.1` so the verified new generation is explicit
 without narrowing old hosts. No persistence schema, tool name/parameter,
 authorization source or promotion gate changes.
 
+#### `0.4.0-rc.1` -> `0.4.0-rc.2`: same generation, 0644 new-text-file mode
+
+`@deepseek-ai/dsh@0.4.0-rc.2` declares the same dependency set as `0.4.0-rc.1`
+(Cordis `~4.3.0`, Include `~1.3.0`, loader `~1.3.0`, `js-yaml ^4.3.2`) and the
+same `engines.node: ^24.22.3 || >=26.13.1`; the resolved generation stays Cordis
+`4.3.0`, Include `1.3.0`, loader `1.3.0` and `dsh-tools` /
+`dsh-cordis-host-runner` `0.4.0-rc.2`. The only observed behavioral difference is
+that newly created text files carry POSIX mode `0644`; package pins move to
+`0.4.0-rc.2`. No adapter or runtime source edit is needed: `lib/cordis-compat.js`
+only updates the `ToolsService.getAll(scope?)` contract note to name
+`0.3.0-rc.1` through `0.4.0-rc.2`. `peerDependencies` and the lockfile append
+`|| 0.4.0-rc.2` to the same three exact host declarations; `EXPERIENCE_EVOLUTION_HOSTS`,
+`RC3_CONTRACT_HOSTS` and the `o4-preset-probe.mjs` / `rc3-contract-probe.mjs`
+coverage include `0.4.0-rc.2`, and the CI matrix has fourteen host rows with
+`0.4.0-rc.2` on `--no-hmr --experience-evolution` and Node `24.x`. Persistence
+schema, tool surface, authorization source, promotion gates and trust-root
+judgments are unchanged; evidence: `docs/evidence/dsh-0.4.0-rc.2.json`.
+
 On the host itself, `docs/evidence/host-probe-0.3.0-rc.1-tool-surface.json` is a
 bounded extract of a read-only probe that ran inside a real `0.3.0-rc.1` boot:
 `getAll` present, `schemas` absent, `execute` present, the catalogue read
@@ -717,13 +780,13 @@ that the `0.3.0` release installs on that runtime with no exemption — it does
 `0.3.1`, `0.3.2` and `0.3.3` do not add a new Desktop run. The Desktop CLI resolves host modules
 from its own asar-packed runtime, so on that path `host.modules` stays
 `not-evaluated` (`host-package-root-unavailable`) and `host.composition` stays
-`not-evaluated` (profile not fully initialized); the thirteen
+`not-evaluated` (profile not fully initialized); the fourteen
 `docs/evidence/dsh-<host>.json` runs remain the module-level evidence. For
-`0.4.0`, `0.4.1`, `0.4.2`, `0.5.0`, `0.5.1` and `0.6.0`, real Desktop Standard positive / Chat
+`0.4.0`, `0.4.1`, `0.4.2`, `0.5.0`, `0.5.1`, `0.6.0` and `0.7.0`, real Desktop Standard positive / Chat
 restriction and real T3 ACP default-persistent acceptance are performed by the
 Lead's isolated on-site acceptance (with the private six-plugin evidence kept
-outside this public repository); this repository's `0.3.0-rc.3`, `0.3.0-rc.4`
-and `0.4.0-rc.1` host probes are additional isolated module-level checks, not
+outside this public repository); this repository's `0.3.0-rc.3`, `0.3.0-rc.4`,
+`0.4.0-rc.1` and `0.4.0-rc.2` host probes are additional isolated module-level checks, not
 substitutes for those real client runs.
 
 <a id="the-upstream-hmr-transaction-gap-on-022-rc1"></a>

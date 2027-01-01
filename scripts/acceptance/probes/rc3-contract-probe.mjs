@@ -1,9 +1,9 @@
 /**
- * Shared checks for the DSH 0.3.0-rc.3 / 0.3.0-rc.4 session-boundary contract.
+ * Shared checks for the DSH 0.3.0-rc.3 / 0.3.0-rc.4 / 0.4.0 session-boundary contract.
  *
  * Loaded only by `scripts/acceptance/run-host-acceptance.mjs` through its
  * `bootProbe` helper for the isolated Web-profile host acceptance of
- * DSH 0.3.0-rc.3 and 0.3.0-rc.4. Those hosts verify the shipped session
+ * DSH 0.3.0-rc.3, 0.3.0-rc.4, 0.4.0-rc.1 and 0.4.0-rc.2. Those hosts verify the shipped session
  * contract:
  *
  *   - a Standard session sees and executes the installed Evolution tools
@@ -17,7 +17,9 @@
  *     nested failure, and a top-level return is rejected;
  *   - on 0.3.0-rc.4 only, the built-in Bash tool executes through the official
  *     pipeline both with an omitted description and with a supplied
- *     description, returning exit code 0 and the fixed fixture marker.
+ *     description, returning exit code 0 and the fixed fixture marker;
+ *   - on 0.4.0-rc.1 and 0.4.0-rc.2, the removed workflow tool and service are
+ *     absent from the live runtime.
  *
  * Only fixture-owned names, codes, booleans and bounded diagnostics are
  * returned; no session content, paths or model credentials are read.
@@ -37,7 +39,7 @@ import { readToolCatalogue } from '../../../lib/cordis-compat.js';
 
 const RC3_EVOLUTION_TOOL_COUNT = 12;
 const RC4_HOST = '0.3.0-rc.4';
-const O4_HOST = '0.4.0-rc.1';
+const O4_HOSTS = Object.freeze(['0.4.0-rc.1', '0.4.0-rc.2']);
 const BASH_DESCRIPTION_FIXTURE = 'evolution-rc4-bash-description-fixture';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -129,7 +131,8 @@ async function runRc3Contract(ctx, { cwd = process.cwd(), host = '' } = {}) {
         lookupUndefined: ctx.tools.get('workflow', standard.agent) === undefined && ctx.tools.get('workflow', chat.agent) === undefined,
         engineAbsent: ctx.get?.('workflowEngine') === undefined,
       };
-      const removedWorkflowOk = host !== O4_HOST
+      const o4Host = O4_HOSTS.includes(host);
+      const removedWorkflowOk = !O4_HOSTS.includes(host)
         || (removedWorkflow.visible && removedWorkflow.lookupUndefined && removedWorkflow.engineAbsent);
 
       return {
@@ -149,7 +152,7 @@ async function runRc3Contract(ctx, { cwd = process.cwd(), host = '' } = {}) {
           && errorCode(chatDirectRunCode) === 'UNKNOWN_TOOL'
           && ptcDirectCallRefusal(chatDirectEvolution, 'evolution_runtime_inspect') === null
           && removedWorkflowOk,
-        ...(host === O4_HOST ? { removedWorkflow } : {}),
+        ...(o4Host ? { removedWorkflow } : {}),
         standard: {
           visibleCount: standardVisible.length,
           evolutionTools: standardEvolution,

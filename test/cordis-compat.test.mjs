@@ -836,6 +836,12 @@ test('the catalogue surface reports which method answered', async () => {
   assert.match(absent.contract, /getAll\(scope\?\)/);
   assert.match(absent.contract, /schemas\(scope\?, toolSet\?\)/);
 
+  // The declared host surface for ToolsService.getAll() is recorded up to the
+  // newest verified host, 0.4.0-rc.2, not only 0.4.0-rc.1.
+  const catalogueSurface = probeSurfaces(new Context()).probes.find((probe) => probe.api.includes('visible tool catalogue'));
+  assert.ok(catalogueSurface, 'the visible tool catalogue surface must be probed');
+  assert.match(catalogueSurface.contract, /from 0\.3\.0-rc\.1 through 0\.4\.0-rc\.2/);
+
   // A real host context answers through `ctx.get('tools')`/`ctx.tools`.
   const ctx = new Context();
   class Tools extends Service {

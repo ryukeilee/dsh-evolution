@@ -163,8 +163,8 @@ test('CI runs the unit tests, the package checks and both supported hosts', () =
   const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
   const declared = manifest.peerDependencies['@deepseek-ai/dsh'].split('||').map((value) => value.trim());
   assert.deepEqual([...jobs['host-acceptance'].strategy.matrix.host].sort(), [...declared].sort());
-  assert.equal(declared.length, 13, 'the matrix covers all thirteen exact hosts including DSH 0.3.0-rc.3, 0.3.0-rc.4 and 0.4.0-rc.1');
-  for (const host of ['0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.1']) {
+  assert.equal(declared.length, 14, 'the matrix covers all fourteen exact hosts including DSH 0.3.0-rc.3, 0.3.0-rc.4, 0.4.0-rc.1 and 0.4.0-rc.2');
+  for (const host of ['0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.1', '0.4.0-rc.2']) {
     const row = matrixRows(jobs['host-acceptance']).find((entry) => entry.host === host);
     assert.equal(row?.acceptance_args, '--no-hmr --experience-evolution');
     assert.equal(row?.node, '24.x');
@@ -194,7 +194,7 @@ test('every host acceptance entry runs on a Node the host itself declares', () =
   const rows = matrixRows(job);
   const byHost = new Map(rows.map((row) => [row.host, row]));
   const DEFAULT_NODE = '22.19.0';
-  const HIGHER_FLOOR_HOSTS = ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.1'];
+  const HIGHER_FLOOR_HOSTS = ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.1', '0.4.0-rc.2'];
   const nodeOf = (host) => byHost.get(host)?.node ?? DEFAULT_NODE;
 
   assert.deepEqual([...byHost.keys()].sort(), [...job.strategy.matrix.host].sort(),

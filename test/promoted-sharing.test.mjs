@@ -748,3 +748,161 @@ test('X: shared publication documents are read through the bounded reader and fa
   assert.equal((await readDisableState(env.paths)).status, 'absent');
   assert.equal((await readConsumerState(env.paths, 'acp')).status, 'absent');
 });
+
+test('small promoted plugins and shared documents are not preallocated to their maximum bounds', async (t) => {
+  const env = await fixture(t);
+  const record = await buildRecord(env);
+  await publishSharedRecord(env.paths, record);
+  await setDisabledForProfile(env.paths, { pluginId: record.id, profile: 'acp', disabled: true });
+  const state = consumerStateDocument({
+    profile: 'acp',
+    host: HOST,
+    indexUpdatedAt: '2026-01-01T00:00:00.000Z',
+    compositionPath: null,
+    plugins: [{ id: record.id, status: 'active' }],
+  });
+  await writeConsumerState(env.paths, 'acp', state);
+
+  const originalAllocUnsafe = Buffer.allocUnsafe;
+  const track = async (operation) => {
+    const sizes = [];
+    Buffer.allocUnsafe = function trackedAllocUnsafe(size) {
+      sizes.push(Number(size));
+      return originalAllocUnsafe.call(Buffer, size);
+    };
+    try {
+      const result = await operation();
+      return { result, sizes };
+    } finally {
+      Buffer.allocUnsafe = originalAllocUnsafe;
+    }
+  };
+  t.after(() => { Buffer.allocUnsafe = originalAllocUnsafe; });
+
+  // A small source and manifest must not allocate the 1 MiB digest buffer or a
+  // 1 MiB+1 manifest buffer just because those are the validation limits.
+  const manifestBytes = await fs.readFile(path.join(env.pluginDir, 'package.json'));
+  const smallBound = 256 * 1024;
+  for (const includeSource of [false, true]) {
+    const { result: plugin, sizes } = await track(() => readPromotedPlugin(env.paths, {
+      ...env.durable,
+      ...(includeSource ? { includeSource: true } : {}),
+    }));
+    assert.ok(sizes.every((size) => size < smallBound), `small plugin read allocated ${JSON.stringify(sizes)}`);
+    assert.equal(plugin.sourceSha256, HEX(env.source));
+    assert.equal(plugin.manifestSha256, HEX(manifestBytes));
+    if (includeSource) {
+      assert.deepEqual(plugin.source, Buffer.from(env.source));
+    } else {
+      assert.equal(Object.hasOwn(plugin, 'source'), false);
+    }
+  }
+
+  // The same applies to small shared documents read with the 4 MiB document
+  // bound, and to missing documents that cannot be read at all.
+  const documentReaders = [
+    ['index', () => readSharedIndex(env.paths), 'ok'],
+    ['disable', () => readDisableState(env.paths), 'ok'],
+    ['consumer state', () => readConsumerState(env.paths, 'acp'), 'ok'],
+  ];
+  for (const [label, read, expectedStatus] of documentReaders) {
+    const { result, sizes } = await track(read);
+    assert.equal(result.status, expectedStatus, `${label} small read status`);
+    assert.ok(sizes.every((size) => size < smallBound), `${label} small read allocated ${JSON.stringify(sizes)}`);
+  }
+
+  const shared = sharingPaths(env.paths);
+  await fs.rm(shared.indexPath);
+  await fs.rm(shared.disablePath);
+  await fs.rm(shared.statePath('acp'));
+  for (const [label, read] of [
+    ['index', () => readSharedIndex(env.paths)],
+    ['disable', () => readDisableState(env.paths)],
+    ['consumer state', () => readConsumerState(env.paths, 'acp')],
+  ]) {
+    const { result, sizes } = await track(read);
+    assert.equal(result.status, 'absent', `${label} missing read status`);
+    assert.ok(sizes.every((size) => size < smallBound), `${label} missing read allocated ${JSON.stringify(sizes)}`);
+  }
+});
+
+test('promoted source and manifest boundary semantics stay unchanged', async (t) => {
+  const env = await fixture(t);
+  const manifestPath = path.join(env.pluginDir, 'package.json');
+  const originalManifest = await fs.readFile(manifestPath);
+
+  // A zero-byte source hashes as the empty byte string and is returned as an
+  // empty Buffer only when the caller opts in.
+  await fs.writeFile(env.modulePath, Buffer.alloc(0));
+  const emptyDefault = await readPromotedPlugin(env.paths, env.durable);
+  assert.equal(emptyDefault.sourceSha256, HEX(Buffer.alloc(0)));
+  assert.equal(Object.hasOwn(emptyDefault, 'source'), false);
+  const emptyWithSource = await readPromotedPlugin(env.paths, { ...env.durable, includeSource: true });
+  assert.equal(emptyWithSource.sourceSha256, emptyDefault.sourceSha256);
+  assert.deepEqual(emptyWithSource.source, Buffer.alloc(0));
+  const emptyAtLimit = await readPromotedPlugin(env.paths, { ...env.durable, includeSource: true, maxSourceBytes: 0 });
+  assert.equal(emptyAtLimit.source.length, 0);
+
+  // Exactly at the source bound is accepted; one byte below it is refused with
+  // the same error in both modes.
+  const source = Buffer.from('export const name = "boundary";\n');
+  await fs.writeFile(env.modulePath, source);
+  const atBound = await readPromotedPlugin(env.paths, { ...env.durable, includeSource: true, maxSourceBytes: source.length });
+  assert.deepEqual(atBound.source, source);
+  assert.equal(atBound.sourceSha256, HEX(source));
+  for (const includeSource of [false, true]) {
+    await assert.rejects(
+      readPromotedPlugin(env.paths, {
+        ...env.durable,
+        ...(includeSource ? { includeSource: true } : {}),
+        maxSourceBytes: source.length - 1,
+      }),
+      /Shared plugin source exceeds its size bound/,
+    );
+  }
+
+  // The manifest bound keeps its exact error text.
+  const oversizedManifest = Buffer.from(`{"name":${JSON.stringify(env.durable.pluginName)},"pad":"${'x'.repeat(1024 * 1024)}"}`);
+  await fs.writeFile(manifestPath, oversizedManifest);
+  await assert.rejects(
+    readPromotedPlugin(env.paths, env.durable),
+    /Shared plugin manifest exceeds the 1048576-byte validation limit/,
+  );
+  await fs.writeFile(manifestPath, originalManifest);
+
+  // Missing directories and wrong entry types keep their closed rejection.
+  await assert.rejects(
+    readPromotedPlugin(env.paths, {
+      ...env.durable,
+      pluginName: 'dsh-evolution-promoted-ffffffffffff',
+      moduleUrl: pathToFileURL(path.join(env.paths.pluginRoot, 'dsh-evolution-promoted-ffffffffffff', 'lib', 'index.js')).href,
+    }),
+    /Shared plugin directory is missing or reached through a symbolic link/,
+  );
+  await fs.mkdir(path.join(env.pluginDir, 'lib', 'directory-entry'));
+  await assert.rejects(
+    readPromotedPlugin(env.paths, {
+      ...env.durable,
+      entry: 'lib/directory-entry',
+      moduleUrl: pathToFileURL(path.join(env.pluginDir, 'lib', 'directory-entry')).href,
+    }),
+    /Shared plugin entry is missing or a symbolic link/,
+  );
+
+  // A symlinked manifest is not a regular manifest file.
+  const realManifest = path.join(env.pluginDir, 'real-package.json');
+  await fs.rename(manifestPath, realManifest);
+  await fs.symlink(realManifest, manifestPath);
+  await assert.rejects(
+    readPromotedPlugin(env.paths, env.durable),
+    /Shared plugin manifest is missing or a symbolic link/,
+  );
+
+  // A directory at a shared document path is unreadable, never thrown past the
+  // reader's classification.
+  const shared = sharingPaths(env.paths);
+  await fs.mkdir(path.dirname(shared.indexPath), { recursive: true });
+  await fs.rm(shared.indexPath, { force: true });
+  await fs.mkdir(shared.indexPath);
+  assert.equal((await readSharedIndex(env.paths)).status, 'unreadable');
+});

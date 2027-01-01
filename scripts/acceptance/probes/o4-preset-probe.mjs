@@ -1,5 +1,5 @@
 /**
- * Shared acceptance probe for the DSH 0.4.0-rc.1 custom preset / tool
+ * Shared acceptance probe for the DSH 0.4.0-rc.1 / 0.4.0-rc.2 custom preset / tool
  * registration contract.
  *
  * Loaded by `scripts/acceptance/run-host-acceptance.mjs` with the shipped

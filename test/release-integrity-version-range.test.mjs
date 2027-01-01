@@ -73,8 +73,9 @@ test('the declared DSH host range accepts exactly the verified hosts', () => {
   assert.equal(satisfiesRange('0.3.0-rc.3', range), true);
   assert.equal(satisfiesRange('0.3.0-rc.4', range), true);
   assert.equal(satisfiesRange('0.4.0-rc.1', range), true);
+  assert.equal(satisfiesRange('0.4.0-rc.2', range), true);
   assert.equal(satisfiesRange('0.3.0-rc.5', range), false);
-  assert.equal(satisfiesRange('0.4.0-rc.2', range), false);
+  assert.equal(satisfiesRange('0.4.0-rc.5', range), false);
   assert.equal(satisfiesRange('0.4.0', range), false);
   // Build metadata is ignored by semver precedence and by the range itself; the
   // exact-host verdict is a separate fact the doctor keeps in evidence.
@@ -138,8 +139,8 @@ test('the declared module ranges keep their current verdicts', () => {
     assert.equal(satisfiesRange('0.3.0-rc.3', peers[name]), true, name);
     assert.equal(satisfiesRange('0.3.0-rc.4', peers[name]), true, name);
     assert.equal(satisfiesRange('0.4.0-rc.1', peers[name]), true, name);
+    assert.equal(satisfiesRange('0.4.0-rc.2', peers[name]), true, name);
     assert.equal(satisfiesRange('0.3.0-rc.5', peers[name]), false, name);
-    assert.equal(satisfiesRange('0.4.0-rc.2', peers[name]), false, name);
     assert.equal(satisfiesRange('0.4.0', peers[name]), false, name);
   }
 
@@ -151,10 +152,23 @@ test('the declared module ranges keep their current verdicts', () => {
   assert.equal(satisfiesRange('0.3.0-rc.3', dsh), true);
   assert.equal(satisfiesRange('0.3.0-rc.4', dsh), true);
   assert.equal(satisfiesRange('0.4.0-rc.1', dsh), true);
+  assert.equal(satisfiesRange('0.4.0-rc.2', dsh), true);
   assert.equal(satisfiesRange('0.3.0-rc.5', dsh), false);
-  assert.equal(satisfiesRange('0.4.0-rc.2', dsh), false);
   assert.equal(satisfiesRange('0.4.0', dsh), false);
   assert.equal(satisfiesRange('0.3.0', dsh), false);
+});
+
+test('the lockfile mirrors the declared exact host and module peer ranges including 0.4.0-rc.2', () => {
+  const lock = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package-lock.json'), 'utf8'));
+  const locked = lock.packages?.['']?.peerDependencies ?? {};
+  for (const name of ['@deepseek-ai/dsh', '@deepseek-ai/dsh-cordis-host-runner', '@deepseek-ai/dsh-tools']) {
+    assert.ok(Object.hasOwn(locked, name), `package-lock.json is missing the root peer ${name}`);
+    assert.equal(locked[name], peers[name], `${name} peer range drifts between package.json and package-lock.json`);
+    assert.ok(
+      locked[name].split('||').map((value) => value.trim()).includes('0.4.0-rc.2'),
+      `${name} must declare the verified 0.4.0-rc.2 host release`,
+    );
+  }
 });
 
 test('the declared Node.js engine range is unchanged', () => {

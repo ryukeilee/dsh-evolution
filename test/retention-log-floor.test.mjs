@@ -601,3 +601,69 @@ test('reclaim refuses floor corruption before replacing the committed proof', as
     assert.deepEqual(logBytes(f.config.eventBridgePath), damaged);
   } finally { await port.close().catch(() => {}); }
 });
+
+test('a blank line never consumes the retained-record quota or leaves only blank bytes', async (t) => {
+  const applied = {};
+  const lines = [];
+  for (let index = 0; index < 3; index += 1) {
+    const payload = event(`blank-${index}`, index);
+    const envelope = signEventBridgeEnvelope(payload, { key: KEY, writer: WRITER, sequence: index + 1 });
+    applied[envelope.event.eventId] = envelope.mac;
+    lines.push(JSON.stringify(envelope));
+  }
+
+  // Direct plan: interleaved and trailing blank lines must not be counted as
+  // records in the keep quota. The newest one non-empty record stays, with the
+  // blank lines after it in the retained tail.
+  const withBlanks = Buffer.from(`${lines[0]}\n\n${lines[1]}\n${lines[2]}\n\n`, 'utf8');
+  const expectedRetained = Buffer.from(`${lines[2]}\n\n`, 'utf8');
+  const plan = planLogPrune({ buffer: withBlanks, key: KEY, writer: WRITER, applied, retainRecords: 1 });
+  assert.ok(plan, 'two older records are still pruned');
+  assert.deepEqual(plan.prunable.map((pair) => pair.eventId), [
+    JSON.parse(lines[0]).event.eventId,
+    JSON.parse(lines[1]).event.eventId,
+  ]);
+  assert.equal(plan.boundaryRecords, 2, 'blank lines are not discarded records');
+  assert.equal(plan.prefixBytes, withBlanks.length - expectedRetained.length);
+  assert.deepEqual(withBlanks.subarray(plan.prefixBytes), expectedRetained, 'the newest record and its trailing blank stay');
+  assert.equal(plan.tail.bytes, expectedRetained.length);
+  assert.equal(plan.tail.digest, digestLogBytes(KEY, expectedRetained));
+  assert.equal(plan.prior.bytes, withBlanks.length);
+  assert.equal(plan.prior.digest, digestLogBytes(KEY, withBlanks));
+
+  // A single record followed by blank lines is already the whole quota: there
+  // is nothing before it worth discarding, and returning a plan that leaves
+  // only `\n` would delete the last record.
+  const singleWithBlanks = Buffer.from(`${lines[0]}\n\n`, 'utf8');
+  assert.equal(planLogPrune({ buffer: singleWithBlanks, key: KEY, writer: WRITER, applied, retainRecords: 1 }), null);
+
+  // End-to-end reclaim: the floor and the ledger markers must keep the newest
+  // record, not trade it away for the trailing blank line.
+  const f = await fixture(t);
+  const port = await openPort(f);
+  try {
+    writeMeasurements(f.config, 3);
+    assert.deepEqual(await port.flush(), { applied: 3, duplicates: 0 });
+    const original = logBytes(f.config.eventBridgePath);
+    const lastLineStart = original.lastIndexOf(0x0a, original.length - 2) + 1;
+    fs.appendFileSync(f.config.eventBridgePath, '\n');
+    const expectedKept = Buffer.concat([original.subarray(lastLineStart), Buffer.from('\n')]);
+    const report = await port.reclaim({ confirmation: true, archives: false, log: true, retainRecords: 1 });
+    assert.equal(report.log.status, 'discarded');
+    assert.equal(report.log.discardedRecords, 2);
+    assert.equal(report.log.prunedMarkers, 2);
+    assert.equal(report.log.discardedBytes, lastLineStart);
+    const after = ledger(f);
+    assert.equal(Object.keys(after.applied).length, 1, 'only the newest record keeps its marker');
+    assert.equal(Object.hasOwn(after.applied, 'evolution:measurement-completed:exp-0000'), false);
+    assert.equal(Object.hasOwn(after.applied, 'evolution:measurement-completed:exp-0001'), false);
+    assert.equal(Object.hasOwn(after.applied, 'evolution:measurement-completed:exp-0002'), true);
+    const kept = logBytes(f.config.eventBridgePath);
+    assert.deepEqual(kept, expectedKept, 'the reclaimed log still contains the newest record');
+    assert.equal(after.retention.log.records, 2);
+    assert.equal(after.retention.markers.pruned, 2);
+    assert.equal(after.retention.log.tail.bytes, expectedKept.length);
+    assert.equal(after.retention.log.tail.digest, digestLogBytes(KEY, expectedKept));
+    assert.equal(evolutionDomainSpec.global.schema.safeParse(after).success, true);
+  } finally { await port.close().catch(() => {}); }
+});
