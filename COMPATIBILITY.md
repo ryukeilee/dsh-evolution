@@ -148,7 +148,7 @@ The same fourteen exact hosts use the acceptance shape described below (three
 HMR-enabled hosts and eleven `--no-hmr` hosts, with `0.4.0-rc.2` using
 `--no-hmr --experience-evolution` on Node `24.x` and the rc.3 contract plus
 `o4-custom-preset-tool-registration` probes); per-host results are recorded in
-`docs/evidence/dsh-<host>.json` once the release pin is cut.
+`docs/evidence/dsh-<host>.json` and bound by `release/manifest.json`.
 
 `0.6.0` is a quality release on top of `0.5.1`: it changes no host
 interface, compatibility range, declared host set, persistence schema version,
@@ -249,10 +249,10 @@ host the pin never covered must describe the content this tree builds, because a
 older build's record proves nothing about this one. `0.4.2` pinned the previous
 twelve hosts; the `0.5.0` release added `0.4.0-rc.1` and pins all thirteen
 hosts; the `0.5.1` and `0.6.0` release pins cover the same thirteen declared hosts.
-`0.7.0` declares `0.4.0-rc.2` as the fourteenth host; its pin, when cut by the
-release step, covers all fourteen (the `0.6.0` pin keeps its thirteen).
-This is why a host's record moves from the added-host lane to the pinned lane
-only when a new pin is cut.
+`0.7.0` declares `0.4.0-rc.2` as the fourteenth host; its pin covers all
+fourteen hosts including `0.4.0-rc.2` (the `0.6.0` pin keeps its thirteen).
+A host's record only moves from the added-host lane to the pinned lane when a
+new pin is cut.
 The split is `release/manifest.json#verifiedHosts`, so it moves only when a new
 pin is cut, never when the working tree changes. The harness is self-contained: it installs the
 official host release itself, so a fresh checkout can re-derive every file. CI
@@ -357,8 +357,9 @@ revert instead of fabricating promotion evidence), while
 `--experience-evolution` keeps real probe-derived evidence. `0.7.0` extends the
 same base plus `--experience-evolution` matrix to fourteen hosts by adding
 `0.4.0-rc.2` (same Cordis 4.3 / Include 1.3 / loader 1.3 generation as
-`0.4.0-rc.1`, only the new-text-file `0644` behavior difference); its pin and
-per-host results are produced by the release step.
+`0.4.0-rc.1`, only the new-text-file `0644` behavior difference); its pin
+covers all fourteen hosts, and per-host results are recorded in
+`docs/evidence/dsh-<host>.json` and bound by `release/manifest.json`.
 
 ### Verified compatibility matrix
 
