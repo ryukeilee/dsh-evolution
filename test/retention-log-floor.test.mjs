@@ -652,7 +652,7 @@ test('a blank line never consumes the retained-record quota or leaves only blank
     assert.equal(report.log.status, 'discarded');
     assert.equal(report.log.discardedRecords, 2);
     assert.equal(report.log.prunedMarkers, 2);
-    assert.equal(report.log.discardedBytes, original.length - lastLineStart);
+    assert.equal(report.log.discardedBytes, lastLineStart);
     const after = ledger(f);
     assert.equal(Object.keys(after.applied).length, 1, 'only the newest record keeps its marker');
     assert.equal(Object.hasOwn(after.applied, 'evolution:measurement-completed:exp-0000'), false);
