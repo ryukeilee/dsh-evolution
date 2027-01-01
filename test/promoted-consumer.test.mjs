@@ -16,7 +16,7 @@ import {
 import { fiberIsActive } from '../lib/cordis-compat.js';
 import { mountIncludeTree } from '../lib/promotion-include.js';
 import { readPublishedPluginReview } from '../lib/self-evolution-review.js';
-import { readConsumerState, sharingPaths } from '../lib/promoted-sharing.js';
+import { consumerStateDocument, hostDigest, readConsumerState, sharingPaths } from '../lib/promoted-sharing.js';
 
 const RECORD_PREFIX = 'evolution-promoted-';
 const HOST = Object.freeze({ dsh: '0.2.2-rc.1', cordis: '4.0.4', include: '1.0.9', node: process.version });
@@ -2327,4 +2327,132 @@ test('a failed replacement still restores its predecessor without scanning decis
   const compositionIds = (await readComposition('acp')).map((row) => row.id).sort();
   assert.deepEqual(compositionIds, [predecessor, ...siblings].map((entry) => `shared-${entry.record.id}`).sort());
   await session.dispose();
+});
+
+
+test('duplicate previous consumer rows keep first-valid-row semantics for sticky failures', async (t) => {
+  const { dataRoot, paths, createRecord, writeIndex } = await fixture(t);
+  const { record, toolName } = await createRecord();
+  await writeIndex([record]);
+  const hostIdentity = hostDigest(HOST);
+  const activeRow = { id: record.id, status: 'active', reason: null, sourceSha256: record.sourceSha256, hostDigest: hostIdentity };
+  const stickyFailure = {
+    id: record.id,
+    status: 'failed',
+    reason: 'plugin-apply-failed',
+    sourceSha256: record.sourceSha256,
+    hostDigest: hostIdentity,
+    activatedAt: null,
+    errorCode: 'STICKY_SENTINEL',
+    errorName: 'Error',
+    errorDigest: 'a'.repeat(64),
+  };
+  const writePrevious = async (plugins) => {
+    const state = consumerStateDocument({ profile: 'acp', host: HOST, indexUpdatedAt: null, compositionPath: null, plugins });
+    await fs.mkdir(path.dirname(paths.statePath('acp')), { recursive: true, mode: 0o700 });
+    await fs.writeFile(paths.statePath('acp'), `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+  };
+
+  const cases = [
+    {
+      name: 'active before failed keeps the first active row',
+      plugins: [activeRow, stickyFailure],
+      expected: 'active',
+    },
+    {
+      name: 'malformed rows before failed do not become the sticky row',
+      plugins: [null, [], {}, { id: '' }, stickyFailure, activeRow],
+      expected: 'failed',
+    },
+    {
+      name: 'failed before active keeps the first failed row',
+      plugins: [stickyFailure, activeRow],
+      expected: 'failed',
+    },
+    {
+      name: 'a source digest mismatch is not sticky',
+      plugins: [{ ...stickyFailure, sourceSha256: 'b'.repeat(64) }, activeRow],
+      expected: 'active',
+    },
+    {
+      name: 'a host digest mismatch is not sticky',
+      plugins: [{ ...stickyFailure, hostDigest: 'c'.repeat(64) }, activeRow],
+      expected: 'active',
+    },
+    {
+      name: 'an include host failure is not a sticky plugin failure',
+      plugins: [{ ...stickyFailure, reason: 'include-unavailable' }, activeRow],
+      expected: 'active',
+    },
+    {
+      name: 'an include refresh host failure is not a sticky plugin failure',
+      plugins: [{ ...stickyFailure, reason: 'include-refresh-failed' }, activeRow],
+      expected: 'active',
+    },
+    {
+      name: 'active before an include host failure still keeps active first',
+      plugins: [activeRow, { ...stickyFailure, reason: 'include-unavailable' }],
+      expected: 'active',
+    },
+  ];
+
+  for (const scenario of cases) {
+    await writePrevious(scenario.plugins);
+    const ctx = await boot();
+    const session = await mountSession(ctx, dataRoot);
+    const row = session.rows.find((item) => item.id === record.id);
+    assert.equal(row.status, scenario.expected, scenario.name);
+    if (scenario.expected === 'active') {
+      assert.equal(session.mounted.has(record.id), true, scenario.name);
+      assert.deepEqual(ctx.tools.schemas().map((definition) => definition.name), [toolName], scenario.name);
+    } else {
+      assert.equal(session.mounted.has(record.id), false, scenario.name);
+      assert.deepEqual(row, stickyFailure, `${scenario.name}: the sticky row is preserved verbatim`);
+      assert.deepEqual(ctx.tools.schemas(), [], scenario.name);
+    }
+    await session.dispose();
+  }
+});
+
+test('duplicate previous rows keep first-valid-row semantics on an Include host failure', async (t) => {
+  const { dataRoot, paths, createRecord, writeIndex } = await fixture(t);
+  const { record } = await createRecord();
+  await writeIndex([record]);
+  const hostIdentity = hostDigest(HOST);
+  const activeRow = { id: record.id, status: 'active', reason: null, sourceSha256: record.sourceSha256, hostDigest: hostIdentity };
+  const stickyFailure = {
+    id: record.id,
+    status: 'failed',
+    reason: 'plugin-apply-failed',
+    sourceSha256: record.sourceSha256,
+    hostDigest: hostIdentity,
+    activatedAt: null,
+    errorCode: 'STICKY_SENTINEL',
+    errorName: 'Error',
+    errorDigest: 'a'.repeat(64),
+  };
+  const writePrevious = async (plugins) => {
+    const state = consumerStateDocument({ profile: 'acp', host: HOST, indexUpdatedAt: null, compositionPath: null, plugins });
+    await fs.mkdir(path.dirname(paths.statePath('acp')), { recursive: true, mode: 0o700 });
+    await fs.writeFile(paths.statePath('acp'), `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+  };
+  const failingMount = async () => { throw new Error('host Include unavailable'); };
+
+  // First row active: the host failure is the current row, not the later sticky
+  // failure in the duplicate rows.
+  await writePrevious([activeRow, stickyFailure]);
+  const first = await mountSession(await boot(), dataRoot, { mountInclude: failingMount });
+  const firstRow = first.rows.find((item) => item.id === record.id);
+  assert.equal(firstRow.status, 'failed');
+  assert.equal(firstRow.reason, 'include-unavailable');
+  assert.notEqual(firstRow.errorCode, 'STICKY_SENTINEL');
+  await first.dispose();
+
+  // First row is a sticky plugin failure: the same failure row is preserved
+  // even when the Include mount itself is unavailable this start.
+  await writePrevious([stickyFailure, activeRow]);
+  const second = await mountSession(await boot(), dataRoot, { mountInclude: failingMount });
+  const secondRow = second.rows.find((item) => item.id === record.id);
+  assert.deepEqual(secondRow, stickyFailure);
+  await second.dispose();
 });
