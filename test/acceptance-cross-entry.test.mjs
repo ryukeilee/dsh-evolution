@@ -34,6 +34,47 @@ function runNode(args, env = {}) {
   });
 }
 
+const O4_HOSTS = ['0.4.0-rc.1', '0.4.0-rc.2'];
+
+function declaredFrozenArray(source, name) {
+  const match = new RegExp(`const ${name} = Object\\.freeze\\(\\[([^\\]]*)\\]\\)`).exec(source);
+  assert.ok(match, `${name} must be declared as a frozen array`);
+  return [...match[1].matchAll(/'([^']+)'/g)].map((entry) => entry[1]);
+}
+
+function hostsResolvedFromExpression(source, expression) {
+  const hosts = new Set();
+  const addText = (text) => {
+    for (const match of text.matchAll(/'([^']+)'/g)) {
+      if (O4_HOSTS.includes(match[1])) hosts.add(match[1]);
+    }
+  };
+  addText(expression);
+  for (const ident of new Set([...expression.matchAll(/\b[A-Za-z_$][\w$]*\b/g)].map((match) => match[0]))) {
+    const declaration = new RegExp(`const ${ident} = (?:Object\\.freeze\\(\\[[^\\]]*\\]\\)|'[^']*'|[^\\n;]+)`).exec(source);
+    if (declaration) addText(declaration[0]);
+    const fn = new RegExp(`(?:function ${ident}\\([^)]*\\) \\{|const ${ident} = \\([^)]*\\) =>)([\\s\\S]*?)(?:\\n\\}|;)`).exec(source);
+    if (fn) addText(fn[1]);
+  }
+  return hosts;
+}
+
+function conditionBefore(source, marker) {
+  const markerIndex = source.indexOf(marker);
+  assert.ok(markerIndex >= 0, `missing ${marker}`);
+  const before = source.slice(0, markerIndex);
+  const ifIndex = before.lastIndexOf('if (');
+  assert.ok(ifIndex >= 0, `no host condition before ${marker}`);
+  let depth = 1;
+  let index = ifIndex + 4;
+  for (; index < before.length && depth > 0; index += 1) {
+    if (before[index] === '(') depth += 1;
+    else if (before[index] === ')') depth -= 1;
+  }
+  assert.equal(depth, 0, `unbalanced host condition before ${marker}`);
+  return before.slice(ifIndex + 4, index - 1);
+}
+
 test('run-host-acceptance documents --cross-entry and refuses it on older hosts', () => {
   const help = runNode([runHost, '--help']);
   assert.equal(help.status, 0, help.stderr);
@@ -46,15 +87,15 @@ test('run-host-acceptance documents --cross-entry and refuses it on older hosts'
   assert.match(refused.stderr, /refusing to run: --cross-entry/);
 });
 
-test('run-host-acceptance admits the rc.3, rc.4 and 0.4.0-rc.1 hosts to the experience-evolution and cross-entry capability gates', () => {
+test('run-host-acceptance admits the rc.3, rc.4, 0.4.0-rc.1 and 0.4.0-rc.2 hosts to the experience-evolution and cross-entry capability gates', () => {
   // The gate is a capability allow-list, not a version rank: 0.3.0-rc.3,
-  // 0.3.0-rc.4 and 0.4.0-rc.1 have the official batch executor and Include
-  // consumer and run the session-boundary contract probe (rc.4 adds the Bash
-  // description step, 0.4.0-rc.1 adds the removed-workflow and custom-preset
-  // checks). They must pass both guards and fail only later because this
-  // invocation names no tarball.
+  // 0.3.0-rc.4, 0.4.0-rc.1 and 0.4.0-rc.2 have the official batch executor
+  // and Include consumer and run the session-boundary contract probe (rc.4 adds
+  // the Bash description step, 0.4.0-rc.1 and 0.4.0-rc.2 add the removed-workflow
+  // and custom-preset checks). They must pass both guards and fail only later
+  // because this invocation names no tarball.
   const missing = path.join(os.tmpdir(), `dsh-rc3-gate-missing-${process.pid}.tgz`);
-  for (const host of ['0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.1']) {
+  for (const host of ['0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.1', '0.4.0-rc.2']) {
     for (const flag of ['--experience-evolution', '--cross-entry']) {
       const admitted = runNode([runHost, '--host', host, flag, '--tarball', missing]);
       assert.equal(admitted.status, 2, `${host} ${flag}: ${admitted.stdout}${admitted.stderr}`);
@@ -64,9 +105,12 @@ test('run-host-acceptance admits the rc.3, rc.4 and 0.4.0-rc.1 hosts to the expe
   }
 });
 
-test('run-host-acceptance runs the rc.3 contract probe on rc.3, rc.4 and 0.4.0-rc.1, with host-specific extras only', () => {
+test('run-host-acceptance runs the rc.3 contract probe on rc.3, rc.4, 0.4.0-rc.1 and 0.4.0-rc.2, with host-specific extras only', () => {
   const source = fs.readFileSync(runHost, 'utf8');
-  assert.match(source, /const RC3_CONTRACT_HOSTS = Object\.freeze\(\['0\.3\.0-rc\.3', '0\.3\.0-rc\.4', '0\.4\.0-rc\.1'\]\)/);
+  const rc3Hosts = declaredFrozenArray(source, 'RC3_CONTRACT_HOSTS');
+  for (const host of ['0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.1', '0.4.0-rc.2']) {
+    assert.equal(rc3Hosts.includes(host), true, `RC3_CONTRACT_HOSTS must include ${host}`);
+  }
   assert.match(source, /if \(RC3_CONTRACT_HOSTS\.includes\(options\.host\)\)/);
   assert.match(source, /path\.join\(PROBES, 'rc3-contract-probe\.mjs'\)/);
   assert.match(source, /EVOLUTION_ACCEPTANCE_HOST: options\.host/);
@@ -77,7 +121,12 @@ test('run-host-acceptance runs the rc.3 contract probe on rc.3, rc.4 and 0.4.0-r
   assert.equal(fs.existsSync(probePath), true);
   const probe = fs.readFileSync(probePath, 'utf8');
   assert.match(probe, /const BASH_DESCRIPTION_FIXTURE = 'evolution-rc4-bash-description-fixture'/);
-  assert.match(probe, /const O4_HOST = '0\.4\.0-rc\.1'/);
+  const removedWorkflowGate = /const removedWorkflowOk = ([\s\S]*?);/.exec(probe);
+  assert.ok(removedWorkflowGate, 'the probe must compute removedWorkflowOk');
+  const removedWorkflowHosts = hostsResolvedFromExpression(probe, removedWorkflowGate[1]);
+  for (const host of O4_HOSTS) {
+    assert.equal(removedWorkflowHosts.has(host), true, `removed-workflow assertions must run on ${host}`);
+  }
   assert.match(probe, /host === RC4_HOST \? await bashDescription\(\) : null/);
   assert.match(probe, /providedDescription/);
   assert.match(probe, /exitCode/);
@@ -86,8 +135,11 @@ test('run-host-acceptance runs the rc.3 contract probe on rc.3, rc.4 and 0.4.0-r
 
   // The 0.4.0 custom preset/tool registration fixture and probe: shipped
   // fixture uses the official registry package and no removed package names.
-  assert.match(source, /record\('o4-custom-preset-tool-registration'/);
-  assert.match(source, /options\.host === '0\.4\.0-rc\.1'/);
+  const o4Gate = conditionBefore(source, "record('o4-custom-preset-tool-registration'");
+  const o4Hosts = hostsResolvedFromExpression(source, o4Gate);
+  for (const host of O4_HOSTS) {
+    assert.equal(o4Hosts.has(host), true, `o4-custom-preset-tool-registration must run on ${host}`);
+  }
   assert.match(source, /self-evolution-preset\.cordis\.patch\.yml/);
   assert.equal(fs.existsSync(path.join(acceptance, 'probes', 'o4-preset-probe.mjs')), true);
   const fixture = fs.readFileSync(path.join(acceptance, 'fixtures', 'self-evolution-preset.cordis.patch.yml'), 'utf8');
