@@ -178,9 +178,9 @@ jobs:
         # runtime) on top of the same acceptance steps. `0.3.0-rc.4` keeps that
         # contract probe and adds the Bash optional-description step (omitted
         # and provided descriptions execute through the official tool
-        # pipeline). `0.4.0-rc.1` keeps that boundary, proves the removed
-        # workflow tool is absent, and adds the custom preset / tool
-        # registration probe over the shipped fixture preset; its host module
+        # pipeline). `0.4.0-rc.1` and `0.4.0-rc.2` keep that boundary, prove the
+        # removed workflow tool is absent, and add the custom preset / tool
+        # registration probe over the shipped fixture preset; their host module
         # generation is Cordis 4.3.0 / Include 1.3.0 / loader 1.3.0.
         #
         # `node` is per host and defaults to `22.19.0` (the lowest Node this
@@ -190,10 +190,10 @@ jobs:
         # that host must be produced on a runtime the host says it supports -
         # not on a Node it never claimed, where an unrelated engine difference
         # would surface as a failure of this bundle. `0.3.0-rc.2` declares the
-        # same floor; `0.3.0-rc.3` and `0.3.0-rc.4` declare it too. This is not an upstream
+        # same floor; `0.3.0-rc.3`, `0.3.0-rc.4`, `0.4.0-rc.1` and `0.4.0-rc.2` declare it too. This is not an upstream
         # defect claim and it does not relax any check: the acceptance steps are
         # identical, only the Node the job runs on changes.
-        host: ['0.2.0-rc.2', '0.2.1-alpha.1', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.1']
+        host: ['0.2.0-rc.2', '0.2.1-alpha.1', '0.2.1-rc.2', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.1', '0.4.0-rc.2']
         include:
           - host: '0.2.2-rc.1'
             acceptance_args: '--no-hmr --experience-evolution'
@@ -223,6 +223,12 @@ jobs:
             # Same host engine floor as `0.3.0-rc.1` (^24.22.3 || >=26.13.1).
             node: '24.x'
           - host: '0.4.0-rc.1'
+            acceptance_args: '--no-hmr --experience-evolution'
+            # Same host engine floor as `0.3.0-rc.1` (^24.22.3 || >=26.13.1);
+            # the session-boundary probe additionally runs on this host and a
+            # second boot proves the custom preset/tool-registration contract.
+            node: '24.x'
+          - host: '0.4.0-rc.2'
             acceptance_args: '--no-hmr --experience-evolution'
             # Same host engine floor as `0.3.0-rc.1` (^24.22.3 || >=26.13.1);
             # the session-boundary probe additionally runs on this host and a
