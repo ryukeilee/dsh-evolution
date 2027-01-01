@@ -2304,4 +2304,11 @@ test('an oversized canary observation is trimmed from the rollback receipt and c
   const recovery = await orchestratorFor(env).reconcileRollbackConclusions();
   assert.equal(recovery.published, 1, JSON.stringify(recovery));
   assert.equal(findConclusion(env).best?.decision, 'regression');
+  const archivePath = path.join(env.paths.archiveDir, `${EXPERIMENT}.md`);
+  assert.equal(await exists(archivePath), true, 'the rebuilt terminal archive is written');
+  const archiveText = await fs.readFile(archivePath, 'utf8');
+  assert.match(archiveText, /## Canary/, 'the rebuilt archive keeps the Canary section even when the observation was trimmed');
+  assert.match(archiveText, /window:huge-canary/, 'the trimmed canary still keeps a recognizable minimal observation');
+  assert.equal(archiveText.includes(sentinel), false, 'the rebuilt archive must not leak the credential');
+  assert.equal(sidecarText.includes(sentinel), false, 'the sidecar must not leak the credential');
 });
