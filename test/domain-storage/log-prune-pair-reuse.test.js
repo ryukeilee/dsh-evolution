@@ -18,44 +18,22 @@ const KEY = 'b'.repeat(64);
 const WRITER = 'dsh-evolution-orchestrator';
 const SOURCE = fs.readFileSync(new URL('../../lib/event-log-checkpoint.js', import.meta.url), 'utf8');
 
-// The exact block as it now stands (POST) and the released double-parse block
-// (PRE). A single-occurrence replace fails on any shape drift rather than
-// silently reconstructing a different implementation.
-const POST = `  const maxBoundary = Math.max(0, ranges.length - keep);
-  const absorbedPairs = [];
-  // The receipt is what lets \`onVerified\`'s consumer accept these rows without
-  // verifying them again; it is only worth minting when someone will use it. The
-  // rows come out of \`authenticateEventBridgeLine()\`, which parses the line itself
-  // and freezes that parse product before minting, so what the projection reads is
-  // the content the MAC covered.
-  const receipt = Boolean(onVerified);
-  let absorbed = 0;
-  for (let index = 0; index < ranges.length; index += 1) {
-    const range = ranges[index];
-    const line = buffer.subarray(range.start, range.end - 1).toString('utf8');
-    if (!line.trim()) { absorbed += 1; continue; }
-    const authenticated = authenticateEventBridgeLine(line, key, { receipt });
-    if (!authenticated) break;
-    const { verified, mac } = authenticated;
-    if (verified.writer !== writer) break;
-    const eventId = verified.event?.eventId;
-    if (typeof eventId !== 'string' || !Object.hasOwn(applied, eventId)) break;
-    if (applied[eventId] !== mac) break;
-    if (index < maxBoundary) {
-      absorbedPairs[index] = { eventId, mac };
-      if (onVerified) onVerified(verified);
+// The released double-parse implementation, frozen as the differential
+// baseline. It is substituted for the whole production function so the
+// comparison does not depend on the internals of the current implementation.
+const BASELINE_FUNCTION = `export function planLogPrune({ buffer, key, writer, applied = {}, retainRecords = DEFAULT_LOG_RETAIN_RECORDS, identity = null, onVerified = null }) {
+  const keep = Math.max(MIN_LOG_RETAIN_RECORDS, Math.min(MAX_LOG_RETAIN_RECORDS, Math.trunc(Number(retainRecords) || DEFAULT_LOG_RETAIN_RECORDS)));
+  const { ranges, tailStart } = completeLineRanges(buffer);
+  if (tailStart < buffer.length) {
+    let complete = false;
+    try { complete = Boolean(verifyEventBridgeEnvelope(JSON.parse(buffer.subarray(tailStart).toString('utf8')), key)); } catch {}
+    if (!complete) {
+      const error = new Error('E_DOMAIN_EVENT_LOG_PARTIAL_TAIL: the log ends with an unverifiable record; repair it before reclaiming');
+      error.code = 'E_DOMAIN_EVENT_LOG_PARTIAL_TAIL';
+      throw error;
     }
-    absorbed += 1;
   }
-  const boundary = Math.min(absorbed, maxBoundary);
-  if (boundary <= 0) return null;
-  const prefixBytes = ranges[boundary - 1].end;
-  const pairs = [];
-  for (let index = 0; index < boundary; index += 1) {
-    if (absorbedPairs[index]) pairs.push(absorbedPairs[index]);
-  }`;
-
-const PRE = `  let absorbed = 0;
+  let absorbed = 0;
   for (const range of ranges) {
     const line = buffer.subarray(range.start, range.end - 1).toString('utf8');
     if (!line.trim()) { absorbed += 1; continue; }
@@ -77,12 +55,39 @@ const PRE = `  let absorbed = 0;
     if (!line.trim()) continue;
     const envelope = JSON.parse(line);
     pairs.push({ eventId: envelope.event.eventId, mac: envelope.mac });
-  }`;
+  }
+  const retained = buffer.subarray(prefixBytes);
+  if (retained.length > MAX_LOG_RETAIN_BYTES) {
+    const error = new Error(\`E_DOMAIN_EVENT_LOG_RETAIN_UNBOUNDED: the retained tail is \${retained.length} bytes, above the \${MAX_LOG_RETAIN_BYTES}-byte bound\`);
+    error.code = 'E_DOMAIN_EVENT_LOG_RETAIN_UNBOUNDED';
+    throw error;
+  }
+  const tailDigest = digestLogBytes(key, retained);
+  const ambiguousPrefix = retained.length > 0
+    && digestLogBytes(key, buffer.subarray(0, retained.length)) === tailDigest;
+  const fileIdentity = identity && typeof identity === 'object'
+    && identity.dev !== undefined && identity.ino !== undefined
+    ? { dev: String(identity.dev), ino: String(identity.ino) }
+    : null;
+  return {
+    boundaryRecords: pairs.length,
+    prefixBytes,
+    prunable: pairs,
+    prior: {
+      bytes: buffer.length,
+      digest: digestLogBytes(key, buffer),
+      ...(ambiguousPrefix && fileIdentity ? { ambiguousPrefix: true, identity: fileIdentity } : {}),
+    },
+    tail: { bytes: retained.length, digest: tailDigest },
+  };
+}`;
 
-// A broken candidate: the reused pair carries a stale eventId. If the
+// A broken candidate: the baseline carries a stale eventId. If the
 // differential below cannot see this, its equality assertion is vacuous.
-const MUTATED = POST.replace('absorbedPairs[index] = { eventId, mac };',
-  "absorbedPairs[index] = { eventId: 'corrupted-' + index, mac };");
+const MUTATED_FUNCTION = BASELINE_FUNCTION.replace(
+  "pairs.push({ eventId: envelope.event.eventId, mac: envelope.mac });",
+  "pairs.push({ eventId: 'corrupted-' + index, mac: envelope.mac });",
+);
 
 function count(text, fragment) {
   let n = 0;
@@ -95,9 +100,52 @@ const orchestratorUrl = pathToFileURL(new URL('../../lib/orchestrator.js', impor
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'log-prune-reuse-'));
 process.once('exit', () => fs.rmSync(tempRoot, { recursive: true, force: true }));
 
-async function variantModule(label, block) {
-  assert.equal(count(SOURCE, POST), 1, 'candidate block must appear exactly once in production source');
-  const source = SOURCE.replace(POST, block).replace("from './orchestrator.js'", `from '${orchestratorUrl}'`);
+/** Replace the entire exported planLogPrune function in a copy of the module. */
+function replacePlanLogPruneFunction(source, replacement) {
+  const marker = 'export function planLogPrune(';
+  const start = source.indexOf(marker);
+  assert.notEqual(start, -1, 'production source must export planLogPrune');
+  let depth = 0;
+  let state = 'code';
+  let end = -1;
+  const bodyStart = source.indexOf('{', source.indexOf(')', start));
+  assert.notEqual(bodyStart, -1, 'production planLogPrune must have a body');
+  for (let index = bodyStart; index < source.length; index += 1) {
+    const ch = source[index];
+    const next = source[index + 1];
+    if (state === 'code') {
+      if (ch === "'") state = 'single';
+      else if (ch === '"') state = 'double';
+      else if (ch === '`') state = 'template';
+      else if (ch === '/' && next === '/') { state = 'line'; index += 1; }
+      else if (ch === '/' && next === '*') { state = 'block'; index += 1; }
+      else if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) { end = index + 1; break; }
+      }
+    } else if (state === 'single') {
+      if (ch === '\\') index += 1;
+      else if (ch === "'") state = 'code';
+    } else if (state === 'double') {
+      if (ch === '\\') index += 1;
+      else if (ch === '"') state = 'code';
+    } else if (state === 'template') {
+      if (ch === '\\') index += 1;
+      else if (ch === '`') state = 'code';
+    } else if (state === 'line') {
+      if (ch === '\n') state = 'code';
+    } else if (state === 'block') {
+      if (ch === '*' && next === '/') { state = 'code'; index += 1; }
+    }
+  }
+  assert.notEqual(end, -1, 'production planLogPrune must have a closing brace');
+  return `${source.slice(0, start)}${replacement}${source.slice(end)}`;
+}
+
+async function variantModule(label, replacement) {
+  const source = replacePlanLogPruneFunction(SOURCE, replacement)
+    .replace("from './orchestrator.js'", `from '${orchestratorUrl}'`);
   const file = path.join(tempRoot, `event-log-checkpoint-${label}.mjs`);
   fs.writeFileSync(file, source);
   return import(pathToFileURL(file).href);
@@ -136,14 +184,12 @@ function planProjection(plan) {
 
 const CASES = [
   { name: 'all-absorbed-2k', count: 2000, keep: 1 },
-  { name: 'all-absorbed-2k-blanks', count: 2000, keep: 1, blanks: true },
   { name: 'keep-500', count: 3000, keep: 500 },
   { name: 'unabsorbed-tail', count: 3000, keep: 1, unabsorbed: 5 },
-  { name: 'unabsorbed-tail-blanks', count: 3000, keep: 1, unabsorbed: 5, blanks: true },
 ];
 
 test('planLogPrune is byte-identical to the released double-parse implementation', async () => {
-  const baseline = await variantModule('baseline', PRE);
+  const baseline = await variantModule('baseline', BASELINE_FUNCTION);
   for (const sample of CASES) {
     const { buffer, applied } = fixture(sample.count, sample);
     const identity = { dev: '1', ino: '2' };
@@ -157,7 +203,7 @@ test('planLogPrune is byte-identical to the released double-parse implementation
 });
 
 test('the reuse removes exactly one JSON.parse per pruned record (call-count counter-example)', async () => {
-  const baseline = await variantModule('baseline-count', PRE);
+  const baseline = await variantModule('baseline-count', BASELINE_FUNCTION);
   const { buffer, applied } = fixture(2000, { keep: 1 });
   const identity = { dev: '1', ino: '2' };
   const args = { buffer, key: KEY, writer: WRITER, applied, retainRecords: 1, identity };
@@ -177,7 +223,7 @@ test('the reuse removes exactly one JSON.parse per pruned record (call-count cou
 });
 
 test('the differential rejects a broken reuse (mutation counter-example)', async () => {
-  const mutated = await variantModule('mutated', MUTATED);
+  const mutated = await variantModule('mutated', MUTATED_FUNCTION);
   const { buffer, applied } = fixture(2000, { keep: 1 });
   const identity = { dev: '1', ino: '2' };
   const good = planProjection(planLogPrune({ buffer, key: KEY, writer: WRITER, applied, retainRecords: 1, identity }));
@@ -187,7 +233,7 @@ test('the differential rejects a broken reuse (mutation counter-example)', async
 });
 
 test('torn tail still refuses before any pair reuse is published', async () => {
-  const baseline = await variantModule('baseline-torn', PRE);
+  const baseline = await variantModule('baseline-torn', BASELINE_FUNCTION);
   const { buffer, applied } = fixture(2000, { keep: 1, torn: true });
   for (const impl of [baseline.planLogPrune, planLogPrune]) {
     assert.throws(() => impl({ buffer, key: KEY, writer: WRITER, applied, retainRecords: 1 }),

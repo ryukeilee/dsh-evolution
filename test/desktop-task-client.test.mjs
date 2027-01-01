@@ -2587,3 +2587,31 @@ test('R: ACP audit deduplicates by signature, keeps the newest 200 records and d
   assert.equal(derived.experience.selected?.occurrences, 5);
   assert.equal(await fs.readFile(memoryPath, 'utf8'), text, 'the valid memory file stays byte-identical');
 });
+
+test('delegate refuses a same-name state that exists but is invalid, without writing an orphan request', async (t) => {
+  const home = await tempHome(t);
+  await writeReady(home);
+  const stateDirectory = taskChannelPaths(home).state;
+  const inbox = taskChannelPaths(home).inbox;
+  const base = (taskId) => makeState(taskId, 'running');
+  const cases = [
+    ['invalid phase', (taskId) => `${JSON.stringify({ ...base(taskId), phase: 'not-a-real-phase' }, null, 2)}\n`],
+    ['invalid field', (taskId) => `${JSON.stringify({ ...base(taskId), schemaVersion: SCHEMA_VERSION + 1 }, null, 2)}\n`],
+    ['unparseable document', () => '{"schemaVersion":1,"taskId":'],
+  ];
+  const { tool } = mount(home, { delegateTimeoutMs: 200, statePollMs: 5 });
+  for (const [index, [label, build]] of cases.entries()) {
+    const taskId = `desktop-task-invalid-state-${index}`;
+    const stateFile = path.join(stateDirectory, `${taskId}.json`);
+    const bytes = build(taskId);
+    await fs.mkdir(stateDirectory, { recursive: true });
+    await fs.writeFile(stateFile, bytes);
+    const result = await tool.execute({ action: 'delegate', plan: PLAN, taskId }, {});
+    assert.equal(result.ok, false, label);
+    assert.equal(result.action, 'delegate', label);
+    assert.equal(result.code, 'E_DESKTOP_TASK_ID_CONFLICT', `${label}: ${JSON.stringify(result)}`);
+    assert.doesNotMatch(result.message, /E_DESKTOP_TASK_SLOW|did not write a readable state|still in phase/i, label);
+    assert.equal(await fs.readFile(stateFile, 'utf8'), bytes, `${label}: state bytes must be preserved`);
+    assert.deepEqual(await listJsonFiles(inbox), [], `${label}: no orphan request may be written`);
+  }
+});

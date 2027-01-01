@@ -2180,3 +2180,128 @@ test('rollback recovery counts different experiments with the same signature twi
   assert.equal(after[0].count, 2, 'repeated startups do not count the same experiments again');
   assert.equal(after[0].status, 'resolved', 'a resolved historical memory is not reactivated');
 });
+
+test('a crash after rollback receipt preserves the canary observation in the rebuilt archive', async (t) => {
+  const env = await scene(t);
+  const child = spawnSync(process.execPath, ['--max-old-space-size=4096', WORKER, env.root, EXPERIMENT, 'before-archive'], { encoding: 'utf8' });
+  assert.equal(child.signal, 'SIGKILL', `child must die inside archive(): ${child.stdout}${child.stderr}`);
+  assert.equal(await exists(path.join(env.paths.promotionStateDir)), false, 'rollback removed the journal before the crash');
+  assert.equal(await exists(path.join(env.paths.archiveDir, `${EXPERIMENT}.md`)), false, 'archive was not written before the crash');
+
+  const receipt = await readEvidenceSnapshot(env.paths.archiveDir, EXPERIMENT);
+  assert.ok(receipt, 'a durable rollback receipt survives the crash');
+  assert.ok(receipt.canary && Array.isArray(receipt.canary.observations),
+    'the rollback receipt must carry the canary observation the archive would have rendered');
+  const observed = receipt.canary.observations.find((entry) => entry.barrierId === 'window:regression');
+  assert.ok(observed, 'the regression barrier is preserved in the receipt canary projection');
+  assert.equal(observed.metricRegression, true);
+  assert.equal(observed.evidence?.canaryEvidence, 'evidence-marker-01');
+  assert.deepEqual(observed.metrics, { latencyMs: 42 });
+
+  const recovery = await orchestratorFor(env).reconcileRollbackConclusions();
+  assert.equal(recovery.published, 1, JSON.stringify(recovery));
+  const archiveText = await fs.readFile(path.join(env.paths.archiveDir, `${EXPERIMENT}.md`), 'utf8');
+  assert.match(archiveText, /## Canary/, 'the rebuilt archive keeps the canary evidence section');
+  const block = archiveText.match(/## Canary\n```json\n([\s\S]*?)\n```/);
+  assert.ok(block, 'the rebuilt archive contains a parseable canary block');
+  const canary = JSON.parse(block[1]);
+  assert.ok(Array.isArray(canary.observations) && canary.observations.length >= 1);
+  const rebuilt = canary.observations.find((entry) => entry.barrierId === 'window:regression');
+  assert.ok(rebuilt, 'the rebuilt canary block still names the regression barrier');
+  assert.equal(rebuilt.metricRegression, true);
+  assert.equal(rebuilt.evidence?.canaryEvidence, 'evidence-marker-01');
+});
+
+test('the rollback receipt projects canary evidence through the credential boundary and rebuilds it', async (t) => {
+  const env = await scene(t);
+  const sentinel = 'sk-abcdefghijklmnopqrstuvwxyz123456';
+  const journal = await readJournal(env.paths);
+  journal.canary.observations = [{
+    at: '2026-11-27T00:00:00.000Z',
+    barrierId: 'window:prior-sensitive',
+    startupVerified: true,
+    componentHealth: 'active',
+    dependenciesPresent: true,
+    metricRegression: false,
+    metrics: {},
+    verificationKind: 'health',
+    healthOnly: true,
+    evidence: { accessToken: sentinel, note: 'visible-prior-evidence' },
+  }];
+  journal.canary.startupVerified = true;
+  await writeJournal(env.paths, journal);
+  const core = orchestratorFor(env);
+  core.experiments.set(EXPERIMENT, {
+    id: EXPERIMENT, ownerId: 'durability-owner', state: 'canary-observing', targets: [],
+    proposal: env.proposal, observations: [], latestObservation: {},
+    canary: structuredClone(journal.canary),
+  });
+  // Stop between the durable receipt and the terminal archive, the crash window
+  // this receipt exists for.
+  core.archive = async () => { throw new Error('simulated crash before archive'); };
+  await assert.rejects(core.observeCanary(regressionArgs, execFor()), /simulated crash before archive/);
+  assert.equal(await exists(env.paths.promotionStateDir), false);
+
+  const sidecarText = await fs.readFile(path.join(env.paths.archiveDir, `${EXPERIMENT}.evidence.json`), 'utf8');
+  assert.equal(sidecarText.includes(sentinel), false, 'canary credential must not reach the rollback receipt');
+  const receipt = await readEvidenceSnapshot(env.paths.archiveDir, EXPERIMENT);
+  assert.ok(receipt.canary && Array.isArray(receipt.canary.observations),
+    'the receipt carries a projected canary document');
+  const prior = receipt.canary.observations.find((entry) => entry.barrierId === 'window:prior-sensitive');
+  const regression = receipt.canary.observations.find((entry) => entry.barrierId === 'window:regression');
+  assert.ok(prior && regression, 'both the earlier observation and the regression barrier are present');
+  assert.equal(prior.evidence?.note, 'visible-prior-evidence');
+  assert.notEqual(prior.evidence?.accessToken, sentinel, 'the credential key is redacted in the projection');
+  assert.equal(regression.metricRegression, true);
+
+  const recovery = await orchestratorFor(env).reconcileRollbackConclusions();
+  assert.equal(recovery.published, 1, JSON.stringify(recovery));
+  const archiveText = await fs.readFile(path.join(env.paths.archiveDir, `${EXPERIMENT}.md`), 'utf8');
+  assert.match(archiveText, /## Canary/);
+  assert.equal(archiveText.includes(sentinel), false, 'the rebuilt archive must not leak the credential');
+  assert.match(archiveText, /visible-prior-evidence/);
+  assert.match(archiveText, /window:regression/);
+});
+
+test('an oversized canary observation is trimmed from the rollback receipt and cannot block the rollback', async (t) => {
+  const env = await scene(t);
+  const sentinel = 'sk-abcdefghijklmnopqrstuvwxyz123456';
+  const huge = Object.fromEntries(Array.from({ length: 2400 }, (_, index) => [
+    `field${index}`, `${'x'.repeat(1500)}-${index}`,
+  ]));
+  const journal = await readJournal(env.paths);
+  journal.canary.observations = [{
+    at: '2026-11-27T00:00:00.000Z',
+    barrierId: 'window:huge-canary',
+    startupVerified: true,
+    componentHealth: 'active',
+    dependenciesPresent: true,
+    metricRegression: false,
+    metrics: {},
+    verificationKind: 'health',
+    healthOnly: true,
+    evidence: { ...huge, accessToken: sentinel },
+  }];
+  journal.canary.startupVerified = true;
+  await writeJournal(env.paths, journal);
+  const core = orchestratorFor(env);
+  core.experiments.set(EXPERIMENT, {
+    id: EXPERIMENT, ownerId: 'durability-owner', state: 'canary-observing', targets: [],
+    proposal: env.proposal, observations: [], latestObservation: {},
+    canary: structuredClone(journal.canary),
+  });
+  core.archive = async () => { throw new Error('simulated crash before archive'); };
+  await assert.rejects(core.observeCanary(regressionArgs, execFor()), /simulated crash before archive/);
+  assert.equal(await exists(path.join(env.paths.promotionStateDir)), false, 'the rollback completed and removed the journal');
+  assert.equal(await fs.readFile(env.paths.compositionPath, 'utf8'), '[]\n', 'the rollback restored the target');
+  const sidecar = path.join(env.paths.archiveDir, `${EXPERIMENT}.evidence.json`);
+  const stat = await fs.stat(sidecar);
+  assert.ok(stat.size < 2 * 1024 * 1024, `trimmed receipt must fit the startup reader bound: ${stat.size}`);
+  const sidecarText = await fs.readFile(sidecar, 'utf8');
+  assert.equal(sidecarText.includes(sentinel), false, 'oversized canary must not leak its credential');
+  const receipt = await readEvidenceSnapshot(env.paths.archiveDir, EXPERIMENT);
+  assert.notEqual(receipt.canary, undefined, 'the receipt keeps a bounded canary projection field even after trimming');
+  const recovery = await orchestratorFor(env).reconcileRollbackConclusions();
+  assert.equal(recovery.published, 1, JSON.stringify(recovery));
+  assert.equal(findConclusion(env).best?.decision, 'regression');
+});

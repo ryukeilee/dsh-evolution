@@ -64,5 +64,7 @@ await core.observeCanary({
   startupVerified: true,
   componentHealth: 'active',
   dependenciesPresent: true,
+  evidence: { canaryEvidence: 'evidence-marker-01' },
+  metrics: { latencyMs: 42 },
 }, execFor());
 process.stdout.write('UNEXPECTED-SUCCESS\n');
