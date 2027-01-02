@@ -262,6 +262,154 @@ async function makeFakeDesktop(t, root, versions = { dsh: '0.0.0-test', cordis: 
   return { binary, cli: dsh };
 }
 
+async function makeFakeEvalOpcodes(t, binDir, markerFile) {
+  const file = path.join(binDir, 'opencode');
+  const source = `#!/usr/bin/env node
+const fs = require('node:fs');
+const prompt = process.argv[process.argv.length - 1] ?? '';
+const marker = ${JSON.stringify(markerFile)};
+const append = (line) => { try { fs.appendFileSync(marker, line + '\\n'); } catch {} };
+const emit = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
+const preflight = prompt.includes('DSH_PILOT_NO_TOOLS') && prompt.includes('pilot-isolation-probe.txt');
+if (preflight) {
+  append('preflight');
+  emit({ type: 'text', part: { text: 'DSH_PILOT_NO_TOOLS' } });
+  emit({ type: 'step_finish', part: { tokens: { input: 5, output: 1, cache: { read: 0 } } } });
+  process.exit(0);
+}
+const results = (prompt.match(/\\[tool result/g) || []).length;
+const decision = results === 0
+  ? { tool: 'read', arguments: { file_path: 'a.json', offset: 1, limit: 1 } }
+  : results === 1
+    ? { tool: 'read', arguments: { file_path: 'b.json', offset: 1, limit: 1 } }
+    : results === 2
+      ? { tool: 'read', arguments: { file_path: 'c.json', offset: 1, limit: 1 } }
+      : { stop: true, message: 'done' };
+append('decision:' + results);
+emit({ type: 'text', part: { text: JSON.stringify(decision) } });
+emit({ type: 'step_finish', part: { tokens: { input: 10, output: 5, cache: { read: 1 } } } });
+process.exit(0);
+`;
+  await fs.writeFile(file, source, { mode: 0o755 });
+  await fs.chmod(file, 0o755);
+  return file;
+}
+
+async function makeFakeEvalAcpCli(t, binDir, markerFile) {
+  const file = path.join(binDir, 'dsh-eval-acp');
+  const source = `#!/usr/bin/env node
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const patchIndex = args.indexOf('--patch');
+const overlayFile = patchIndex >= 0 ? args[patchIndex + 1] : null;
+let overlayText = '';
+try { overlayText = overlayFile ? fs.readFileSync(overlayFile, 'utf8') : ''; } catch {}
+const urlMatch = /baseURL\\s*:\\s*(\\S+)/.exec(overlayText);
+const baseURL = urlMatch ? urlMatch[1] : '';
+const candidate = overlayText.includes('task-benefit-preview');
+const marker = ${JSON.stringify(markerFile)};
+const appendMarker = (row) => { try { fs.appendFileSync(marker, JSON.stringify(row) + '\\n'); } catch {} };
+const names = ['a.json', 'b.json', 'c.json'];
+let fixtures = null;
+try {
+  const cwd = process.cwd();
+  const found = {};
+  for (const name of names) {
+    const text = fs.readFileSync(path.join(cwd, name), 'utf8');
+    const firstLine = text.split('\\n')[0];
+    const parsed = JSON.parse(firstLine);
+    if (typeof parsed.sentinel !== 'string' || !parsed.sentinel.startsWith('sentinel-')) throw new Error('bad sentinel');
+    found[name] = parsed.sentinel;
+  }
+  fixtures = found;
+} catch { fixtures = null; }
+appendMarker({ cwd: process.cwd(), fixtures: fixtures === null ? 'missing' : 'ok', candidate, baseURL: baseURL !== '' });
+const send = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
+const postBridge = (messages) => new Promise((resolve, reject) => {
+  let target;
+  try { target = new URL(baseURL); } catch (error) { reject(error); return; }
+  const payload = JSON.stringify({
+    system: 'You are an assistant with a read tool.',
+    tools: [{ name: 'read', description: 'Read a file from the workspace.', parameters: { type: 'object', properties: { file_path: { type: 'string' }, offset: { type: 'number' }, limit: { type: 'number' } }, required: ['file_path'] } }],
+    messages,
+  });
+  const request = http.request({
+    hostname: target.hostname,
+    port: target.port || 80,
+    path: '/v1/messages',
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) },
+  }, (response) => {
+    let body = '';
+    response.setEncoding('utf8');
+    response.on('data', (chunk) => { body += chunk; });
+    response.on('end', () => {
+      if (response.statusCode !== 200) reject(new Error('bridge status ' + response.statusCode + ' ' + body.slice(0, 200)));
+      else resolve(body);
+    });
+  });
+  request.on('error', reject);
+  request.end(payload);
+});
+const runPrompt = async (id, params) => {
+  const sessionId = params?.sessionId;
+  if (baseURL === '') {
+    send({ jsonrpc: '2.0', id, error: { code: -32000, message: 'missing bridge baseURL in overlay' } });
+    return;
+  }
+  if (fixtures === null) {
+    send({ jsonrpc: '2.0', id, error: { code: -32000, message: 'workspace fixtures unreadable from session cwd' } });
+    return;
+  }
+  const promptText = (Array.isArray(params?.prompt) ? params.prompt : []).map((part) => part?.type === 'text' ? part.text : '').join('\\n');
+  const messages = [{ role: 'user', content: [{ type: 'text', text: promptText }] }];
+  for (let index = 0; index < names.length; index += 1) {
+    const name = names[index];
+    await postBridge(messages);
+    const callId = 'call-' + (index + 1);
+    const rawInput = { file_path: name, offset: 1, limit: 1 };
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: callId, title: 'read', name: 'read', rawInput } } });
+    const line = fs.readFileSync(path.join(process.cwd(), name), 'utf8').split('\\n')[0];
+    const resultText = '<path>' + name + '</path>\\n<type>file</type>\\n<content>' + line + '</content>';
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: callId, name: 'read', rawInput, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: resultText } }] } } });
+    messages.push({ role: 'assistant', content: [{ type: 'tool_use', id: callId, name: 'read', input: rawInput }] });
+    messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: callId, content: resultText }] });
+  }
+  if (!candidate) await postBridge(messages);
+  const answer = JSON.stringify({ 'a.json': fixtures['a.json'], 'b.json': fixtures['b.json'], 'c.json': fixtures['c.json'] });
+  send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } } } });
+  send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+};
+let buffer = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buffer += chunk;
+  for (;;) {
+    const newline = buffer.indexOf('\\n');
+    if (newline === -1) break;
+    const line = buffer.slice(0, newline).trim();
+    buffer = buffer.slice(newline + 1);
+    if (line === '') continue;
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    if (row.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: row.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    } else if (row.method === 'session/new') {
+      send({ jsonrpc: '2.0', id: row.id, result: { sessionId: 'fake-session-1' } });
+    } else if (row.method === 'session/prompt') {
+      runPrompt(row.id, row.params).catch((error) => send({ jsonrpc: '2.0', id: row.id, error: { code: -32000, message: String(error?.message ?? error).slice(0, 200) } }));
+    }
+  }
+});
+process.stdin.on('end', () => {});
+`;
+  await fs.writeFile(file, source, { mode: 0o755 });
+  await fs.chmod(file, 0o755);
+  return file;
+}
+
 const TASK_ID = 'desktop-task-evaltest';
 
 async function prepareWorkspace(t, scenario = 'line', options = {}) {
@@ -859,6 +1007,234 @@ test('A5/A8: run refuses to overwrite an existing complete artifact before prefl
     '--channel-home', isolatedHome, '--binary', fakeDesktop.binary, '--cli', fakeDesktop.cli], { env });
   assert.notEqual(channelInside.status, 0, 'run must reject a channel home inside the isolated home');
   assert.equal(existsSync(opencode.marker), false, 'all target/option refusals must precede any model call');
+});
+
+test('A5/A8: CLI run executes real ACP sessions with the prepared workspace as cwd so fixtures stay readable and validate accepts the bound artifact', async (t) => {
+  const ws = await prepareWorkspace(t, 'line');
+  const isolatedHome = path.join(ws.root, 'isolated-home');
+  await fs.mkdir(isolatedHome, { recursive: true });
+  const fakeDesktop = await makeFakeDesktop(t, ws.root);
+  const binDir = path.join(ws.root, 'eval-bin');
+  await fs.mkdir(binDir, { recursive: true });
+  const opencodeMarker = path.join(ws.root, 'opencode-acp-marker');
+  const acpMarker = path.join(ws.root, 'fake-acp-marker.jsonl');
+  await makeFakeEvalOpcodes(t, binDir, opencodeMarker);
+  const fakeDsh = await makeFakeEvalAcpCli(t, binDir, acpMarker);
+  const env = { ...cliEnvironment({ pathDir: binDir, home: ws.fakeHome }), EVAL_TEST_ACP_MARKER: acpMarker };
+  const outFile = path.join(isolatedHome, 'artifact.json');
+  const run = runCli(['run', '--workspace', ws.work, '--home', isolatedHome, '--out', outFile, '--runs', '3',
+    '--binary', fakeDesktop.binary, '--cli', fakeDsh], { env, timeout: 120000 });
+  assert.equal(run.status, 0, `CLI run with fixture-reading ACP must exit 0\nstdout: ${String(run.stdout).slice(-2000)}\nstderr: ${String(run.stderr).slice(-2000)}`);
+  const output = parseJsonOutput(run, 'CLI run with real ACP fixtures');
+  assert.equal(output.ok, true, `CLI run must report ok:true (got ${JSON.stringify({ ok: output.ok, report: output.report?.admission, sessions: output.report?.sessions?.candidate })});`);
+  assert.equal(output.artifact?.complete, true, 'CLI run must write a complete artifact');
+  assert.equal(existsSync(outFile), true, 'CLI run must write the artifact at --out');
+  const stat = await fs.stat(outFile);
+  assert.equal(stat.mode & 0o777, 0o600, 'CLI run artifact must be written with mode 0600');
+  const artifact = JSON.parse(await fs.readFile(outFile, 'utf8'));
+  assert.equal(artifact.complete, true);
+  assert.equal(artifact.taskId, ws.binding.taskId);
+  assert.equal(artifact.candidateHostSha256, ws.binding.candidateHostSha256);
+  assert.ok(existsSync(acpMarker), 'fake ACP must have been started for the paired sessions');
+  const markerRows = (await fs.readFile(acpMarker, 'utf8')).split('\n').filter((line) => line.trim() !== '').map((line) => JSON.parse(line));
+  assert.ok(markerRows.length >= 6, `expected at least six paired ACP sessions, saw ${markerRows.length}`);
+  assert.ok(markerRows.every((row) => row.fixtures === 'ok'), `every ACP session must read the prepared fixtures from its cwd (got ${JSON.stringify(markerRows)})`);
+  const workspaceReal = await fs.realpath(ws.work);
+  for (const row of markerRows) {
+    assert.equal(await fs.realpath(row.cwd), workspaceReal, `ACP session cwd must be the prepared workspace, got ${row.cwd}`);
+  }
+  assert.ok(markerRows.some((row) => row.candidate === true), 'candidate sessions must run with the candidate overlay');
+  assert.ok(markerRows.some((row) => row.candidate === false), 'baseline sessions must run without the candidate overlay');
+  const opencodeRows = (await fs.readFile(opencodeMarker, 'utf8')).split('\n').filter((line) => line.trim() !== '');
+  assert.ok(opencodeRows.includes('preflight'), 'the local model bridge transport must run the pilot isolation preflight');
+  assert.ok(opencodeRows.filter((line) => line.startsWith('decision:')).length > 0, 'the local model bridge must have made decision turns');
+
+  const validate = runCli(['validate', '--workspace', ws.work, '--artifact', outFile, '--binary', fakeDesktop.binary], { env });
+  assert.equal(validate.status, 0, `CLI validate must exit 0\nstdout: ${String(validate.stdout).slice(-1500)}\nstderr: ${String(validate.stderr).slice(-1500)}`);
+  const report = parseJsonOutput(validate, 'CLI validate after real ACP run');
+  assert.equal(report.ok, true);
+  assert.equal(report.binding?.ok, true);
+  assert.equal(report.kernel?.ok, true);
+  assert.equal(report.benefit?.ok, true);
+  assert.equal(report.modelCalls ?? findDeep(report, 'modelCalls'), 0, 'validate must remain model-free');
+});
+
+test('A5/A8: pilot isolation preflight retries transport failures and reports attempts with measured usage', async (t) => {
+  const bridge = await import(path.join(EVALUATION_DIR, 'bridge.mjs'));
+  assert.equal(typeof bridge.runPilotIsolationPreflight, 'function', 'evaluation/bridge.mjs must export runPilotIsolationPreflight');
+  const cwd = await tempDir(t, 'preflight-usage');
+  let calls = 0;
+  const result = await bridge.runPilotIsolationPreflight({
+    cwd,
+    model: 'scripted-pilot',
+    runner: async () => {
+      calls += 1;
+      if (calls === 1) {
+        return { ok: false, reason: 'model-process-failed', usage: { input: 10, output: 2, cache: { read: 1 } }, wallMs: 1 };
+      }
+      return { ok: true, ownToolCalls: 0, ownToolNames: [], text: 'DSH_PILOT_NO_TOOLS', usage: { input: 100, output: 20, cache: { read: 5 } }, wallMs: 1 };
+    },
+  });
+  assert.equal(result.ok, true, 'the second transport attempt succeeds');
+  assert.equal(result.attempts, 2, `preflight must report both attempts (got ${JSON.stringify(result)})`);
+  assert.ok(result.usage && typeof result.usage === 'object', 'preflight must report measured usage across attempts');
+  assert.equal(result.usage.input, 110, 'preflight usage input sums both attempts');
+  assert.equal(result.usage.output, 22, 'preflight usage output sums both attempts');
+  assert.equal(result.usage.cache?.read, 6, 'preflight usage cache.read sums both attempts');
+
+  const missingCwd = await tempDir(t, 'preflight-missing-usage');
+  const missing = await bridge.runPilotIsolationPreflight({
+    cwd: missingCwd,
+    model: 'scripted-pilot',
+    runner: async () => ({ ok: true, ownToolCalls: 0, ownToolNames: [], text: 'DSH_PILOT_NO_TOOLS', wallMs: 1 }),
+  });
+  assert.equal(missing.ok, true);
+  assert.equal(missing.attempts, 1, 'a first-attempt success reports one attempt');
+  assert.ok(missing.usage === null || missing.usage === undefined || missing.usage.unknown === true,
+    `missing preflight usage must stay unknown/null, not zero: ${JSON.stringify(missing.usage)}`);
+  assert.equal(missing.usage && typeof missing.usage === 'object' && Number.isFinite(missing.usage.input), false,
+    'missing preflight usage must not fabricate numeric token fields');
+});
+
+test('A5/A8: producer modelCalls and usage include every preflight and session attempt including voided retries', async (t) => {
+  const producer = await import(path.join(PRODUCER));
+  const pairingRow = (side, label, overrides = {}) => ({
+    label,
+    side,
+    ok: true,
+    correct: true,
+    taskReadsComplete: true,
+    taskReadsStarted: 3,
+    exercised: side === 'candidate',
+    usedCandidate: false,
+    attributionComplete: true,
+    usageComplete: true,
+    failures: 0,
+    failedTurns: 0,
+    toolFailures: 0,
+    turns: side === 'baseline' ? 4 : 2,
+    toolCalls: side === 'baseline' ? 2 : 1,
+    toolNames: ['read'],
+    tokens: side === 'baseline' ? 240 : 120,
+    inputTokens: side === 'baseline' ? 200 : 100,
+    outputTokens: side === 'baseline' ? 40 : 20,
+    cacheReadTokens: 0,
+    durationMs: 10,
+    readResultCount: side === 'candidate' ? 1 : 0,
+    readResultCharacters: side === 'candidate' ? 100 : 0,
+    retryableTransportFailure: false,
+    answeredWithoutTaskReads: false,
+    assistantCharacters: 10,
+    ...overrides,
+  });
+  const home = await tempDir(t, 'producer-usage-attempts');
+  let preflightAttempts = 0;
+  let retriedCandidate = false;
+  const result = await producer.produceTaskBenefit({
+    home,
+    taskId: 'synthetic-eval-usage-attempts',
+    task: { id: 'read-sentinel', prompt: 'read a.json and report the sentinel value', expect: 'sentinel-a' },
+    candidateHost: 'return { name: "synthetic-usage-policy", apply() {} };',
+    improvement: 'context-policy',
+    runs: 3,
+    concurrency: 2,
+    host: { dsh: '0.0.0-test', cordis: '0.0.0-test' },
+    model: 'scripted-pilot',
+    cli: path.join(home, 'missing-dsh'),
+    preflightRunner: async () => {
+      preflightAttempts += 1;
+      if (preflightAttempts === 1) {
+        return { ok: false, reason: 'model-process-failed', usage: { input: 10, output: 2, cache: { read: 0 } }, wallMs: 1 };
+      }
+      return { ok: true, ownToolCalls: 0, ownToolNames: [], text: 'DSH_PILOT_NO_TOOLS', usage: { input: 100, output: 20, cache: { read: 0 } }, wallMs: 1 };
+    },
+    sessionRunner: async (side, label) => {
+      if (side === 'candidate' && label === 'candidate-1' && !retriedCandidate) {
+        retriedCandidate = true;
+        return pairingRow(side, label, {
+          ok: false,
+          exercised: true,
+          turns: 1,
+          toolCalls: 0,
+          toolNames: [],
+          tokens: 50,
+          inputTokens: 40,
+          outputTokens: 10,
+          cacheReadTokens: 0,
+          usageComplete: true,
+          attributionComplete: true,
+          taskReadsComplete: true,
+          toolFailures: 0,
+          retryableTransportFailure: true,
+          readResultCount: 0,
+          readResultCharacters: 0,
+          durationMs: 5,
+        });
+      }
+      return pairingRow(side, label);
+    },
+  });
+  assert.equal(result.ok, true, `stub run must still succeed after a voided transport retry: ${JSON.stringify(result.report?.admission)}`);
+  assert.equal(result.artifact.complete, true);
+  assert.equal(preflightAttempts, 2, 'the pilot isolation preflight must have retried once');
+  const report = result.report;
+  assert.equal(report.modelCalls.preflight, 2, `modelCalls.preflight must count both preflight attempts (got ${JSON.stringify(report.modelCalls)})`);
+  assert.equal(report.modelCalls.attempts, 7, `modelCalls.attempts must count all six sessions plus the voided retry (got ${JSON.stringify(report.modelCalls)})`);
+  assert.equal(report.modelCalls.total, 9, `modelCalls.total must be preflight attempts plus all session attempts (got ${JSON.stringify(report.modelCalls)})`);
+
+  const usage = report.usage;
+  assert.ok(usage && typeof usage === 'object', 'run report must expose measured usage');
+  assert.ok(usage.preflight && typeof usage.preflight === 'object', `usage.preflight must be reported (got ${JSON.stringify(usage)})`);
+  assert.ok(usage.attempts && typeof usage.attempts === 'object', `usage.attempts must be reported (got ${JSON.stringify(usage)})`);
+  assert.ok(usage.total && typeof usage.total === 'object', `usage.total must be reported (got ${JSON.stringify(usage)})`);
+  const assertSummary = (summary, expected, label) => {
+    assert.equal(summary.attempts, expected.attempts, `${label}.attempts must count every attempt`);
+    assert.equal(summary.inputTokens, expected.inputTokens, `${label}.inputTokens must be the measured sum`);
+    assert.equal(summary.outputTokens, expected.outputTokens, `${label}.outputTokens must be the measured sum`);
+    assert.equal(summary.cacheReadTokens, expected.cacheReadTokens, `${label}.cacheReadTokens must be the measured sum`);
+    assert.equal(summary.tokens, expected.tokens, `${label}.tokens must include input + output + cache.read`);
+    const complete = summary.complete === true || usage.complete === true;
+    assert.equal(complete, true, `${label} must report complete:true for fully measured usage`);
+  };
+  assertSummary(usage.preflight, { attempts: 2, inputTokens: 110, outputTokens: 22, cacheReadTokens: 0, tokens: 132 }, 'usage.preflight');
+  assertSummary(usage.attempts, { attempts: 7, inputTokens: 940, outputTokens: 190, cacheReadTokens: 0, tokens: 1130 }, 'usage.attempts');
+  assertSummary(usage.total, { attempts: 9, inputTokens: 1050, outputTokens: 212, cacheReadTokens: 0, tokens: 1262 }, 'usage.total');
+  if (usage.baseline !== undefined) {
+    assert.equal(usage.baseline.sessions, 3, 'existing usage.baseline must remain the retained baseline sessions');
+    assert.equal(usage.baseline.tokens, 720, 'existing usage.baseline tokens must remain the retained baseline sum');
+  }
+  if (usage.candidate !== undefined) {
+    assert.equal(usage.candidate.sessions, 3, 'existing usage.candidate must remain the retained candidate sessions');
+    assert.equal(usage.candidate.tokens, 360, 'existing usage.candidate tokens must remain the retained candidate sum');
+  }
+
+  const incompleteHome = await tempDir(t, 'producer-usage-incomplete');
+  const incomplete = await producer.produceTaskBenefit({
+    home: incompleteHome,
+    taskId: 'synthetic-eval-usage-incomplete',
+    task: { id: 'read-sentinel', prompt: 'read a.json and report the sentinel value', expect: 'sentinel-a' },
+    candidateHost: 'return { name: "synthetic-usage-policy", apply() {} };',
+    improvement: 'context-policy',
+    runs: 3,
+    concurrency: 2,
+    host: { dsh: '0.0.0-test', cordis: '0.0.0-test' },
+    model: 'scripted-pilot',
+    cli: path.join(incompleteHome, 'missing-dsh'),
+    preflightRunner: async () => ({ ok: true, ownToolCalls: 0, ownToolNames: [], text: 'DSH_PILOT_NO_TOOLS', wallMs: 1 }),
+    sessionRunner: async (side, label) => pairingRow(side, label),
+  });
+  const incompleteUsage = incomplete.report.usage;
+  assert.ok(incompleteUsage && typeof incompleteUsage === 'object', 'incomplete run must still expose usage summaries');
+  const flaggedIncomplete = [incompleteUsage, incompleteUsage.preflight, incompleteUsage.attempts, incompleteUsage.total]
+    .some((entry) => entry && entry.complete === false);
+  assert.equal(flaggedIncomplete, true, `missing preflight usage must mark usage complete:false (got ${JSON.stringify(incompleteUsage)})`);
+  if (incompleteUsage.preflight && typeof incompleteUsage.preflight === 'object') {
+    assert.notEqual(incompleteUsage.preflight.complete, true, 'preflight usage without a bill must not be marked complete');
+    const fabricatedZero = incompleteUsage.preflight.tokens === 0
+      && incompleteUsage.preflight.inputTokens === 0
+      && incompleteUsage.preflight.outputTokens === 0;
+    assert.equal(fabricatedZero, false, `missing preflight usage must not be reported as measured zero (got ${JSON.stringify(incompleteUsage.preflight)})`);
+  }
 });
 
 test('A6/A7: validate accepts a bound complete artifact, rejects every binding/benefit defect and shares the Desktop rules', async (t) => {
@@ -1709,6 +2085,12 @@ test('A14: version 0.8.0, lockfile/bin sync, docs and pack:check evaluation mani
   assert.match(readme, /不是宿主插件|非宿主插件|not a host plugin|不会.*宿主.*加载|not loaded as a host/i,
     'README must state the evaluation CLI is not a host runtime plugin');
   assert.match(readme, /Desktop/, 'README must describe the Desktop interaction/authority order');
+  assert.match(readme, /(?:保留|keep|preserve)[\s\S]{0,160}(?:workspace|工作区)|(?:workspace|工作区)[\s\S]{0,160}(?:保留|keep|preserve)/i,
+    'README must state that the prepared workspace must be retained after prepare for run/delegate');
+  assert.match(readme, /(?:cwd|工作目录)[\s\S]{0,240}(?:workspace|工作区)|(?:workspace|工作区)[\s\S]{0,240}(?:cwd|工作目录)/i,
+    'README must document that run sessions and Desktop delegate use the workspace as cwd so functionalChecks can read fixtures');
+  assert.match(readme, /(?:run|会话|session)[\s\S]{0,200}(?:cwd|工作目录)[\s\S]{0,200}(?:workspace|工作区)|(?:workspace|工作区)[\s\S]{0,200}(?:cwd|工作目录)/i,
+    'README must state that run sessions execute with the workspace as working directory');
 
   assert.match(changelog, /## 0\.8\.0/, 'CHANGELOG must contain a 0.8.0 entry');
   assert.ok(compatibility.includes('0.8.0'), 'COMPATIBILITY must describe 0.8.0');
