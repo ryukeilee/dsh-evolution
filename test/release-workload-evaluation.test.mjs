@@ -969,6 +969,7 @@ test('A6/A7: validate accepts a bound complete artifact, rejects every binding/b
   }
   assert.equal(gates.workflowBenefit, true);
   assert.equal(gates.taskBenefit, true);
+  assert.equal(Object.hasOwn(gates, 'qualityControl'), false, 'efficiency evidence must not gain the ninth qualityControl gate');
   assert.equal(gates.eligible, true);
   const legacy = {
     proposal: { target: 'tool:read', strategy: 'self report' },
@@ -996,7 +997,11 @@ test('A6/A7: validate accepts a bound complete artifact, rejects every binding/b
   });
   assert.equal(negative.benefit, false, 'a no-benefit artifact stays false');
   const repairPositive = taskExperiment({ benefit: true, mode: 'repair' });
-  assert.equal(promotionGates(repairPositive).qualityControl, undefined, 'qualityControl is conditional, not unconditional');
+  assert.equal(repairPositive.latestObservation.taskBenefit.qualityBenefit, true, 'repair fixture must carry the qualityBenefit marker');
+  const repairGates = promotionGates(repairPositive);
+  assert.equal(Object.hasOwn(repairGates, 'qualityControl'), true, 'qualityControl must appear for repair evidence carrying qualityBenefit');
+  assert.equal(repairGates.qualityControl, false, 'without a workload probe qualityControl is false, not relaxed');
+  assert.equal(repairGates.eligible, false, 'qualityBenefit alone must not bypass the qualityControl gate');
 });
 
 const PROBE_HOST = Object.freeze({ dsh: '0.2.2-rc.3', cordis: '4.1.0' });
