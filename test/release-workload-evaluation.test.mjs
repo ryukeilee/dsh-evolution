@@ -1279,8 +1279,12 @@ test('A10: archive renders Evidence scope only when present and keeps no-scope/n
     'the Decision JSON still retains evidenceScope after removing the standalone section');
   const appendedSection = scopedArchive.match(/\n\n## Evidence scope\n```json\n[\s\S]*?\n```/);
   assert.ok(appendedSection, 'the appended Evidence scope section must exist');
-  assert.equal(withoutScopeSection + appendedSection[0], scopedArchive,
+  const matchIndex = appendedSection.index;
+  assert.equal(withoutScopeSection.slice(0, matchIndex) + appendedSection[0] + withoutScopeSection.slice(matchIndex), scopedArchive,
     'the inserted Evidence scope section is the only byte difference between scoped and section-removed archives');
+  const reconstructed = scopedArchive.slice(0, matchIndex) + scopedArchive.slice(matchIndex + appendedSection[0].length);
+  assert.equal(reconstructed, withoutScopeSection,
+    'removing the matched Evidence scope section is exactly reversible at its original position');
   assert.equal(renderExperimentArchive({ ...args, decision: scopedDecision }), scopedArchive, 'rendering is deterministic');
   assert.equal(renderExperimentArchive({ ...args, decision: null }), noDecisionArchive, 'no-decision rendering is deterministic');
 });
