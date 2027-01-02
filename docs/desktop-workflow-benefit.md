@@ -61,3 +61,9 @@ measure 使用 probe 的原始记录派生指标，丢弃调用方自报收益�
 | 生产工作流观测 | 经用户授权部署后、真实使用中的效果 | 不能由隔离验收代填 |
 
 复现入口是 `scripts/acceptance/run-acp-desktop-control.mjs`，它只使用临时 home 和隔离 Electron 数据目录，包含真实官方 `read` 的长行截断发现、计划 fixture、三类拒绝、审批绑定、Canary、stable，以及新 ACP/Web/Desktop 会话实际调用。模型传输是确定性 fixture，只选择真实工具和计划，不伪造工具返回；因此不宣称验证了真实模型自主提出方案的质量。它既不安装生产 profile，也不下线现有 stable 插件。
+
+## 证据适用范围与晋升后验证
+
+`0.8.0` 起，kernel 在 `classifyExperimentDecision()` 中为已验证来源派生可选 `evidenceScope`（task-coupled / workflow probe / 工具级 probe），随 decision 保留到归档（存在时 `## Evidence scope`）、sidecar、shared published record 与统一只读审查。它只描述声明过的任务、模型、宿主、工具面、轮次与场景摘要等，不含 prompt、expect、answers、工具参数或聊天正文；未验证、capability 或自报来源不生成 scope 并保持 `insufficient-evidence`，审查显示 `unproven`。`evidenceScope` 是加法可选字段，不参与门禁或判决，不改变持久化 schema、工具面或八项门禁，旧记录逐字节不变；其固定边界明确不声称整体生产收益。
+
+晋升后的 canary 与真实使用验证只重放确定性的 functionalCheck、工具 samples 或声明 workload；它们不调用模型桥或发起模型请求，无需模型即可完成。真实模型配对只由用户显式运行的随包评估 CLI `run`（`dsh-evolution-evaluate`，1 次 preflight + 最小 2×runs 真实会话）或显式 Desktop 流程触发，不会自动运行；正式晋升仍需完整真实证据与所有者显式确认，前筛、复用或抽样不能代替。随包 CLI、场景资产与 `evaluation/manifest.json` 的边界见 `docs/design/release-workload-evaluation.md` 与 `docs/design/task-coupled-evidence.md`。
