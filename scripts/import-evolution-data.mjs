@@ -216,7 +216,7 @@ export async function importEvolutionData({ presetSnapshot, dockyardSnapshot, de
     if (!state.evolution || !state.desiredState || Object.keys(state).some(k => !['schema', 'evolution', 'desiredState'].includes(k))) throw new Error('Dockyard snapshot must contain only approved Evolution partitions');
     await add(path.resolve(dockyardSnapshot), 'dockyard');
   }
-  const manifestFiles = [...files.entries()].map(([target, value]) => ({ target, sha256: value.sha256, bytes: value.bytes })).sort((a, b) => a.target.localeCompare(b.target));
+  const manifestFiles = [...files.entries()].map(([target, value]) => ({ target, sha256: value.sha256, bytes: value.bytes })).sort((a, b) => a.target.localeCompare(b.target, 'en-US'));
   const importId = hash(JSON.stringify(manifestFiles));
   const manifestPath = path.join(destination, 'migration-manifest.json');
   // The completion state of the destination, read as one decision: a matching
