@@ -899,7 +899,8 @@ test('A6/A7: validate accepts a bound complete artifact, rejects every binding/b
   const valid = build();
   const artifactFile = path.join(ws.work, 'artifact.json');
   await fs.writeFile(artifactFile, `${JSON.stringify(valid, null, 2)}\n`);
-  const beforeFiles = new Map(await Promise.all(listFiles(ws.work).map(async (file) => [file, hashBytes(await fs.readFile(file))])));
+  const filesBefore = await listFiles(ws.work);
+  const beforeFiles = new Map(await Promise.all(filesBefore.map(async (file) => [file, hashBytes(await fs.readFile(file))])));
 
   const accepted = runCli(['validate', '--workspace', ws.work, '--artifact', artifactFile, '--binary', fakeDesktop.binary], { env });
   assert.equal(accepted.status, 0, `validate must accept the bound complete artifact\nstdout: ${accepted.stdout}\nstderr: ${accepted.stderr}`);
@@ -910,7 +911,8 @@ test('A6/A7: validate accepts a bound complete artifact, rejects every binding/b
   assert.equal(truthyStage(report.binding), true, 'validate must report binding ok');
   assert.equal(truthyStage(report.kernel), true, 'validate must report kernel ok');
   assert.equal(truthyStage(report.benefit), true, 'validate must report benefit ok');
-  const afterFiles = new Map(await Promise.all(listFiles(ws.work).map(async (file) => [file, hashBytes(await fs.readFile(file))])));
+  const filesAfter = await listFiles(ws.work);
+  const afterFiles = new Map(await Promise.all(filesAfter.map(async (file) => [file, hashBytes(await fs.readFile(file))])));
   assert.deepEqual([...afterFiles.entries()].sort(), [...beforeFiles.entries()].sort(), 'validate must not write into the workspace');
 
   const mutations = [
@@ -1255,22 +1257,30 @@ test('A10: archive renders Evidence scope only when present and keeps no-scope/n
   const scopedArchive = renderExperimentArchive({ ...args, decision: scopedDecision });
 
   assert.equal(plainDecisionArchive.includes('## Evidence scope'), false, 'a decision without evidenceScope must not render the section');
+  assert.equal(plainDecisionArchive.includes('evidenceScope'), false, 'a decision without evidenceScope must not render any evidenceScope field');
   assert.equal(noDecisionArchive.includes('## Evidence scope'), false);
   assert.equal(noDecisionArchive.includes('## Decision'), false, 'no decision must keep the historical archive bytes');
   assert.match(scopedArchive, /## Evidence scope/);
-  const block = scopedArchive.match(/\n## Evidence scope\n```json\n([\s\S]*?)\n```/);
-  assert.ok(block, 'the scope section must be a fenced JSON block');
-  const renderedScope = JSON.parse(block[1]);
-  assert.deepEqual(renderedScope, scopedDecision.evidenceScope, 'rendered scope must equal the decision scope');
-  const decisionBlock = scopedArchive.match(/\n## Decision\n```json\n([\s\S]*?)\n```/);
-  assert.ok(decisionBlock);
-  const renderedDecision = JSON.parse(decisionBlock[1]);
+  const ordered = scopedArchive.match(/\n## Decision\n```json\n([\s\S]*?)\n```\n\n## Evidence scope\n```json\n([\s\S]*?)\n```/);
+  assert.ok(ordered, 'the Decision block must precede the appended Evidence scope fenced JSON block');
+  const renderedDecision = JSON.parse(ordered[1]);
   assert.deepEqual(renderedDecision.evidenceScope, scopedDecision.evidenceScope, 'rendered decision must retain evidenceScope');
+  const renderedScope = JSON.parse(ordered[2]);
+  assert.deepEqual(renderedScope, scopedDecision.evidenceScope, 'rendered scope must equal the decision scope');
 
-  // Removing the one appended section leaves the decision archive byte-identical.
+  // Removing the one appended section removes only that section; the Decision
+  // block (including evidenceScope) remains intact and the removal is reversible.
   const withoutScopeSection = scopedArchive.replace(/\n\n## Evidence scope\n```json\n[\s\S]*?\n```/, '');
-  assert.equal(withoutScopeSection, plainDecisionArchive,
-    'the scope section is the only byte difference between scoped and unscoped decision archives');
+  assert.equal(withoutScopeSection.includes('## Evidence scope'), false, 'removing the section removes its heading');
+  assert.ok(withoutScopeSection.includes('## Decision'), 'removing the section keeps the Decision block');
+  const decisionWithoutScope = withoutScopeSection.match(/\n## Decision\n```json\n([\s\S]*?)\n```/);
+  assert.ok(decisionWithoutScope, 'the Decision block remains a fenced JSON block after removal');
+  assert.deepEqual(JSON.parse(decisionWithoutScope[1]).evidenceScope, scopedDecision.evidenceScope,
+    'the Decision JSON still retains evidenceScope after removing the standalone section');
+  const appendedSection = scopedArchive.match(/\n\n## Evidence scope\n```json\n[\s\S]*?\n```/);
+  assert.ok(appendedSection, 'the appended Evidence scope section must exist');
+  assert.equal(withoutScopeSection + appendedSection[0], scopedArchive,
+    'the inserted Evidence scope section is the only byte difference between scoped and section-removed archives');
   assert.equal(renderExperimentArchive({ ...args, decision: scopedDecision }), scopedArchive, 'rendering is deterministic');
   assert.equal(renderExperimentArchive({ ...args, decision: null }), noDecisionArchive, 'no-decision rendering is deterministic');
 });
@@ -1483,7 +1493,7 @@ async function sharedFixture(t, name, { scoped = true } = {}) {
     capabilities: { fiberLifecycle: true, fiberAwait: true, include: true },
     source: { stableCommittedAt: experiment.stableCommittedAt },
   });
-  return { root, paths, record, experimentId, decision, host, modulePath, pluginDir };
+  return { root, paths, record, experimentId, experiment, decision, host, modulePath, pluginDir };
 }
 
 test('A11: shared published record builds, validates, merges and scans optional evidenceScope without changing schema', async (t) => {
