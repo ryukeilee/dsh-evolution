@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { REPO_ROOT, commitContentDigest, contentDigestOf } from '../scripts/release/release-lib.mjs';
 import { evaluateProvenance, isFullSha, parseArgs } from '../scripts/release/verify-provenance.mjs';
 
@@ -212,4 +213,37 @@ test('the source digest of an unambiguous commit is the digest of exactly its sh
   // Deterministic, and stable against a working tree that keeps changing.
   fs.writeFileSync(path.join(cwd, 'lib', 'index.js'), 'export const value = 2;');
   assert.equal(commitContentDigest(commit, cwd), expected);
+});
+
+
+test('tree and archive content digests are locale-independent and the pinned artifact still matches its content digest', () => {
+  const moduleUrl = pathToFileURL(path.join(REPO_ROOT, 'scripts', 'release', 'release-lib.mjs')).href;
+  const script = `
+    import { readReleaseManifest, readTarEntries, releaseArtifactPath, contentDigestOf, treeContentDigest } from ${JSON.stringify(moduleUrl)};
+    const pin = readReleaseManifest();
+    const archive = contentDigestOf(readTarEntries(releaseArtifactPath(pin)));
+    const tree = treeContentDigest();
+    console.log(JSON.stringify({ archive, tree, pin: pin.contentSha256 }));
+  `;
+  const locales = ['C', 'en_US.UTF-8', 'tr_TR.UTF-8'];
+  const digests = Object.fromEntries(locales.map((locale) => {
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: locale, LANG: locale },
+    });
+    assert.equal(run.status, 0, `${locale}: ${run.stderr || run.stdout}`);
+    return [locale, JSON.parse(run.stdout.trim())];
+  }));
+  const pin = digests.C.pin;
+  for (const locale of locales) {
+    assert.equal(digests[locale].archive, pin, `${locale}: contentDigestOf of the pinned artifact must match release/manifest.json#contentSha256`);
+    assert.equal(digests[locale].archive, digests[locale].pin);
+  }
+  assert.equal(digests['en_US.UTF-8'].tree, digests.C.tree, 'en-US and C must agree on treeContentDigest');
+  assert.equal(digests['tr_TR.UTF-8'].tree, digests.C.tree, 'tr-TR must agree with C on treeContentDigest');
+  // The working tree may be a committed successor of the pin during development;
+  // the digest it produces is still the same content under every process locale.
+  const pinMatchesTree = digests.C.tree === pin;
+  for (const locale of locales) assert.equal(digests[locale].tree === pin, pinMatchesTree, `${locale}: locale must not change whether the tree matches the pin`);
 });

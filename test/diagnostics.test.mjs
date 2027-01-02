@@ -236,12 +236,15 @@ function makeFifo(file) {
 /** The doctor in a child process under a timeout, so a blocking read of an
  *  untrusted path fails one test instead of hanging the whole suite. */
 const DOCTOR_CHILD_TIMEOUT_MS = 60_000;
-function doctorViaChild(home, { repair = false } = {}) {
+function doctorViaChild(home, { repair = false, env = null } = {}) {
   const cliPath = path.join(repoRoot, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
   return spawnSync(process.execPath, [
     path.join(repoRoot, 'scripts', 'doctor.mjs'),
     '--home', home, '--dsh-cli', cliPath, '--no-composition', ...(repair ? ['--repair'] : []), '--json',
-  ], { cwd: repoRoot, encoding: 'utf8', timeout: DOCTOR_CHILD_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  ], {
+    cwd: repoRoot, encoding: 'utf8', timeout: DOCTOR_CHILD_TIMEOUT_MS, killSignal: 'SIGKILL',
+    env: env ? { ...process.env, ...env } : process.env,
+  });
 }
 
 const repairViaChild = (home) => doctorViaChild(home, { repair: true });
@@ -2499,4 +2502,139 @@ test('a missing data root is loss only where a previous run is provable', async 
   assert.equal(levelOf(third, 'data.root'), 'blocked');
   assert.match(checkOf(third, 'data.root').summary, /has run before/);
   assert.equal(exitCodeFor(third), 2);
+});
+
+
+// ---------------------------------------------------------------------------
+// Locale independence, malformed manifest file entries, and unreadable data root
+// ---------------------------------------------------------------------------
+
+test('a migration manifest written under one locale verifies under every process locale', async (t) => {
+  const root = scratch('migration-locale');
+  const home = path.join(root, 'home');
+  const paths = resolveEvolutionPaths({ dshHome: home });
+  fs.mkdirSync(home, { recursive: true });
+  const source = path.join(root, 'source');
+  fs.mkdirSync(path.join(source, 'knowledge', 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(source, 'knowledge', 'evolution-memory.json'), JSON.stringify({ schema: 1, entries: [] }));
+  fs.writeFileSync(path.join(source, 'knowledge', 'LICENSE'), 'MIT fixture\n');
+  fs.writeFileSync(path.join(source, 'knowledge', 'lib', 'a.js'), 'export const a = 1;\n');
+  fs.writeFileSync(path.join(source, 'EVOLUTION.md'), '# Existing protocol\n');
+  const importer = path.join(repoRoot, 'scripts', 'import-evolution-data.mjs');
+  const imported = spawnSync(process.execPath, [importer, source, paths.dataRoot], {
+    encoding: 'utf8',
+    env: { ...process.env, LC_ALL: 'C', LANG: 'C' },
+  });
+  assert.equal(imported.status, 0, imported.stderr || imported.stdout);
+  const manifest = JSON.parse(fs.readFileSync(paths.migrationManifestPath, 'utf8'));
+  assert.ok(manifest.files.some((file) => file.target.endsWith('/LICENSE')));
+  assert.ok(manifest.files.some((file) => file.target.endsWith('/lib/a.js')));
+
+  for (const locale of ['C', 'en_US.UTF-8', 'tr_TR.UTF-8']) {
+    const child = doctorViaChild(home, { env: { LC_ALL: locale, LANG: locale } });
+    const report = doctorReport(child, `doctor under ${locale}`);
+    const check = checkOf(report, 'migration.manifest');
+    assert.ok(check, `${locale}: migration.manifest must be reported`);
+    assert.equal(check.level, 'ok', `${locale}: ${check.summary}`);
+    assert.equal(check.evidence.importId, manifest.importId, `${locale}: verified importId must stay stable`);
+  }
+});
+
+test('a manifest whose files array contains null or non-object entries is reported, never thrown', async (t) => {
+  const validTarget = 'legacy-source/preset/knowledge/evolution-memory.json';
+  const validContent = '{"schema":1,"entries":[]}';
+  const validEntry = {
+    target: validTarget,
+    sha256: sha256(validContent),
+    bytes: Buffer.byteLength(validContent),
+  };
+  const cases = [
+    { name: 'null-only', manifest: { schema: 1, files: [null], importId: null }, validFile: false },
+    {
+      name: 'mixed',
+      manifest: { schema: 1, files: [validEntry, null, 'not-an-object', 42, {}, { target: null }], importId: null },
+      validFile: true,
+    },
+  ];
+  for (const { name, manifest, validFile } of cases) {
+    const { home, paths } = freshHome(`migration-invalid-entry-${name}`);
+    if (validFile) {
+      const target = path.join(paths.dataRoot, validTarget);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, validContent);
+    }
+    const bytes = JSON.stringify(manifest);
+    fs.writeFileSync(paths.migrationManifestPath, bytes);
+    let report;
+    try { report = await collectDiagnostics(baseOptions(home, { profileCandidates: [] })); }
+    catch (error) { assert.fail(`${name}: collectDiagnostics threw instead of reporting: ${error?.stack || error}`); }
+    const check = checkOf(report, 'migration.manifest');
+    assert.ok(check, `${name}: migration.manifest must still be produced`);
+    assert.ok(['blocked', 'degraded'].includes(check.level), `${name}: unexpected level ${check.level}`);
+    assert.notEqual(check.level, 'ok', `${name}: invalid file entries cannot verify`);
+    const problems = check.evidence.problems.join(' ');
+    assert.match(problems, /target|file entry|file item|manifest file/i, `${name}: problems must name the invalid file entry: ${problems}`);
+    assert.equal(fs.readFileSync(paths.migrationManifestPath, 'utf8'), bytes, `${name}: manifest bytes must not change`);
+  }
+
+  // The CLI must finish with a report, not treat the TypeError as a usage error.
+  const cliHome = freshHome('migration-invalid-entry-cli');
+  fs.writeFileSync(cliHome.paths.migrationManifestPath, JSON.stringify({ schema: 1, files: [null], importId: null }));
+  const child = doctorViaChild(cliHome.home);
+  assert.equal(child.error, undefined, String(child.error));
+  assert.notEqual(child.status, 3, `doctor must not exit as a usage error: ${child.stderr || child.stdout}`);
+  const parsed = JSON.parse(child.stdout);
+  const check = checkOf(parsed, 'migration.manifest');
+  assert.ok(check);
+  assert.ok(['blocked', 'degraded'].includes(check.level), JSON.stringify(check));
+});
+
+test('staging cleanup keeps a stage whose own manifest has a null file entry without throwing', async () => {
+  const { home, paths } = freshHome('migration-stage-null-entry');
+  validManifest(paths, [{ target: 'legacy-source/preset/knowledge/evolution-memory.json', content: '{"schema":1,"entries":[]}' }]);
+  const stage = `${paths.dataRoot}.migration-11111111-2222-3333-4444-555555555555`;
+  fs.mkdirSync(stage, { recursive: true });
+  fs.writeFileSync(path.join(stage, 'migration-manifest.json'), JSON.stringify({ schema: 1, files: [null], importId: null }));
+  const offered = await collectDiagnostics(baseOptions(home, { profileCandidates: [] }));
+  const repair = offered.repairs.find((entry) => entry.id === 'migration-staging-cleanup');
+  assert.ok(repair, 'valid published manifest still offers cleanup');
+  const result = await applyRepairs([repair], { paths });
+  assert.equal(result[0].status, 'skipped', JSON.stringify(result[0]));
+  assert.doesNotMatch(result[0].detail, /Cannot read properties|TypeError/i);
+  assert.equal(fs.existsSync(stage), true, 'unproven stage is retained');
+});
+
+test('a data root that cannot be lstat-ed is unknown with its error code, not uninitialized', async () => {
+  const { home, paths } = freshHome('root-lstat-eacces');
+  const realLstatSync = fs.lstatSync;
+  fs.lstatSync = function probeLstat(target, ...rest) {
+    if (path.resolve(String(target)) === path.resolve(paths.dataRoot)) {
+      const error = new Error(`EACCES: permission denied, lstat '${paths.dataRoot}'`);
+      error.code = 'EACCES';
+      throw error;
+    }
+    return realLstatSync.call(fs, target, ...rest);
+  };
+  let report;
+  try { report = await collectDiagnostics(baseOptions(home, { profileCandidates: [] })); }
+  finally { fs.lstatSync = realLstatSync; }
+  const check = checkOf(report, 'data.root');
+  assert.ok(check, 'the report still carries data.root');
+  assert.ok(['blocked', 'degraded'].includes(check.level), `unexpected level ${check.level}`);
+  assert.doesNotMatch(check.summary, /not initialized|created on first run/i);
+  assert.match(check.summary, /EACCES/);
+  assert.doesNotMatch(String(check.remediation || ''), /Start the plugin once/i);
+});
+
+test('a symlinked data root is reported as blocked with the symlink named', async () => {
+  const { home, paths } = freshHome('root-symlink');
+  const target = scratch('root-symlink-target');
+  fs.mkdirSync(target, { recursive: true });
+  fs.rmSync(paths.dataRoot, { recursive: true, force: true });
+  fs.symlinkSync(target, paths.dataRoot, 'dir');
+  const report = await collectDiagnostics(baseOptions(home, { profileCandidates: [] }));
+  const check = checkOf(report, 'data.root');
+  assert.equal(check.level, 'blocked');
+  assert.match(check.summary, /symlink/i);
+  assert.equal(check.evidence.symlink, true);
 });
