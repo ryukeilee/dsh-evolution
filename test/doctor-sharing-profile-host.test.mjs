@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { collectDiagnostics, resolveEvolutionPaths } from '../lib/diagnostics.js';
+import { readPublishedPluginReview, REVIEW_ACTIONS } from '../lib/self-evolution-review.js';
 import {
   consumerStateDocument,
   publishSharedRecord,
@@ -74,7 +75,7 @@ esac
   return file;
 }
 
-async function fixture(t) {
+async function fixture(t, { recordHost = VERIFIED_HOST } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'doctor-profile-host-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const dshHome = path.join(root, 'home');
@@ -121,7 +122,7 @@ async function fixture(t) {
     serviceMembers: {},
     requiredCapabilities: ['fiberLifecycle', 'fiberAwait', 'include', 'toolsRegistry'],
     hostOnly: true,
-    host: VERIFIED_HOST,
+    host: recordHost,
     revalidation: [],
     publishedAt: '2026-11-27T11:00:00.000Z',
   };
@@ -260,7 +261,7 @@ test('a single-version wrapper keeps host.cli attribution and adds no sharing no
   assert.equal(recordOf(report).hostCompatible, true);
 });
 
-test('a consumer that has not observed the current index still needs restart, not host mismatch', async (t) => {
+test('a stale consumer whose live host disagrees with the record needs revalidation, not only restart', async (t) => {
   const env = await fixture(t);
   await writeConsumerState(env.paths, 'web', consumerStateDocument({
     profile: 'web', host: WEB_HOST, indexUpdatedAt: '2020-01-01T00:00:00.000Z', compositionPath: null,
@@ -268,16 +269,79 @@ test('a consumer that has not observed the current index still needs restart, no
   }));
   const report = await diagnose(env, 'web');
   const sharing = sharingOf(report);
+  const record = recordOf(report);
+  assert.equal(record.hostCompatibleByProfile.web.status, 'pending-revalidation');
+  assert.equal(record.hostCompatibleByProfile.web.ok, false);
+  assert.ok(sharing.evidence.hostMismatches.some((row) => row.profile === 'web' && row.reason === 'host-version-mismatch'),
+    JSON.stringify(sharing.evidence.hostMismatches));
+  const inactive = sharing.evidence.inactiveConsumers.find((row) => row.profile === 'web');
+  assert.ok(inactive);
+  assert.notEqual(inactive.status, 'restart-required', 'a stale host mismatch must not collapse to restart-only');
+  assert.match(sharing.summary, /host mismatch|runs .*verified on/i);
+  assert.match(sharing.remediation, /revalidate --evidence/);
+
+  const review = await readPublishedPluginReview({ paths: env.paths, host: { ...WEB_HOST, profile: 'web' } });
+  const reviewed = review.records.find((row) => row.id === PLUGIN_ID);
+  assert.equal(reviewed.status, 'pending-revalidation');
+  assert.equal(reviewed.action, REVIEW_ACTIONS.REVALIDATE);
+  assert.ok(review.nextActions.some((row) => row.action === REVIEW_ACTIONS.REVALIDATE));
+});
+
+// The shared fixture has a record verified on the newer host; this case puts
+// the record and the consumer receipt on the OLD host while the live diagnosed
+// host is the NEW one, so the stale index cannot explain the mismatch away.
+test('a record verified on the old host with a stale consumer receipt on that same host still reports the live host mismatch', async (t) => {
+  const oldHost = { ...VERIFIED_HOST, dsh: '0.2.2-rc.1' };
+  const env = await fixture(t, { recordHost: oldHost });
+  const index = JSON.parse(await fsp.readFile(path.join(env.paths.dataRoot, 'shared-plugins', 'published.json'), 'utf8'));
+  await writeConsumerState(env.paths, 'acp', consumerStateDocument({
+    profile: 'acp', host: { ...oldHost, profile: 'acp' }, indexUpdatedAt: index.updatedAt, compositionPath: null,
+    plugins: [{ id: PLUGIN_ID, status: 'active', reason: null }],
+  }));
+  await writeConsumerState(env.paths, 'web', consumerStateDocument({
+    profile: 'web', host: { ...oldHost, profile: 'web' }, indexUpdatedAt: '2020-01-01T00:00:00.000Z', compositionPath: null,
+    plugins: [{ id: PLUGIN_ID, status: 'pending-revalidation', reason: 'host-version-mismatch' }],
+  }));
+  const report = await diagnose(env, 'web', env.singleWrapper);
+  const sharing = sharingOf(report);
+  const record = recordOf(report);
+  assert.equal(record.hostCompatibleByProfile.web.status, 'pending-revalidation');
+  assert.equal(record.hostCompatibleByProfile.web.ok, false);
+  const mismatch = sharing.evidence.hostMismatches.find((row) => row.profile === 'web');
+  assert.ok(mismatch, JSON.stringify(sharing.evidence.hostMismatches));
+  assert.match(mismatch.reason, /host.*mismatch|mismatch/);
+  const inactive = sharing.evidence.inactiveConsumers.find((row) => row.profile === 'web');
+  assert.ok(inactive);
+  assert.notEqual(inactive.status, 'restart-required');
+  assert.match(sharing.summary, /host mismatch|runs .*verified on/i);
+  assert.match(sharing.remediation, /revalidate --evidence/);
+
+  const review = await readPublishedPluginReview({ paths: env.paths, host: { ...VERIFIED_HOST, profile: 'web' } });
+  const reviewed = review.records.find((row) => row.id === PLUGIN_ID);
+  assert.equal(reviewed.status, 'pending-revalidation');
+  assert.equal(reviewed.action, REVIEW_ACTIONS.REVALIDATE);
+});
+
+test('a stale consumer whose live host agrees with the record still needs only a restart', async (t) => {
+  const env = await fixture(t);
+  await writeConsumerState(env.paths, 'web', consumerStateDocument({
+    profile: 'web', host: { ...VERIFIED_HOST, profile: 'web' }, indexUpdatedAt: '2020-01-01T00:00:00.000Z', compositionPath: null,
+    plugins: [{ id: PLUGIN_ID, status: 'pending-revalidation', reason: 'host-version-mismatch' }],
+  }));
+  const report = await diagnose(env, 'web', env.singleWrapper);
+  const sharing = sharingOf(report);
   assert.deepEqual(sharing.evidence.hostMismatches, []);
   assert.equal(recordOf(report).hostCompatibleByProfile.web.status, 'restart-required');
   assert.equal(recordOf(report).hostCompatibleByProfile.web.reason, 'index-changed-since-consumer-start');
-  assert.deepEqual(sharing.evidence.inactiveConsumers.find((row) => row.profile === 'web'), {
-    profile: 'web', id: PLUGIN_ID, status: 'restart-required',
-    reason: 'index-changed-since-consumer-start',
-  });
-  assert.match(sharing.summary, /web.*restart/i);
-  assert.doesNotMatch(sharing.summary, /host-version-mismatch|0\.2\.2-rc\.1/);
-  assert.match(sharing.remediation, /restart.*web/i);
+  const inactive = sharing.evidence.inactiveConsumers.find((row) => row.profile === 'web');
+  assert.ok(inactive);
+  assert.equal(inactive.status, 'restart-required');
+  assert.match(sharing.summary, /restart/i);
+  assert.doesNotMatch(sharing.remediation, /revalidate --evidence/);
+  const review = await readPublishedPluginReview({ paths: env.paths, host: { ...VERIFIED_HOST, profile: 'web' } });
+  const reviewed = review.records.find((row) => row.id === PLUGIN_ID);
+  assert.equal(reviewed.status, 'restart-required');
+  assert.equal(reviewed.action, REVIEW_ACTIONS.RESTART);
 });
 
 test('without a diagnosed profile, only consumer receipts create compatibility problems', async (t) => {

@@ -1016,7 +1016,7 @@ export function readTarEntries(source, { requirePackageRoot = true } = {}) {
  */
 export function contentDigestOf(entries) {
   const hash = crypto.createHash('sha256');
-  for (const entry of [...entries].sort((a, b) => a.path.localeCompare(b.path))) {
+  for (const entry of [...entries].sort((a, b) => a.path.localeCompare(b.path, 'en-US'))) {
     hash.update(`${entry.path}\0${entry.mode.toString(8)}\0`);
     hash.update(crypto.createHash('sha256').update(entry.bytes).digest('hex'));
     hash.update('\n');

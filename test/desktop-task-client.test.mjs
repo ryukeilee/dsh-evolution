@@ -1149,6 +1149,73 @@ test('a malformed host-owned state becomes a bounded error, never an exception',
   assert.equal(result.message.includes('\n'), false);
 });
 
+test('a state file containing JSON null is invalid, never mistaken for a missing task', async (t) => {
+  const home = await tempHome(t);
+  await writeReady(home);
+  const taskId = 'desktop-task-null-state-1';
+  const stateFile = path.join(taskChannelPaths(home).state, `${taskId}.json`);
+  await fs.mkdir(path.dirname(stateFile), { recursive: true });
+  const nullBytes = Buffer.from('null\n');
+  await fs.writeFile(stateFile, nullBytes);
+
+  const { tool } = mount(home, { delegateTimeoutMs: 50, statePollMs: 5 });
+  const delegated = await tool.execute({ action: 'delegate', plan: PLAN, taskId }, {});
+  assert.equal(delegated.ok, false);
+  assert.equal(delegated.action, 'delegate');
+  assert.equal(delegated.code, 'E_DESKTOP_TASK_ID_CONFLICT');
+  assert.deepEqual(await fs.readFile(stateFile), nullBytes, 'the malformed state bytes are preserved unchanged');
+  assert.deepEqual(await listJsonFiles(taskChannelPaths(home).inbox), [],
+    'a conflicting task id must not write an orphan inbox request');
+
+  const status = await tool.execute({ action: 'status', taskId }, {});
+  assert.equal(status.ok, false);
+  assert.equal(status.action, 'status');
+  assert.equal(status.code, 'E_DESKTOP_TASK_STATE_INVALID');
+
+  const discovered = await tool.execute({ action: 'status' }, {});
+  assert.equal(discovered.ok, false);
+  assert.equal(discovered.action, 'status');
+  assert.equal(discovered.code, 'E_DESKTOP_TASK_STATE_INVALID');
+  assert.doesNotMatch(discovered.message, /No Desktop task was found/i);
+
+  const sourceSha256 = candidateSourceDigest('null state candidate');
+  const experimentId = 'experiment-null-state-1';
+  const approvalFile = path.join(taskChannelPaths(home).approvals, `${taskId}.json`);
+  const confirmed = await tool.execute({
+    action: 'confirm',
+    taskId,
+    experimentId,
+    sourceSha256,
+    confirmation: true,
+    confirmationText: 'Owner approval for a task with a null state.',
+  }, {});
+  assert.equal(confirmed.ok, false);
+  assert.equal(confirmed.action, 'confirm');
+  assert.equal(confirmed.code, 'E_DESKTOP_TASK_STATE_INVALID');
+  assert.equal(await pathExists(approvalFile), false, 'no approval is written for an invalid state');
+
+  // Existing semantics are unchanged: a genuinely absent state is not found,
+  // and a state file that fails JSON parsing is invalid.
+  const missingId = 'desktop-task-null-state-missing';
+  const missingStatus = await tool.execute({ action: 'status', taskId: missingId }, {});
+  assert.equal(missingStatus.code, 'E_DESKTOP_TASK_NOT_FOUND');
+  const missingConfirm = await tool.execute({
+    action: 'confirm',
+    taskId: missingId,
+    experimentId,
+    sourceSha256,
+    confirmation: true,
+    confirmationText: 'Owner approval for a missing task.',
+  }, {});
+  assert.equal(missingConfirm.code, 'E_DESKTOP_TASK_NOT_FOUND');
+
+  const malformedId = 'desktop-task-null-state-malformed';
+  const malformedFile = path.join(taskChannelPaths(home).state, `${malformedId}.json`);
+  await fs.writeFile(malformedFile, '{not json', 'utf8');
+  const malformedStatus = await tool.execute({ action: 'status', taskId: malformedId }, {});
+  assert.equal(malformedStatus.code, 'E_DESKTOP_TASK_STATE_INVALID');
+});
+
 test('a state document whose taskId does not match its filename is rejected, not trusted', async (t) => {
   const home = await tempHome(t);
   const { tool } = mount(home);

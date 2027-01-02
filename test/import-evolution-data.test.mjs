@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { importEvolutionData } from '../scripts/import-evolution-data.mjs';
 async function fixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'evolution-import-'));
@@ -382,4 +384,41 @@ test('a source swapped for a link during the copy is still refused as a symlink'
   assert.match(String(error?.message), /Source symlink refused/,
     'the existing ELOOP refusal is unchanged: a followed link is never silently copied');
   await assert.rejects(fs.access(f.destination), { code: 'ENOENT' });
+});
+
+
+test('the migration manifest importId and file order are stable across process locales', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'evolution-import-locale-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'source');
+  await fs.mkdir(path.join(source, 'knowledge', 'lib'), { recursive: true });
+  await fs.writeFile(path.join(source, 'knowledge', 'evolution-memory.json'), JSON.stringify({ schema: 1, entries: [{ id: 'existing' }] }));
+  await fs.writeFile(path.join(source, 'knowledge', 'LICENSE'), 'MIT fixture\n');
+  await fs.writeFile(path.join(source, 'knowledge', 'lib', 'a.js'), 'export const a = 1;\n');
+  await fs.writeFile(path.join(source, 'EVOLUTION.md'), '# Existing protocol\n');
+  const importer = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'import-evolution-data.mjs');
+  const locales = ['C', 'en_US.UTF-8', 'tr_TR.UTF-8'];
+  const results = [];
+  for (const [index, locale] of locales.entries()) {
+    const destination = path.join(root, `destination-${index}`);
+    const run = spawnSync(process.execPath, [importer, source, destination], {
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: locale, LANG: locale },
+    });
+    assert.equal(run.status, 0, `${locale}: ${run.stderr || run.stdout}`);
+    const result = JSON.parse(run.stdout.trim());
+    const manifest = JSON.parse(await fs.readFile(path.join(destination, 'migration-manifest.json'), 'utf8'));
+    results.push({ locale, result, manifest });
+  }
+  const baseline = results[0];
+  for (const row of results) {
+    assert.equal(row.result.status, 'imported');
+    assert.equal(row.result.importId, baseline.result.importId, `${row.locale}: importId must not depend on the process locale`);
+    assert.deepEqual(row.manifest.files.map((file) => file.target), baseline.manifest.files.map((file) => file.target),
+      `${row.locale}: manifest target order must not depend on the process locale`);
+    assert.equal(row.manifest.importId, baseline.manifest.importId);
+  }
+  const targets = baseline.manifest.files.map((file) => file.target);
+  assert.ok(targets.some((target) => target.endsWith('/LICENSE')));
+  assert.ok(targets.some((target) => target.endsWith('/lib/a.js')));
 });
