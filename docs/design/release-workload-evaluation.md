@@ -26,10 +26,10 @@
 ## 3. 子命令与成本边界
 
 - `scenarios`：零模型列出场景、`lossKind`、`taskMode`、场景摘要与资产摘要。
-- `prepare`：零模型写出隔离 workspace（fixtures、`task.json`、`plan.json`、`binding.json`），只写 workspace，不写 artifact、不 delegate、不启动 Desktop。
+- `prepare`：零模型写出隔离 workspace（fixtures、`task.json`、`plan.json`、`binding.json`），只写 workspace，不写 artifact、不 delegate、不启动 Desktop。操作者需保留该 workspace（不要删除或移动），供 `run` 与后续 Desktop delegate 复用。
 - `check`：零模型静态校验 task / plan / candidate 绑定、场景摘要、路径规则、隔离 home 与 `--channel-home` / `--out` 规则。
 - `validate`：零模型使用共享绑定模块与 kernel `validateTaskBenefit()` 复核 artifact；宿主版本无法证明时 fail-closed，不写盘。
-- `run`：由用户显式调用一次真实配对评估，只执行 1 次 run-level pilot isolation preflight 与最小 2×runs（3–5）真实会话，保留有限重试与早停；默认拒绝覆盖已有 `complete` artifact，必须显式 `--replace`；报告分项 `modelCalls` 与来自模型桥账单的真实 token 用量，不伪造。
+- `run`：由用户显式调用一次真实配对评估，以 `--workspace` 指向的 workspace 作为真实会话工作目录（cwd）读取 fixtures，`--home` 仍是临时隔离 DSH_HOME 且与 workspace 分离；只执行 1 次 run-level pilot isolation preflight 与最小 2×runs（3–5）真实会话，保留有限重试与早停；默认拒绝覆盖已有 `complete` artifact，必须显式 `--replace`；报告分项 `modelCalls`（含 preflight 实际重试次数与全部 session attempts）与 `usage`（preflight、所有 session attempts 含 voided 重试、total，来自模型桥真实账单；缺失 usage 时标 incomplete / `complete: false`，不伪造 0）。
 
 `scenarios` / `check` / `prepare` / `validate` 都报告 `modelCalls: 0`。`run` 不执行仓库验收 loop 的 discovery / negative / consumer 额外模型轮次；默认不缩短 prompt、不缓存模型回复。用户显式调用即执行，不新增预算预确认、Token 硬上限或额外审批步骤。正式晋升仍要求完整真实证据，前筛、复用或抽样不能代替。
 
@@ -39,9 +39,9 @@
 
 操作顺序：
 
-1. 用 `prepare` 生成 workspace，再用 `run` 的 `--channel-home <读取证据的 profile home>`（或隔离 home 内的 `--out`）写出 artifact；会话只在临时隔离 home 中运行，只有最终 artifact 写入离开隔离 home。`--channel-home` 与 `--out` 互斥。
-2. 用同一 `taskId`、同一 `plan` 与同一候选源码按现有 Desktop / ACP 流程 delegate，再由所有者按既有流程确认。
-3. 缺少 artifact、JSON 损坏、`complete !== true`、绑定不匹配或测得无收益时，Desktop 任务宿主与 kernel 拒绝；评估工具不会自动 delegate 或自动确认。`run` 自身不启动 Desktop，也不写 profile 的 inbox 或审批文件。
+1. 用 `prepare` 生成并保留 workspace，再用 `run` 的 `--channel-home <读取证据的 profile home>`（或隔离 home 内的 `--out`）写出 artifact；`run` 会话以该 workspace 为 cwd 读取 fixtures，`--home` 仍是临时隔离 home，二者分离，会话与存储不写入正式 `~/.dsh`，只有最终 artifact 写入离开隔离 home。`--channel-home` 与 `--out` 互斥。
+2. 用同一 `taskId`、同一 `plan` 与同一候选源码按现有 Desktop / ACP 流程 delegate，并把请求 `cwd` 指向保留的 workspace，使 Desktop 功能检查与 canary 重放能读取 fixtures（`a.json` / `b.json` / `c.json`，`repair-line` 另有 `control.json`）；再由所有者按既有流程确认。
+3. 缺少 artifact、JSON 损坏、`complete !== true`、绑定不匹配或测得无收益时，Desktop 任务宿主与 kernel 拒绝；评估工具不会自动 delegate 或自动确认。`run` 自身不启动 Desktop，也不写 profile 的 inbox 或审批文件；Desktop kernel 仍是唯一执行与晋升权威，所有者仍需显式 `confirmation: true`。
 
 评估之后的真实 Trial、measure、promote、canary 仍只由 Desktop kernel 执行，所有者仍需显式 `confirmation: true`；八项无条件晋升门禁、`workflowBenefit` / `taskBenefit` / `qualityControl` 条件门禁、Host-only 晋升与 Desktop 唯一权威均不变。
 
@@ -49,7 +49,7 @@
 
 评估工具不会自动运行：没有后台定时器、watcher、自动探测 Trial、自动 delegate / confirm 或自动模型循环；只有用户显式运行 CLI `run` 或显式发起 Desktop 流程才会触发模型调用。
 
-`run` 的隔离 home 必须位于临时目录且拒绝正式 `~/.dsh`；只有最终 artifact 可写入明确指定的 profile channel 根（必须已存在、不得等于或位于隔离 home 内）。artifact 与报告只含绑定摘要、计数、用量与固定边界文案，不含 prompt、expect、answers、工具参数或聊天正文；不上传、不跨机、不引入新的外部模型提供者，继续使用现有本地模型桥，保持同机、同用户、同一 `DSH_HOME`。
+`run` 的隔离 home 必须位于临时目录且拒绝正式 `~/.dsh`，并与 prepare 生成的 workspace 分离；只有最终 artifact 可写入明确指定的 profile channel 根（必须已存在、不得等于或位于隔离 home 内）。artifact 与报告只含绑定摘要、计数、用量与固定边界文案，不含 prompt、expect、answers、工具参数或聊天正文；不上传、不跨机、不引入新的外部模型提供者，继续使用现有本地模型桥，保持同机、同用户、同一 `DSH_HOME`。
 
 ## 6. evidenceScope 与晋升后验证
 

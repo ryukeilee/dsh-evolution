@@ -159,7 +159,15 @@ plugin: they are not loaded by Cordis, are absent from `cordis.patch.yml`,
 `exports` and the 12-tool surface, and introduce no new host interface
 dependency. `evaluation/manifest.json` pins `toolVersion`, per-file sha256
 digests and scenario digests, verified on every CLI launch and by
-`pack:check`. Promotion records gain an optional additive, read-only
+`pack:check`. A workspace created by `prepare` must be retained: `run` uses
+it as the real session working directory (cwd) while `--home` stays a separate
+temporary isolated DSH_HOME, and a later Desktop delegate must pass the same
+workspace as its request `cwd` so functional checks and canary replay can read
+the fixtures. `run` reports `modelCalls` (preflight retries plus all session
+attempts) and `usage` (preflight, all session attempts including voided
+retries, and total from the model bridge bill; missing usage is marked
+incomplete rather than zero), with no budget pre-confirmation, token hard cap,
+extra approval step or automatic run. Promotion records gain an optional additive, read-only
 descriptive `evidenceScope` on the kernel decision plus an optional shared
 published record projection and a bounded review projection; it never
 participates in any gate or verdict. This changes no persistence schema or
