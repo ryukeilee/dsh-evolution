@@ -1,41 +1,41 @@
 {
   "host": "0.2.1-alpha.1",
-  "packageVersion": "0.7.0",
-  "tarball": "dist/dsh-evolution-0.7.0.tgz",
-  "tarballSha256": "9deae82d5c29c6cfe1e0cd3b2e7c796ccc989105722cfc456fbf4116d21f580d",
-  "contentSha256": "b28560f91f59adc2492779aa581e088c9fb9727aaa9e9e0ae0da2227ceb55847",
+  "packageVersion": "0.8.0",
+  "tarball": "dist/dsh-evolution-0.8.0.tgz",
+  "tarballSha256": "9426bd1d57c3ca9b48e5c2a9109923980379282f776e90e8d22f92310104ea59",
+  "contentSha256": "4ec0eb457667822bea4db45bf0e553f9faab6e8b944789692b299ee7c6ba07c0",
   "node": "v26.15.1",
   "platform": "darwin-arm64",
   "work": "<work>",
   "hostLiveApply": "enabled",
-  "startedAt": "2027-01-01T14:50:32.932Z",
+  "startedAt": "2027-01-02T13:42:18.307Z",
   "steps": [
     {
       "name": "host-install",
-      "at": "2027-01-01T14:50:40.975Z",
+      "at": "2027-01-02T13:42:26.095Z",
       "ok": true,
       "code": 0,
       "tail": [
         "│   to run scripts.                                                            │",
         "│                                                                              │",
         "╰──────────────────────────────────────────────────────────────────────────────╯",
-        "Done in 7.9s using pnpm v11.26.0"
+        "Done in 7.6s using pnpm v11.26.0"
       ]
     },
     {
       "name": "plugin-add",
-      "at": "2027-01-01T14:50:41.851Z",
+      "at": "2027-01-02T13:42:26.945Z",
       "ok": true,
       "code": 0,
       "tail": [
         "  Virtual store is at:             node_modules/.pnpm",
         "Progress: resolved 4, reused 4, downloaded 0, added 4, done",
-        "Done in 621ms using pnpm v11.26.0"
+        "Done in 608ms using pnpm v11.26.0"
       ]
     },
     {
       "name": "profile-lists-bundle",
-      "at": "2027-01-01T14:50:41.851Z",
+      "at": "2027-01-02T13:42:26.946Z",
       "ok": true,
       "bundles": [
         "@deepseek-ai/dsh-base",
@@ -45,18 +45,42 @@
     },
     {
       "name": "doctor-cli",
-      "at": "2027-01-01T14:50:41.998Z",
+      "at": "2027-01-02T13:42:27.473Z",
       "ok": true,
       "status": "degraded",
       "exitCode": 1,
       "hostVersion": "0.2.1-alpha.1",
       "verified": true,
       "degraded": 2,
-      "blocked": 0
+      "blocked": 0,
+      "evaluation": {
+        "modelCalls": 0,
+        "cli": "evaluation/cli.mjs",
+        "bin": "dsh-evolution-evaluate",
+        "scenarios": {
+          "code": 0,
+          "count": 3,
+          "modelCalls": 0
+        },
+        "prepare": {
+          "code": 0,
+          "scenarioId": "line",
+          "modelCalls": 0
+        },
+        "check": {
+          "code": 0,
+          "ok": true,
+          "modelCalls": 0
+        },
+        "validate": {
+          "code": 0,
+          "helpOnly": true
+        }
+      }
     },
     {
       "name": "core-flow",
-      "at": "2027-01-01T14:50:45.953Z",
+      "at": "2027-01-02T13:42:31.180Z",
       "ok": true,
       "toolCount": 12,
       "tools": [
@@ -172,7 +196,7 @@
     },
     {
       "name": "lifecycle-verify",
-      "at": "2027-01-01T14:50:47.110Z",
+      "at": "2027-01-02T13:42:32.456Z",
       "ok": true,
       "result": {
         "action": "verify",
@@ -190,7 +214,7 @@
     },
     {
       "name": "lifecycle-disable",
-      "at": "2027-01-01T14:50:48.444Z",
+      "at": "2027-01-02T13:42:33.967Z",
       "ok": true,
       "result": {
         "action": "disable",
@@ -208,7 +232,7 @@
     },
     {
       "name": "lifecycle-enable",
-      "at": "2027-01-01T14:50:49.701Z",
+      "at": "2027-01-02T13:42:35.380Z",
       "ok": true,
       "result": {
         "action": "enable",
@@ -226,7 +250,7 @@
     },
     {
       "name": "lifecycle-verify",
-      "at": "2027-01-01T14:50:50.878Z",
+      "at": "2027-01-02T13:42:36.575Z",
       "ok": true,
       "result": {
         "action": "verify",
@@ -244,18 +268,18 @@
     },
     {
       "name": "plugin-remove",
-      "at": "2027-01-01T14:50:51.378Z",
+      "at": "2027-01-02T13:42:37.091Z",
       "ok": true,
       "code": 0,
       "tail": [
         "",
         "Already up to date",
-        "Done in 290ms using pnpm v11.26.0"
+        "Done in 281ms using pnpm v11.26.0"
       ]
     },
     {
       "name": "body-after-uninstall",
-      "at": "2027-01-01T14:50:52.728Z",
+      "at": "2027-01-02T13:42:38.460Z",
       "ok": true,
       "result": {
         "bodyOk": true,
@@ -265,18 +289,18 @@
     },
     {
       "name": "plugin-reinstall",
-      "at": "2027-01-01T14:50:53.468Z",
+      "at": "2027-01-02T13:42:39.262Z",
       "ok": true,
       "code": 0,
       "tail": [
         "  Virtual store is at:             node_modules/.pnpm",
         "Progress: resolved 4, reused 4, downloaded 0, added 4, done",
-        "Done in 525ms using pnpm v11.26.0"
+        "Done in 540ms using pnpm v11.26.0"
       ]
     },
     {
       "name": "core-flow-after-reinstall",
-      "at": "2027-01-01T14:50:56.155Z",
+      "at": "2027-01-02T13:42:41.968Z",
       "ok": true,
       "toolCount": 12,
       "reverted": true,
@@ -287,19 +311,19 @@
     },
     {
       "name": "cli-upgrade",
-      "at": "2027-01-01T14:50:57.142Z",
+      "at": "2027-01-02T13:42:42.978Z",
       "ok": true,
       "code": 0,
-      "installedVersion": "0.7.1",
+      "installedVersion": "0.8.1",
       "tail": [
         "+",
         "Progress: resolved 5, reused 1, downloaded 1, added 1, done",
-        "Done in 343ms using pnpm v11.26.0"
+        "Done in 370ms using pnpm v11.26.0"
       ]
     },
     {
       "name": "host-after-upgrade",
-      "at": "2027-01-01T14:50:58.253Z",
+      "at": "2027-01-02T13:42:44.124Z",
       "ok": true,
       "result": {
         "action": "verify",
@@ -317,19 +341,19 @@
     },
     {
       "name": "cli-rollback",
-      "at": "2027-01-01T14:50:58.826Z",
+      "at": "2027-01-02T13:42:44.693Z",
       "ok": true,
       "code": 0,
-      "installedVersion": "0.7.0",
+      "installedVersion": "0.8.0",
       "tail": [
         "+",
         "Progress: resolved 5, reused 2, downloaded 0, added 1, done",
-        "Done in 374ms using pnpm v11.26.0"
+        "Done in 369ms using pnpm v11.26.0"
       ]
     },
     {
       "name": "host-after-rollback",
-      "at": "2027-01-01T14:50:59.986Z",
+      "at": "2027-01-02T13:42:45.825Z",
       "ok": true,
       "result": {
         "action": "verify",
@@ -347,7 +371,7 @@
     },
     {
       "name": "promotion-promote",
-      "at": "2027-01-01T14:51:02.515Z",
+      "at": "2027-01-02T13:42:48.344Z",
       "ok": true,
       "mode": "legacy-refusal",
       "steps": [
@@ -396,7 +420,7 @@
     },
     {
       "name": "promotion-restart-and-rollback",
-      "at": "2027-01-01T14:51:03.557Z",
+      "at": "2027-01-02T13:42:49.348Z",
       "ok": true,
       "mode": "legacy-refusal",
       "steps": [
@@ -408,7 +432,7 @@
     },
     {
       "name": "promotion-verify",
-      "at": "2027-01-01T14:51:04.605Z",
+      "at": "2027-01-02T13:42:50.347Z",
       "ok": true,
       "mode": "legacy-refusal",
       "steps": [
@@ -420,7 +444,7 @@
     },
     {
       "name": "doctor-final",
-      "at": "2027-01-01T14:51:04.855Z",
+      "at": "2027-01-02T13:42:50.600Z",
       "ok": true,
       "status": "healthy",
       "exitCode": 0,
@@ -454,6 +478,30 @@
     "@deepseek-ai/dsh-cordis-host-runner": "0.2.1-alpha.1",
     "@deepseek-ai/dsh-storage-domain": "0.2.1-alpha.1",
     "@deepseek-ai/dsh-storage-json": "0.2.1-alpha.1"
+  },
+  "evaluation": {
+    "modelCalls": 0,
+    "cli": "evaluation/cli.mjs",
+    "bin": "dsh-evolution-evaluate",
+    "scenarios": {
+      "code": 0,
+      "count": 3,
+      "modelCalls": 0
+    },
+    "prepare": {
+      "code": 0,
+      "scenarioId": "line",
+      "modelCalls": 0
+    },
+    "check": {
+      "code": 0,
+      "ok": true,
+      "modelCalls": 0
+    },
+    "validate": {
+      "code": 0,
+      "helpOnly": true
+    }
   },
   "doctor": {
     "status": "degraded",
@@ -603,14 +651,14 @@
       }
     ]
   },
-  "memoryShaAfterCore": "05439906e4e8421a6f5d42047c74a419ab70e42250c06c6628ab8a8a444d87ef",
-  "memoryShaBeforeUninstall": "05439906e4e8421a6f5d42047c74a419ab70e42250c06c6628ab8a8a444d87ef",
+  "memoryShaAfterCore": "c7c847cae520f4370bf3d12eb3870142adede2d53ecaf8c80fc850fb51eb1412",
+  "memoryShaBeforeUninstall": "c7c847cae520f4370bf3d12eb3870142adede2d53ecaf8c80fc850fb51eb1412",
   "memoryEntriesAtUninstall": 1,
   "memoryEntriesAfterReinstall": 1,
-  "memoryShaAfterReinstall": "763b02184ec9a67cc2070c442b7b5d673fc1b4b5c3a34ff62112caa84aaa8b4d",
+  "memoryShaAfterReinstall": "5035ae4096ca2809dfb120cc3cfc412e345e11c6153225c7b55558c9c540f9eb",
   "upgradeRollback": {
-    "from": "0.7.0",
-    "to": "0.7.1",
+    "from": "0.8.0",
+    "to": "0.8.1",
     "preservedUserData": true
   },
   "promotion": {
@@ -631,5 +679,5 @@
     }
   },
   "ok": true,
-  "finishedAt": "2027-01-01T14:51:04.855Z"
+  "finishedAt": "2027-01-02T13:42:50.600Z"
 }

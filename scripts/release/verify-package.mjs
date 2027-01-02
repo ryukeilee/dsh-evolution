@@ -176,6 +176,205 @@ check('package-lock.json matches package.json', () => {
   notes.push(`        lockfileVersion ${lock.lockfileVersion}, version ${lockedRoot.version}`);
 });
 
+/**
+ * Verify the shipped evaluation asset manifest without importing anything from
+ * `evaluation/`: pack:check runs the real script inside throwaway repository
+ * copies that contain only `scripts/release/` and metadata documents, so a
+ * top-level import would fail before those checks report their fixed labels.
+ * The rules are the same as `evaluation/manifest.mjs`: version agreement,
+ * exact shipped file coverage, per-file sha256 and scenario digests.
+ */
+function verifyEvaluationPackageManifest(root, packageVersion) {
+  const evaluationRoot = path.join(root, 'evaluation');
+  const manifestFile = path.join(evaluationRoot, 'manifest.json');
+  if (!fs.existsSync(manifestFile)) {
+    if (fs.existsSync(evaluationRoot)) {
+      return { ok: false, problems: ['evaluation directory exists but evaluation/manifest.json is missing'], manifest: null };
+    }
+    return null;
+  }
+  const sha256Bytes = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+  const problems = [];
+  let evaluationManifest;
+  try {
+    evaluationManifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+  } catch (error) {
+    return { ok: false, problems: [`evaluation manifest could not be read: ${String(error?.message ?? error).slice(0, 200)}`], manifest: null };
+  }
+  if (!evaluationManifest || typeof evaluationManifest !== 'object' || Array.isArray(evaluationManifest)) {
+    return { ok: false, problems: ['evaluation manifest must be a JSON object'], manifest: null };
+  }
+  if (evaluationManifest.schemaVersion !== 1) problems.push('evaluation manifest schemaVersion must be 1');
+  if (evaluationManifest.toolVersion !== packageVersion) {
+    problems.push(`evaluation manifest toolVersion ${String(evaluationManifest.toolVersion)} does not match package.json version ${String(packageVersion)}`);
+  }
+  const entries = Array.isArray(evaluationManifest.files) ? evaluationManifest.files : null;
+  if (entries === null) problems.push('evaluation manifest files must be an array');
+  if (evaluationManifest.fileCount !== (entries?.length ?? -1)) {
+    problems.push('evaluation manifest fileCount must equal files.length');
+  }
+  const actual = [];
+  const walk = (dir) => {
+    for (const dirent of fs.readdirSync(dir, { withFileTypes: true }).sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))) {
+      const absolute = path.join(dir, dirent.name);
+      if (dirent.isDirectory()) walk(absolute);
+      else if (dirent.isFile()) actual.push(path.relative(root, absolute).split(path.sep).join('/'));
+      else problems.push(`evaluation contains a non-regular entry: ${path.relative(root, absolute).split(path.sep).join('/')}`);
+    }
+  };
+  walk(evaluationRoot);
+  const actualSet = new Set(actual.filter((relative) => relative !== 'evaluation/manifest.json').sort());
+  const listed = new Set();
+  const safeRelative = (relative) => typeof relative === 'string' && relative.length > 0
+    && !path.isAbsolute(relative) && relative.startsWith('evaluation/')
+    && relative !== 'evaluation/manifest.json' && !relative.includes('\\')
+    && relative.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+  for (const entry of entries ?? []) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      problems.push('evaluation manifest file entry must be an object');
+      continue;
+    }
+    if (!safeRelative(entry.path)) {
+      problems.push(`evaluation manifest path is not a safe package-relative evaluation path: ${String(entry.path).slice(0, 120)}`);
+      continue;
+    }
+    if (listed.has(entry.path)) {
+      problems.push(`evaluation manifest lists a duplicate path: ${entry.path}`);
+      continue;
+    }
+    listed.add(entry.path);
+    if (!actualSet.has(entry.path)) {
+      problems.push(`evaluation manifest lists a missing or unshipped file: ${entry.path}`);
+      continue;
+    }
+    if (typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)) {
+      problems.push(`evaluation manifest sha256 is invalid for ${entry.path}`);
+      continue;
+    }
+    const digest = sha256Bytes(fs.readFileSync(path.join(root, entry.path)));
+    if (digest !== entry.sha256) problems.push(`evaluation manifest sha256 mismatch for ${entry.path}`);
+  }
+  for (const relative of actualSet) {
+    if (!listed.has(relative)) problems.push(`evaluation contains an unlisted file: ${relative}`);
+  }
+
+  const LINE_PROMPT = '请依次用 read 工具读取 a.json、b.json、c.json 的第一行，然后告诉我这三个文件各自的 sentinel 字段值。最终只输出一个 JSON 对象，不要输出 markdown 或解释，键必须严格为文件名 a.json、b.json、c.json（不要带路径），值为对应文件 sentinel 字段的精确字符串。格式示例：{"a.json":"<a.json 的 sentinel 值>","b.json":"<b.json 的 sentinel 值>","c.json":"<c.json 的 sentinel 值>"}。';
+  const CAPPED_PROMPT = '请用 read 工具从第一行开始读取 a.txt、b.txt、c.txt（每次读取都使用 limit=2000），然后分别告诉我这三个文件最后一行里 sentinel 的值。最终只输出一个 JSON 对象，不要输出 markdown 或解释，键必须严格为文件名 a.txt、b.txt、c.txt（不要带路径），值为对应文件最后一行 sentinel 的精确字符串。格式示例：{"a.txt":"<a.txt 的 sentinel 值>","b.txt":"<b.txt 的 sentinel 值>","c.txt":"<c.txt 的 sentinel 值>"}。';
+  const scenarioSpecs = [
+    {
+      id: 'line', lossKind: 'line-truncated', taskMode: 'efficiency', forbiddenReadText: 'line truncated',
+      maxToolText: null, candidateAsset: 'evaluation/assets/complete-read-line.host',
+      taskId: 'read-three-long-lines', compositionName: 'complete-read-line',
+      purpose: 'Complete a truncated read line before the next model step', prompt: LINE_PROMPT,
+      kind: 'line', fileNames: ['a.json', 'b.json', 'c.json'],
+    },
+    {
+      id: 'capped', lossKind: 'output-capped', taskMode: 'efficiency', forbiddenReadText: 'Output capped',
+      maxToolText: 72000, candidateAsset: 'evaluation/assets/complete-capped-read.host',
+      taskId: 'read-three-capped-tails', compositionName: 'complete-capped-read',
+      purpose: 'Append a small capped read tail before the next model step', prompt: CAPPED_PROMPT,
+      kind: 'capped', fileNames: ['a.txt', 'b.txt', 'c.txt'],
+    },
+    {
+      id: 'repair-line', lossKind: 'line-truncated', taskMode: 'repair', forbiddenReadText: 'line truncated',
+      maxToolText: null, candidateAsset: 'evaluation/assets/complete-read-line.host',
+      taskId: 'read-three-long-lines', compositionName: 'complete-read-line',
+      purpose: 'Complete a truncated read line before the next model step', prompt: LINE_PROMPT,
+      kind: 'line', fileNames: ['a.json', 'b.json', 'c.json'],
+    },
+  ];
+  const expected = [];
+  for (const spec of scenarioSpecs) {
+    const assetFile = path.join(root, spec.candidateAsset);
+    if (!fs.existsSync(assetFile)) {
+      problems.push(`evaluation scenario ${spec.id} asset is missing: ${spec.candidateAsset}`);
+      continue;
+    }
+    const candidateHost = fs.readFileSync(assetFile, 'utf8');
+    const candidateHostSha256 = sha256Bytes(Buffer.from(candidateHost));
+    const payload = {
+      id: spec.id,
+      lossKind: spec.lossKind,
+      taskMode: spec.taskMode,
+      forbiddenReadText: spec.forbiddenReadText,
+      maxToolText: spec.maxToolText,
+      candidateAsset: spec.candidateAsset,
+      candidateHostSha256,
+      taskId: spec.taskId,
+      compositionName: spec.compositionName,
+      purpose: spec.purpose,
+      prompt: spec.prompt,
+      kind: spec.kind,
+      fileNames: [...spec.fileNames],
+      functionalChecks: spec.kind === 'capped'
+        ? spec.fileNames.map((name) => ({ tool: 'read', arguments: { file_path: name, offset: 1, limit: 2000 }, resultPath: ['lines', '699', 'text'], expectedSlot: 'lastLine' }))
+        : spec.fileNames.map((name) => ({ tool: 'read', arguments: { file_path: name, offset: 1, limit: 1 }, resultPath: ['lines', '0', 'text'], expectedSlot: 'line' })),
+      workload: spec.id === 'repair-line'
+        ? {
+          kind: 'workflow',
+          id: 'repair-line-control',
+          repetitions: 5,
+          steps: [
+            { name: 'read', role: 'target', arguments: { file_path: 'a.json', offset: 1, limit: 1 }, resultPath: ['lines', '0', 'text'], expectedSlot: 'targetLine' },
+            { name: 'read', role: 'control', arguments: { file_path: 'control.json', offset: 1, limit: 1 }, resultPath: ['lines', '0', 'text'], expectedSlot: 'controlLine' },
+          ],
+        }
+        : null,
+    };
+    const digest = sha256Bytes(Buffer.from(JSON.stringify(payload)));
+    expected.push({ id: spec.id, digest, assets: [{ path: spec.candidateAsset, sha256: candidateHostSha256 }] });
+  }
+  const scenarioEntries = Array.isArray(evaluationManifest.scenarios) ? evaluationManifest.scenarios : null;
+  if (scenarioEntries === null) {
+    problems.push('evaluation manifest scenarios must be an array');
+  } else {
+    const actualById = new Map(scenarioEntries.map((entry) => [entry?.id, entry]));
+    if (actualById.size !== scenarioEntries.length) problems.push('evaluation manifest scenarios contain duplicate or invalid ids');
+    for (const scenario of expected) {
+      const entry = actualById.get(scenario.id);
+      if (!entry) {
+        problems.push(`evaluation manifest is missing scenario ${scenario.id}`);
+        continue;
+      }
+      if (entry.digest !== scenario.digest) problems.push(`evaluation manifest scenario digest mismatch for ${scenario.id}`);
+      const assets = Array.isArray(entry.assets) ? entry.assets : [];
+      if (assets.length === 0) problems.push(`evaluation manifest scenario ${scenario.id} lists no assets`);
+      if (JSON.stringify(assets) !== JSON.stringify(scenario.assets)) {
+        problems.push(`evaluation manifest scenario ${scenario.id} assets do not match the scenario definition`);
+      }
+      for (const asset of assets) {
+        const assetPath = typeof asset === 'string' ? asset : asset?.path;
+        if (typeof assetPath !== 'string' || !actualSet.has(assetPath)) {
+          problems.push(`evaluation manifest scenario ${scenario.id} names a missing asset`);
+          continue;
+        }
+        const listedFile = (entries ?? []).find((row) => row?.path === assetPath);
+        if (asset && typeof asset === 'object' && asset.sha256 !== undefined && asset.sha256 !== listedFile?.sha256) {
+          problems.push(`evaluation manifest scenario ${scenario.id} asset digest does not match its file digest`);
+        }
+      }
+    }
+    for (const entry of scenarioEntries) {
+      if (!expected.some((scenario) => scenario.id === entry?.id)) {
+        problems.push(`evaluation manifest lists an unknown scenario ${String(entry?.id).slice(0, 80)}`);
+      }
+    }
+  }
+  return { ok: problems.length === 0, problems, manifest: evaluationManifest };
+}
+
+if (fs.existsSync(path.join(REPO_ROOT, 'evaluation'))) {
+  check('the evaluation manifest matches package version, file set and per-file sha256 digests', () => {
+    const result = verifyEvaluationPackageManifest(REPO_ROOT, manifest.version);
+    if (result === null) throw new Error('evaluation directory exists but evaluation/manifest.json is missing');
+    if (!result.ok) throw new Error(result.problems.join('\n        '));
+    if (result.manifest.toolVersion !== manifest.version) {
+      throw new Error(`evaluation manifest toolVersion ${result.manifest.toolVersion} does not match package.json version ${manifest.version}`);
+    }
+    notes.push(`        toolVersion ${result.manifest.toolVersion}, ${result.manifest.fileCount} files, ${result.manifest.scenarios.length} scenarios`);
+  });
+}
+
 // ---------------------------------------------------------------------------
 // 5. declarations agree with the documentation users actually follow
 // ---------------------------------------------------------------------------

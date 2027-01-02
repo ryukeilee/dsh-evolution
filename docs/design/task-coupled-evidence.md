@@ -1,6 +1,6 @@
 # Task-coupled evidence（成对真实会话收益证据）
 
-状态：`efficiency` 维度的契约、门禁与 **producer** 已实现（2026-11-18），证据见
+状态：`efficiency` 维度的契约、门禁与 **producer** 已实现（2026-11-18）；`0.8.0` 起核心 producer 与模型桥随发布 tarball 分发在 `evaluation/`（`evaluation/producer.mjs`、`evaluation/bridge.mjs`），并提供显式操作者 CLI `dsh-evolution-evaluate`（`evaluation/cli.mjs`），历史仓库路径保留为薄兼容包装。证据见
 `docs/evidence/task-benefit-0.2.2-rc.3-20261118.json`；`repair` 维度只有契约（内核校验、条件门禁
 与计划/宿主绑定规则），还没有真实模型的 repair 证据。端到端隔离验收由
 `scripts/acceptance/run-task-benefit-loop.mjs` 执行。本文是 `promotionGates.taskBenefit`
@@ -59,9 +59,9 @@ profile 相同）。artifact 里的 `tokenBasis` 记录这一点，校验器忽�
 
 ## 3. Producer
 
-`scripts/acceptance/task-benefit.mjs` 实现生产方：
+`evaluation/producer.mjs` 实现生产方（历史路径 `scripts/acceptance/task-benefit.mjs` 保留薄兼容包装；`scripts/acceptance/run-task-benefit-loop.mjs` 仍是仓库 only 的验收 harness，不随包分发）：
 
-1. 只在 `$TMPDIR`（含 `/tmp`）下的隔离 home 运行，拒绝正式 `~/.dsh`。
+1. 只在 `$TMPDIR`（含 `/tmp`）下的隔离 home 运行，拒绝正式 `~/.dsh`；会话的真实工作目录（cwd）指向准备好的 workspace 以读取 fixtures，隔离 home 与 workspace 分离。
 2. 把计划里的 `composition.code.host` 原样写成 preview 插件（不经过 Trial），在隔离 ACP
    profile 中通过 `--patch` overlay 挂载；baseline 侧使用同一 overlay 但不插入该条目，并禁用
    promoted consumer，保证唯一差异是候选。
@@ -92,9 +92,10 @@ profile 相同）。artifact 里的 `tokenBasis` 记录这一点，校验器忽�
 
 - 通道根必须是**已存在的目录**，且不能是、也不能位于隔离 home 内；`--out` 与该选项互斥（两个
   artifact 权威）。通道内的 `storages/...` 若解析到通道根之外则拒绝写入。
-- 操作顺序：先取一个桌面任务 id，用同一 `taskId` 与同一 `composition.code.host` 跑 producer
-  （`--channel-home` 指向目标 profile 的 home），再把带同一 `taskId`、同一 `verification.task`
-  （`id`/`prompt`/`expect`/`runs`）与同一候选源码的计划交给该 profile 的 Desktop 宿主。
+- 操作顺序：先用 `prepare` 生成并保留 workspace，再取一个桌面任务 id，用同一 `taskId` 与同一 `composition.code.host` 跑 producer
+  （`--channel-home` 指向目标 profile 的 home；`0.8.0` 随包 CLI 为 `run --workspace ... --home <临时隔离 home> --channel-home <dsh-home>`，`run` 会话以该 workspace 为 cwd 读取 fixtures），
+  再把带同一 `taskId`、同一 `verification.task`（`id`/`prompt`/`expect`/`runs`）与同一候选源码的计划交给该 profile 的 Desktop 宿主，并把 delegate 请求的 `cwd` 指向保留的 workspace，使功能检查与 canary 重放能读取 fixtures。
+  workspace 在 `prepare` 后不要删除或移动。必须先完成 artifact 写入再 delegate；缺文件、错误、不完整、绑定不匹配或测得无收益的 artifact 会被 Desktop host / kernel 拒绝。
 - 绑定不变：内核仍逐项校验 `taskId`、`candidateHostSha256`、`task.id`、prompt/expect 摘要、
   `runs`、宿主版本与两侧正确性。会话隔离被保住，操作者为“这次运行就是它声明的运行”负责——这与
   `revalidate --evidence` 处于同一信任级别，见 §5。
@@ -232,3 +233,39 @@ repair 还有一处它自己特有的边界：在允许 shell 或 `grep` 的 pro
 - `functionalCheck` 只能检查可观察的输出变换；纯 prompt 注入型 context policy 若无法用只读工具
   观察到效果，就不能通过该契约晋升（这是有意的边界）。
 - 真实宿主验收只覆盖本机 macOS Desktop 0.2.2-rc.3；其他宿主需要各自重跑。
+
+## 8. 0.8.0：随包评估 CLI、共享绑定与边界
+
+### 8.1 分发内容与版本摘要
+
+`0.8.0` 随 GitHub Release tarball 分发 `evaluation/` 目录：`cli.mjs`、`bridge.mjs`、`producer.mjs`、`prepare.mjs`、`verify.mjs`、`scenarios.mjs`、`manifest.mjs`、`manifest.json` 与 `assets/` 下的候选 Host 源码。`package.json#files` 纳入 `evaluation/` 并增加 `bin` 入口 `dsh-evolution-evaluate`（`evaluation/cli.mjs`），但不把它加入 `exports`、`cordis.patch.yml`、`lib/index.js` 注入或任何宿主 loader entry。因此它**不是宿主插件**：宿主运行时不加载，也不新增宿主工具或内部接口依赖。`evaluation/manifest.json` 记录 `toolVersion`、文件数、逐文件 sha256 与场景摘要；每次 CLI 启动及 `pack:check` 都校验版本、文件集合与逐文件摘要，缺文件、改字节、额外未列文件或版本漂移直接 fail-closed。
+
+### 8.2 显式操作者 CLI 与零模型 / 真实运行
+
+- `scenarios`：零模型列出随包的 `line`、`capped`、`repair-line` 场景（`lossKind`、`taskMode`、场景摘要与资产摘要）。
+- `prepare --scenario <line|capped|repair-line> --work <dir> [--task-id <id>] [--runs 3-5]`：零模型生成新的密码学随机 sentinel fixtures 与 `task.json` / `plan.json` / `binding.json`；每次都是新任务实例，不复用旧 sentinel 或旧 artifact。生成的 workspace 需要保留（不要删除或移动），供 `run` 与后续 Desktop delegate 复用。
+- `check --workspace <dir> [--home <isolated-home>] [--channel-home <dir>] [--out <file>]`：零模型静态校验 task / plan / candidate 绑定、场景摘要、路径规则与隔离 home / channel 约束。
+- `validate --workspace <dir> --artifact <path> [--binary <desktop-binary>]`：零模型复核，使用与 Desktop 任务宿主共享的 `lib/desktop-task-evidence.js` 绑定规则和 kernel `validateTaskBenefit()`；宿主适用版本无法证明时 fail-closed，不写盘、不启动模型。
+- `run --workspace <dir> --home <临时隔离 home> (--channel-home <dsh-home> | --out <artifact.json>) [--replace]`：由用户显式调用一次真实配对评估，以 `--workspace` 指向的 workspace 作为真实会话工作目录（cwd）读取 fixtures，`--home` 仍是临时隔离 DSH_HOME 且与 workspace 分离；只执行 1 次 run-level pilot isolation preflight 与最小 2×runs（3–5）真实会话，保留有限重试与早停；不执行仓库验收 loop 的 discovery / negative / consumer 额外模型轮次。artifact 写入 `<channelHome>/storages/evolution/desktop-tasks/task-evidence/<taskId>.json` 或隔离 `--out`，默认拒绝覆盖已有 `complete` artifact（显式 `--replace` 才允许）；报告分项 `modelCalls`（含 preflight 实际重试与全部 session attempts）与 `usage`（preflight、所有 session attempts 含 voided 重试、total，来自模型桥真实账单；缺失 usage 时标 incomplete / `complete: false`，不伪造或四舍五入成零）。`--channel-home` 与 `--out` 互斥。
+
+`scenarios` / `check` / `prepare` / `validate` 都报告 `modelCalls: 0`。不新增预算预确认、Token 硬上限或额外审批步骤：用户显式调用 `run` 即执行并报告实际消耗。默认不缩短 prompt、不缓存模型回复；前筛、复用或抽样不冒充正式晋升证据。
+
+### 8.3 共享绑定与 Desktop 交互顺序
+
+`lib/desktop-task-evidence.js` 是 artifact 完整性分类与 task / plan / 候选 / prompt / expect / answers / runs / mode 绑定的唯一实现，Desktop 任务宿主与 CLI `validate` 共用它，并保留既有 `E_DESKTOP_TASK_EVIDENCE_*` 分类与顺序。宿主仍以 `validateTaskBenefit()` 判定是否存在可晋升收益；complete 但无收益的 artifact 被拒绝。
+
+交互顺序固定为先完成 artifact 写入，再用同一 `taskId`、同一 `plan` 与同一候选源码按既有 Desktop / ACP 流程 delegate，并把请求 `cwd` 指向保留的 workspace，使 Desktop 功能检查与 canary 重放能读取 fixtures。缺文件、错误、不完整、绑定不匹配或测得无收益时，Desktop 任务宿主与 kernel 拒绝；评估工具不会自动 delegate 或自动确认。`run` 自身不启动 Desktop，不写 profile 的 inbox 或审批文件。评估之后的真实 Trial、measure、promote、canary 仍由 Desktop kernel 执行，所有者仍需显式 `confirmation: true`。
+
+### 8.4 不自动运行与隐私边界
+
+评估工具不会自动运行：没有后台定时器、watchdog / watcher、自动探测 Trial、自动 delegate / confirm 或自动模型循环；只有用户显式运行 CLI `run` 或显式发起 Desktop 流程才会消耗模型调用。
+
+`run` 的隔离 home 必须位于临时目录且拒绝正式 `~/.dsh`，并与 prepare 生成的 workspace 分离；会话与存储不写入正式 `~/.dsh`。只有最终 artifact 可以写入明确指定的 profile channel 根（必须已存在、不得等于或位于隔离 home 内）。artifact 与报告只保留绑定摘要、计数、用量与固定边界文案，不含 prompt、expect、answers、工具参数或聊天正文；不上传、不跨机、不引入新的外部模型提供者，继续使用现有本地模型桥，保持同机、同用户、同一 `DSH_HOME`。
+
+### 8.5 证据标准与适用范围不变
+
+`0.8.0` 不改变八项无条件晋升门禁、`workflowBenefit` / `taskBenefit` / `qualityControl` 条件门禁、所有者显式确认、Host-only 晋升、canary / 回滚或 Desktop 唯一晋升权威；也不改变持久化 schema、12 个工具面与参数结构或十四个精确宿主集合。
+
+kernel 在 `classifyExperimentDecision()` 中按已验证来源派生可选 `evidenceScope`（`lib/evidence-scope.js`）：task-coupled 含任务摘要、模型、宿主、轮次/会话计数、候选摘要与收益/回归布尔；workflow probe 含场景摘要、版本、收益种类与有界 workload 投影；工具级 probe 标记 `probe-derived` 且边界明确不声称工作流或整体生产收益。scope 经 decision 的既有持久链保留到 archive（存在时 `## Evidence scope`）、sidecar、snapshot / hydrate / merge、rollback receipt 与 stable 重建；shared published record 与统一审查有可选有界投影。未验证 / capability / 自报来源不生成 scope，判决保持 `insufficient-evidence`，审查显示 `unproven`；scope 不含原文、不参与任何门禁或判决，旧记录无字段时逐字节不变。固定边界明确不声称整体生产收益，局部代表性结果不冒充整体收益。
+
+canary 与晋升后的真实使用验证只重放确定性 functionalCheck / tool samples / workload，不调用模型桥，无需模型即可完成。

@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "toolVersion": "0.8.0",
+  "fileCount": 9,
+  "files": [
+    {
+      "path": "evaluation/assets/complete-capped-read.host",
+      "sha256": "36066867afc3eb09e929fc605e4ea01bd54e06bf77fa754451da39f4f858a08f"
+    },
+    {
+      "path": "evaluation/assets/complete-read-line.host",
+      "sha256": "7a18a9ee7c72ec8f4c6fad4b2f0c630ab16e8a1b9b2dec98a6c000e11699202d"
+    },
+    {
+      "path": "evaluation/bridge.mjs",
+      "sha256": "90c24410da487d51fef36ec016e5fc7dbe47cbe95bc31fe5bee97d89c386d45a"
+    },
+    {
+      "path": "evaluation/cli.mjs",
+      "sha256": "a2880079c8eceeca79381b38c41d70d68b1413b76f660c6564c3b3a4cc8bfaa3"
+    },
+    {
+      "path": "evaluation/manifest.mjs",
+      "sha256": "0dd3297fc7d96c275770d3edd1900b6ea07df87d1979523a8995fd11b1c4d790"
+    },
+    {
+      "path": "evaluation/prepare.mjs",
+      "sha256": "c6af8394d4b5fe88f9c92eded026687b6de63906f2dc602fed519b0a39f4042b"
+    },
+    {
+      "path": "evaluation/producer.mjs",
+      "sha256": "b19f5db0b20e4ab20f85b6426f8c7d93bd2bb5a39412305a098c9ff9985369dc"
+    },
+    {
+      "path": "evaluation/scenarios.mjs",
+      "sha256": "adecdddd6dcaeaf8e73b79ed38df6b9d65a7e5dc4131da8bc62ea44e2c6f27db"
+    },
+    {
+      "path": "evaluation/verify.mjs",
+      "sha256": "10cbf41f0d0a4e893d1eebdc688b3a0df5a777b4a3ebfba94f929df83940ec0d"
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "line",
+      "digest": "160623e95ac2c653e7166e552addd9aecb6099fa32e49e2d3f0a40a855212213",
+      "assets": [
+        {
+          "path": "evaluation/assets/complete-read-line.host",
+          "sha256": "7a18a9ee7c72ec8f4c6fad4b2f0c630ab16e8a1b9b2dec98a6c000e11699202d"
+        }
+      ]
+    },
+    {
+      "id": "capped",
+      "digest": "22a66f414d51422d10e46edc055f4df944f8cfbd5f42fbac10aa1b073e25e20d",
+      "assets": [
+        {
+          "path": "evaluation/assets/complete-capped-read.host",
+          "sha256": "36066867afc3eb09e929fc605e4ea01bd54e06bf77fa754451da39f4f858a08f"
+        }
+      ]
+    },
+    {
+      "id": "repair-line",
+      "digest": "e22d74c5234de6337a986229e85e5d62a583da1bc6116cbe7b7d681911c9d87f",
+      "assets": [
+        {
+          "path": "evaluation/assets/complete-read-line.host",
+          "sha256": "7a18a9ee7c72ec8f4c6fad4b2f0c630ab16e8a1b9b2dec98a6c000e11699202d"
+        }
+      ]
+    }
+  ]
+}
