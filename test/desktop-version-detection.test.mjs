@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { detectRuntimeVersions } from '../lib/orchestrator.js';
-import { packageVersionFromHostRoot } from '../lib/runtime-versions.js';
+import { detectHostIdentity, packageVersionFromHostRoot } from '../lib/runtime-versions.js';
 
 const HOST_VERSION = '0.2.2-rc.1';
 const CORDIS_VERSION = '4.1.0';
@@ -132,5 +132,54 @@ test('a dependency manifest with a foreign name does not supply a host version',
     assert.equal(packageVersionFromHostRoot(dshDir, '@deepseek-ai/cordis'), CORDIS_VERSION);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function versionedHost(root, { dsh, cordis, include }) {
+  const modules = path.join(root, 'app.asar', 'dsh', 'node_modules', '@deepseek-ai');
+  writeJson(path.join(modules, 'dsh', 'package.json'), { name: '@deepseek-ai/dsh', version: dsh });
+  writeJson(path.join(modules, 'cordis', 'package.json'), { name: '@deepseek-ai/cordis', version: cordis });
+  writeJson(path.join(modules, 'cordis-plugin-include', 'package.json'), {
+    name: '@deepseek-ai/cordis-plugin-include',
+    version: include,
+  });
+  const entry = path.join(modules, 'dsh', 'lib', 'bin.js');
+  fs.mkdirSync(path.dirname(entry), { recursive: true });
+  fs.writeFileSync(entry, '// cli entry\n');
+  return {
+    entry,
+    versions: { dsh, cordis, include },
+  };
+}
+
+test('detectHostIdentity never mixes cached dsh/cordis versions with include from a different host', () => {
+  const rootA = scratch();
+  const rootB = scratch();
+  try {
+    const hostA = versionedHost(rootA, { dsh: '0.2.2-rc.1', cordis: '4.1.0', include: '1.2.0' });
+    const hostB = versionedHost(rootB, { dsh: '0.4.0-rc.2', cordis: '4.2.0', include: '1.3.0' });
+
+    // Seed the module-level runtime-versions cache from host A without refresh.
+    const seeded = detectRuntimeVersions({ entries: [hostA.entry], resourcesPath: '' });
+    assert.equal(seeded.host, hostA.versions.dsh);
+    assert.equal(seeded.cordis, hostA.versions.cordis);
+
+    // A different host B passed without refresh must not combine cached A
+    // dsh/cordis with include read from B.
+    const observed = detectHostIdentity({ entries: [hostB.entry], resourcesPath: '' });
+    const triple = { dsh: observed.dsh, cordis: observed.cordis, include: observed.include };
+    const sameAs = (host) => triple.dsh === host.dsh
+      && triple.cordis === host.cordis
+      && triple.include === host.include;
+    assert.ok(sameAs(hostA.versions) || sameAs(hostB.versions),
+      `host identity mixed two runtimes: ${JSON.stringify(triple)}`);
+
+    const refreshed = detectHostIdentity({ refresh: true, entries: [hostB.entry], resourcesPath: '' });
+    assert.equal(refreshed.dsh, hostB.versions.dsh);
+    assert.equal(refreshed.cordis, hostB.versions.cordis);
+    assert.equal(refreshed.include, hostB.versions.include);
+  } finally {
+    fs.rmSync(rootA, { recursive: true, force: true });
+    fs.rmSync(rootB, { recursive: true, force: true });
   }
 });
