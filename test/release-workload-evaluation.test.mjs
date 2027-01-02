@@ -2128,3 +2128,249 @@ test('A15: host acceptance runs the installed evaluation CLI model-free and the 
   assert.equal(/--clobber"\s+release|gh release upload[^\n]*--clobber/.test(releaseWorkflow.replace(/#[^\n]*/g, '')), false,
     'release workflow must not clobber existing assets');
 });
+
+test('A5/A8: extractSessionEvidence bills failed model turns without tools and never vacates usage completeness', async (t) => {
+  const producer = await import(path.join(PRODUCER));
+  assert.equal(typeof producer.extractSessionEvidence, 'function', 'extractSessionEvidence must be exported');
+  const extract = producer.extractSessionEvidence;
+  const failedTurns = [{
+    round: 0,
+    sessionId: 's',
+    ok: false,
+    reason: 'decision-shape-invalid',
+    usage: { input: 40, output: 10, cache: { read: 2 } },
+    wallMs: 1,
+    retries: 0,
+  }];
+  const base = {
+    label: 'synthetic-failed-turn',
+    side: 'candidate',
+    updates: [],
+    assistantText: 'EXPECTED-ANSWER',
+    expectedTokens: ['EXPECTED-ANSWER'],
+    candidateTool: null,
+    durationMs: 10,
+    cwd: null,
+  };
+
+  // A real failed model request without a `tools` surface still spent tokens:
+  // its finite bill must survive into the measured row.
+  const complete = extract({ ...base, turns: failedTurns });
+  assert.equal(complete.usageComplete, true, `finite usage on a failed turn must be complete: ${JSON.stringify(complete)}`);
+  assert.equal(complete.inputTokens, 40, `failed turn inputTokens must be billed: ${JSON.stringify(complete)}`);
+  assert.equal(complete.outputTokens, 10, `failed turn outputTokens must be billed: ${JSON.stringify(complete)}`);
+  assert.equal(complete.cacheReadTokens, 2, `failed turn cacheReadTokens must be billed: ${JSON.stringify(complete)}`);
+  assert.equal(complete.tokens, 52, `failed turn tokens must be 40 + 10 + 2: ${JSON.stringify(complete)}`);
+  assert.ok(complete.failures >= 0, 'failed turn row must keep a non-negative failure count');
+
+  // A failed turn whose usage is null or absent is not a measured zero and not
+  // a complete bill.
+  for (const [name, usage] of [['null', null], ['absent', undefined]]) {
+    const turn = { ...failedTurns[0] };
+    if (usage === undefined) delete turn.usage;
+    else turn.usage = usage;
+    const incomplete = extract({ ...base, turns: [turn] });
+    assert.equal(incomplete.usageComplete, false, `${name} usage on a failed turn must mark usageComplete false: ${JSON.stringify(incomplete)}`);
+    assert.equal(incomplete.tokens, 0, `${name} usage must keep the existing zero token projection: ${JSON.stringify(incomplete)}`);
+    assert.equal(incomplete.inputTokens, 0, `${name} usage must keep the existing zero input projection: ${JSON.stringify(incomplete)}`);
+  }
+
+  // An empty turn list has no model bill and cannot be vacuously complete.
+  const empty = extract({ ...base, turns: [] });
+  assert.equal(empty.usageComplete, false, `empty turns must not report usageComplete true: ${JSON.stringify(empty)}`);
+
+  // A successful decision turn with a tool surface keeps the existing behavior.
+  const success = extract({
+    ...base,
+    turns: [{ round: 0, sessionId: 's', ok: true, tools: ['read'], usage: { input: 5, output: 3, cache: { read: 1 } }, wallMs: 1, retries: 0 }],
+  });
+  assert.equal(success.usageComplete, true, `successful turn usage must stay complete: ${JSON.stringify(success)}`);
+  assert.equal(success.inputTokens, 5, 'successful turn inputTokens');
+  assert.equal(success.outputTokens, 3, 'successful turn outputTokens');
+  assert.equal(success.cacheReadTokens, 1, 'successful turn cacheReadTokens');
+  assert.equal(success.tokens, 9, 'successful turn tokens');
+});
+
+test('A5/A8: producer usage includes real failed-turn billing on voided retry and marks missing-usage retries incomplete', async (t) => {
+  const producer = await import(path.join(PRODUCER));
+  const extract = producer.extractSessionEvidence;
+  assert.equal(typeof extract, 'function', 'extractSessionEvidence must be exported');
+  const pairingRow = (side, label, overrides = {}) => ({
+    label,
+    side,
+    ok: true,
+    correct: true,
+    taskReadsComplete: true,
+    taskReadsStarted: 3,
+    exercised: side === 'candidate',
+    usedCandidate: false,
+    attributionComplete: true,
+    usageComplete: true,
+    failures: 0,
+    failedTurns: 0,
+    toolFailures: 0,
+    turns: side === 'baseline' ? 4 : 2,
+    toolCalls: side === 'baseline' ? 2 : 1,
+    toolNames: ['read'],
+    tokens: side === 'baseline' ? 240 : 120,
+    inputTokens: side === 'baseline' ? 200 : 100,
+    outputTokens: side === 'baseline' ? 40 : 20,
+    cacheReadTokens: 0,
+    durationMs: 10,
+    readResultCount: side === 'candidate' ? 1 : 0,
+    readResultCharacters: side === 'candidate' ? 100 : 0,
+    retryableTransportFailure: false,
+    answeredWithoutTaskReads: false,
+    assistantCharacters: 10,
+    ...overrides,
+  });
+  const failedTurn = (usage) => {
+    const turns = [{
+      round: 0,
+      sessionId: 's',
+      ok: false,
+      reason: 'decision-shape-invalid',
+      ...(usage === undefined ? {} : { usage }),
+      wallMs: 1,
+      retries: 0,
+    }];
+    const extracted = extract({
+      label: 'candidate-1',
+      side: 'candidate',
+      turns,
+      updates: [],
+      assistantText: '',
+      expectedTokens: ['EXPECTED-ANSWER'],
+      candidateTool: null,
+      durationMs: 10,
+      cwd: null,
+    });
+    return { ...extracted, ok: false, retryableTransportFailure: true };
+  };
+  const preflightOk = async () => ({
+    ok: true, ownToolCalls: 0, ownToolNames: [], text: 'DSH_PILOT_NO_TOOLS',
+    usage: { input: 10, output: 2, cache: { read: 0 } }, wallMs: 1,
+  });
+
+  // Case 1: a real failed turn with finite usage is voided and retried; its
+  // measured bill must be retained in usage.attempts and usage.total.
+  const home = await tempDir(t, 'producer-failed-turn-usage');
+  let retried = false;
+  const result = await producer.produceTaskBenefit({
+    home,
+    taskId: 'synthetic-eval-failed-turn-usage',
+    task: { id: 'read-sentinel', prompt: 'read a.json and report the sentinel value', expect: 'sentinel-a' },
+    candidateHost: 'return { name: "synthetic-failed-turn-policy", apply() {} };',
+    improvement: 'context-policy',
+    runs: 3,
+    concurrency: 2,
+    host: { dsh: '0.0.0-test', cordis: '0.0.0-test' },
+    model: 'scripted-pilot',
+    cli: path.join(home, 'missing-dsh'),
+    preflightRunner: preflightOk,
+    sessionRunner: async (side, label) => {
+      if (side === 'candidate' && label === 'candidate-1' && !retried) {
+        retried = true;
+        return failedTurn({ input: 40, output: 10, cache: { read: 2 } });
+      }
+      return pairingRow(side, label);
+    },
+  });
+  assert.equal(retried, true, 'the failed row must have triggered the voided retry');
+  assert.equal(result.ok, true, `run must still complete after the retry: ${JSON.stringify(result.report?.admission)}`);
+  assert.equal(result.artifact.complete, true);
+  const report = result.report;
+  assert.equal(report.modelCalls.attempts, 7, `modelCalls.attempts must count 6 sessions plus the retry: ${JSON.stringify(report.modelCalls)}`);
+  assert.equal(report.modelCalls.total, 8, `modelCalls.total must include the single preflight: ${JSON.stringify(report.modelCalls)}`);
+  const usage = report.usage;
+  assert.equal(usage.complete, true, `complete run usage must report complete true: ${JSON.stringify(usage)}`);
+  assert.equal(usage.attempts.attempts, 7, 'attempt usage counts every session attempt');
+  assert.equal(usage.attempts.complete, true, `attempt usage must stay complete with finite failed-turn usage: ${JSON.stringify(usage.attempts)}`);
+  assert.equal(usage.attempts.inputTokens, 940, `attempt inputTokens must include the failed turn's 40: ${JSON.stringify(usage.attempts)}`);
+  assert.equal(usage.attempts.outputTokens, 190, `attempt outputTokens must include the failed turn's 10: ${JSON.stringify(usage.attempts)}`);
+  assert.equal(usage.attempts.cacheReadTokens, 2, `attempt cacheReadTokens must include the failed turn's 2: ${JSON.stringify(usage.attempts)}`);
+  assert.equal(usage.attempts.tokens, 1132, `attempt tokens must include the failed turn's 52: ${JSON.stringify(usage.attempts)}`);
+  assert.equal(usage.total.attempts, 8, 'total usage counts preflight plus every session attempt');
+  assert.equal(usage.total.complete, true, `total usage must stay complete: ${JSON.stringify(usage.total)}`);
+  assert.equal(usage.total.inputTokens, 950, `total inputTokens must include the preflight and failed turn: ${JSON.stringify(usage.total)}`);
+  assert.equal(usage.total.outputTokens, 192, `total outputTokens must include the preflight and failed turn: ${JSON.stringify(usage.total)}`);
+  assert.equal(usage.total.cacheReadTokens, 2, `total cacheReadTokens must include the failed turn: ${JSON.stringify(usage.total)}`);
+  assert.equal(usage.total.tokens, 1144, `total tokens must include preflight 12 plus attempts 1132: ${JSON.stringify(usage.total)}`);
+  const voidedEntry = report.attempts.find((entry) => entry.voided === true);
+  assert.ok(voidedEntry, 'report.attempts must retain the voided retry entry');
+  assert.equal(voidedEntry.tokens, 52, `voided attempt entry must carry the failed turn's measured tokens: ${JSON.stringify(voidedEntry)}`);
+  assert.equal(voidedEntry.usageComplete, true, `voided attempt entry must be usageComplete true: ${JSON.stringify(voidedEntry)}`);
+
+  // Case 2: the same retry shape with a missing bill still completes the run,
+  // but the report must mark usage incomplete and never fabricate measured zero.
+  const missingHome = await tempDir(t, 'producer-failed-turn-missing-usage');
+  let missingRetried = false;
+  const missing = await producer.produceTaskBenefit({
+    home: missingHome,
+    taskId: 'synthetic-eval-failed-turn-missing',
+    task: { id: 'read-sentinel', prompt: 'read a.json and report the sentinel value', expect: 'sentinel-a' },
+    candidateHost: 'return { name: "synthetic-failed-turn-policy", apply() {} };',
+    improvement: 'context-policy',
+    runs: 3,
+    concurrency: 2,
+    host: { dsh: '0.0.0-test', cordis: '0.0.0-test' },
+    model: 'scripted-pilot',
+    cli: path.join(missingHome, 'missing-dsh'),
+    preflightRunner: preflightOk,
+    sessionRunner: async (side, label) => {
+      if (side === 'candidate' && label === 'candidate-1' && !missingRetried) {
+        missingRetried = true;
+        return failedTurn(undefined);
+      }
+      return pairingRow(side, label);
+    },
+  });
+  assert.equal(missingRetried, true, 'the missing-usage failed row must have triggered the voided retry');
+  assert.equal(missing.ok, true, `run must still complete after the retry: ${JSON.stringify(missing.report?.admission)}`);
+  assert.equal(missing.artifact.complete, true);
+  const missingUsage = missing.report.usage;
+  assert.equal(missingUsage.complete, false, `usage.complete must be false when a voided attempt lacks usage: ${JSON.stringify(missingUsage)}`);
+  assert.equal(missingUsage.attempts.complete, false, `usage.attempts.complete must be false when a voided attempt lacks usage: ${JSON.stringify(missingUsage.attempts)}`);
+  assert.equal(missingUsage.attempts.tokens, null, `usage.attempts.tokens must stay null rather than fabricated zero: ${JSON.stringify(missingUsage.attempts)}`);
+  assert.equal(missingUsage.attempts.inputTokens, null, `usage.attempts.inputTokens must stay null: ${JSON.stringify(missingUsage.attempts)}`);
+  assert.equal(missingUsage.attempts.outputTokens, null, `usage.attempts.outputTokens must stay null: ${JSON.stringify(missingUsage.attempts)}`);
+  assert.equal(missingUsage.attempts.cacheReadTokens, null, `usage.attempts.cacheReadTokens must stay null: ${JSON.stringify(missingUsage.attempts)}`);
+  assert.equal(missingUsage.total.complete, false, `usage.total.complete must be false: ${JSON.stringify(missingUsage.total)}`);
+  assert.equal(missingUsage.total.tokens, null, `usage.total.tokens must stay null: ${JSON.stringify(missingUsage.total)}`);
+  assert.equal(missingUsage.preflight.complete, true, `known preflight usage must stay complete: ${JSON.stringify(missingUsage.preflight)}`);
+  assert.equal(missingUsage.preflight.tokens, 12, `known preflight tokens must be preserved: ${JSON.stringify(missingUsage.preflight)}`);
+});
+
+test('A8: resolveSessionCwd accepts a real directory and refuses missing, non-directory, symlink leaf, relative and formal DSH paths', async (t) => {
+  const producer = await import(path.join(PRODUCER));
+  const resolveSessionCwd = producer.resolveSessionCwd;
+  assert.equal(typeof resolveSessionCwd, 'function', 'resolveSessionCwd must be exported');
+  const root = await tempDir(t, 'session-cwd');
+  const workspace = path.join(root, 'workspace');
+  await fs.mkdir(workspace, { recursive: true });
+  const file = path.join(root, 'not-a-directory');
+  await fs.writeFile(file, 'file\n');
+  const leaf = path.join(root, 'symlink-workspace');
+  await fs.symlink(workspace, leaf, 'dir');
+  const missing = path.join(root, 'missing-workspace');
+
+  assert.equal(await resolveSessionCwd(workspace), await fs.realpath(workspace), 'a real directory must resolve to its canonical path');
+  await assert.rejects(resolveSessionCwd('relative/workspace'), /absolute/, 'a relative path must be refused');
+  await assert.rejects(resolveSessionCwd(''), /absolute/, 'an empty path must be refused');
+  await assert.rejects(resolveSessionCwd(missing), /existing real directory/, 'a missing path must be refused');
+  await assert.rejects(resolveSessionCwd(file), /existing real directory/, 'a regular file must be refused');
+  await assert.rejects(resolveSessionCwd(leaf), /existing real directory/, 'a symlink leaf must be refused');
+
+  const fakeHome = path.join(root, 'fake-home');
+  const fakeFormal = path.join(fakeHome, '.dsh');
+  await fs.mkdir(path.join(fakeFormal, 'storages'), { recursive: true });
+  const previousHome = process.env.HOME;
+  process.env.HOME = fakeHome;
+  try {
+    await assert.rejects(resolveSessionCwd(fakeFormal), /formal DSH data root/, 'the formal DSH data root must be refused');
+    await assert.rejects(resolveSessionCwd(path.join(fakeFormal, 'storages')), /formal DSH data root/, 'a path under the formal DSH data root must be refused');
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+  }
+});
