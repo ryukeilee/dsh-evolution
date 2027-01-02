@@ -667,3 +667,58 @@ test('a blank line never consumes the retained-record quota or leaves only blank
     assert.equal(evolutionDomainSpec.global.schema.safeParse(after).success, true);
   } finally { await port.close().catch(() => {}); }
 });
+
+test('leading blank lines are reclaimable when fewer records than the quota are present', () => {
+  const applied = {};
+  const lines = [];
+  for (let index = 0; index < 2; index += 1) {
+    const payload = event(`leading-blank-${index}`, index);
+    const envelope = signEventBridgeEnvelope(payload, { key: KEY, writer: WRITER, sequence: index + 1 });
+    applied[envelope.event.eventId] = envelope.mac;
+    lines.push(JSON.stringify(envelope));
+  }
+
+  // 2000 leading blank lines + one verified record, with a quota far above
+  // the record count: the blank prefix is discardable, the record is not.
+  const leading = '\n'.repeat(2000);
+  const singleRecordTail = `${lines[0]}\n`;
+  const singleBuffer = Buffer.from(`${leading}${singleRecordTail}`, 'utf8');
+  const singlePlan = planLogPrune({
+    buffer: singleBuffer, key: KEY, writer: WRITER, applied, retainRecords: 1024,
+  });
+  assert.ok(singlePlan, 'leading blank lines must not make the plan empty');
+  assert.equal(singlePlan.prefixBytes, 2000, 'only the leading blank lines are discarded');
+  assert.equal(singlePlan.boundaryRecords, 0, 'no record is discarded');
+  assert.deepEqual(singlePlan.prunable, []);
+  const singleRetained = Buffer.from(singleRecordTail, 'utf8');
+  assert.deepEqual(singleBuffer.subarray(singlePlan.prefixBytes), singleRetained,
+    'the retained tail is exactly the record and what follows it');
+  assert.equal(singlePlan.tail.bytes, singleRetained.length);
+  assert.equal(singlePlan.tail.digest, digestLogBytes(KEY, singleRetained));
+  assert.equal(singlePlan.prior.bytes, singleBuffer.length);
+  assert.equal(singlePlan.prior.digest, digestLogBytes(KEY, singleBuffer));
+
+  // Multiple records below the quota keep all of them, including a trailing
+  // blank line, while still discarding the leading blank prefix.
+  const twoRecordTail = `${lines[0]}\n${lines[1]}\n\n`;
+  const twoBuffer = Buffer.from(`${leading}${twoRecordTail}`, 'utf8');
+  const twoPlan = planLogPrune({
+    buffer: twoBuffer, key: KEY, writer: WRITER, applied, retainRecords: 1024,
+  });
+  assert.ok(twoPlan);
+  assert.equal(twoPlan.prefixBytes, 2000);
+  assert.equal(twoPlan.boundaryRecords, 0);
+  assert.deepEqual(twoPlan.prunable, []);
+  const twoRetained = Buffer.from(twoRecordTail, 'utf8');
+  assert.deepEqual(twoBuffer.subarray(twoPlan.prefixBytes), twoRetained,
+    'every verified record below the quota stays');
+  assert.equal(twoPlan.tail.bytes, twoRetained.length);
+  assert.equal(twoPlan.tail.digest, digestLogBytes(KEY, twoRetained));
+
+  // Without a leading blank prefix there is nothing discardable: a single
+  // record with a trailing blank remains null at retainRecords=1.
+  const noPrefix = Buffer.from(`${lines[0]}\n\n`, 'utf8');
+  assert.equal(planLogPrune({
+    buffer: noPrefix, key: KEY, writer: WRITER, applied, retainRecords: 1,
+  }), null);
+});

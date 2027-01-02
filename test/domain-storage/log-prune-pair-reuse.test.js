@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { authenticateEventBridgeLine, createEventBridgeEvidenceIndex, signEventBridgeEnvelope, verifyEventBridgeEnvelope } from '../../lib/orchestrator.js';
-import { planLogPrune } from '../../lib/event-log-checkpoint.js';
+import { digestLogBytes, planLogPrune } from '../../lib/event-log-checkpoint.js';
 import crypto from 'node:crypto';
 
 const KEY = 'b'.repeat(64);
@@ -714,4 +714,62 @@ test('the trusted entry takes log text, so it cannot be handed a caller-owned ob
   event.canary.observations.push({ step: 7 });
   assert.equal(receipted.verified.event.measurement.latency, 12);
   assert.deepEqual(receipted.verified.event.canary.observations, [{ step: 1, runtimeRecovered: true }]);
+});
+
+test('the retained quota counts only complete records verified for the expected writer', () => {
+  const valid = [];
+  const applied = {};
+  for (let index = 0; index < 3; index += 1) {
+    const eventId = `evt-quota-${index}`;
+    const envelope = signEventBridgeEnvelope(
+      { eventId, experimentId: 'quota', eventType: 'measurement-completed' },
+      { key: KEY, writer: WRITER, sequence: index + 1 },
+    );
+    applied[eventId] = envelope.mac;
+    valid.push(JSON.stringify(envelope));
+  }
+  const wrongWriter = JSON.stringify(signEventBridgeEnvelope(
+    { eventId: 'evt-wrong-writer', experimentId: 'quota', eventType: 'measurement-completed' },
+    { key: KEY, writer: 'another-writer', sequence: 4 },
+  ));
+  const validEnvelope = signEventBridgeEnvelope(
+    { eventId: 'evt-wrong-mac', experimentId: 'quota', eventType: 'measurement-completed' },
+    { key: KEY, writer: WRITER, sequence: 4 },
+  );
+  const wrongMac = JSON.stringify({ ...validEnvelope, mac: '0'.repeat(64) });
+  const badCases = [
+    ['malformed JSON', 'not json'],
+    ['JSON null', 'null'],
+    ['JSON non-envelope', JSON.stringify({ hello: 'world' })],
+    ['wrong writer', wrongWriter],
+    ['wrong MAC', wrongMac],
+  ];
+
+  for (const [label, badLine] of badCases) {
+    const buffer = Buffer.from(`${valid.join('\n')}\n${badLine}\n`, 'utf8');
+    for (const keep of [1, 2]) {
+      const plan = planLogPrune({ buffer, key: KEY, writer: WRITER, applied, retainRecords: keep });
+      assert.ok(plan, `${label} (keep ${keep}): the older verified records must still be reclaimable`);
+      const pruneCount = 3 - keep;
+      const expectedPrunedIds = valid.slice(0, pruneCount).map((line) => JSON.parse(line).event.eventId);
+      assert.deepEqual(plan.prunable.map((pair) => pair.eventId), expectedPrunedIds,
+        `${label} (keep ${keep}): only verified records are pruned`);
+      assert.equal(plan.boundaryRecords, pruneCount,
+        `${label} (keep ${keep}): boundaryRecords equals the number of pruned records`);
+      const expectedPrefix = Buffer.from(`${valid.slice(0, pruneCount).join('\n')}\n`, 'utf8');
+      const expectedTail = Buffer.from(`${valid.slice(pruneCount).join('\n')}\n${badLine}\n`, 'utf8');
+      assert.equal(plan.prefixBytes, expectedPrefix.length,
+        `${label} (keep ${keep}): prefix ends after the pruned verified records`);
+      assert.deepEqual(buffer.subarray(0, plan.prefixBytes), expectedPrefix);
+      assert.deepEqual(buffer.subarray(plan.prefixBytes), expectedTail,
+        `${label} (keep ${keep}): all newest keep verified records and the bad line stay in the tail`);
+      assert.equal(plan.tail.bytes, expectedTail.length);
+      assert.equal(plan.tail.digest, digestLogBytes(KEY, expectedTail));
+      assert.equal(plan.prior.bytes, buffer.length);
+      assert.equal(plan.prior.digest, digestLogBytes(KEY, buffer));
+      const latestId = JSON.parse(valid[2]).event.eventId;
+      assert.ok(!plan.prunable.some((pair) => pair.eventId === latestId),
+        `${label} (keep ${keep}): the newest verified record is never pruned`);
+    }
+  }
 });
