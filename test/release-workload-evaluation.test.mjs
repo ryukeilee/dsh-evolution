@@ -823,7 +823,7 @@ test('A4: check accepts a clean workspace and rejects tampered task/plan/candida
   const conflict = runCli(['check', '--workspace', ws.work, '--channel-home', channelHome, '--out', path.join(isolatedHome, 'artifact.json')], { env });
   assert.notEqual(conflict.status, 0, 'check must reject --channel-home together with --out');
 
-  const channelInside = runCli(['check', '--workspace', ws.work, '--channel-home', isolatedHome], { env });
+  const channelInside = runCli(['check', '--workspace', ws.work, '--home', isolatedHome, '--channel-home', isolatedHome], { env });
   assert.notEqual(channelInside.status, 0, 'check must reject a channel home inside the isolated home');
 
   const escapingOut = path.join(isolatedHome, '..', 'escape.json');
