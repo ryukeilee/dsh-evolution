@@ -1135,6 +1135,10 @@ export async function executeTaskBenefitSessions({
         turns: attempt.row?.turns,
         toolCalls: attempt.row?.toolCalls,
         tokens: attempt.row?.tokens,
+        inputTokens: Number.isFinite(attempt.row?.inputTokens) ? attempt.row.inputTokens : null,
+        outputTokens: Number.isFinite(attempt.row?.outputTokens) ? attempt.row.outputTokens : null,
+        cacheReadTokens: Number.isFinite(attempt.row?.cacheReadTokens) ? attempt.row.cacheReadTokens : null,
+        usageComplete: attempt.row?.usageComplete === true,
         durationMs: attempt.row?.durationMs,
       });
     });
@@ -1461,6 +1465,34 @@ export function assertIsolatedHome(home) {
   }))];
   if (!temporaryRoots.some((root) => canonical === root || canonical.startsWith(`${root}${path.sep}`))) {
     throw new Error('the isolated home must live under the temporary directory');
+  }
+  return canonical;
+}
+
+/**
+ * Validate and canonicalize an explicit session working directory. Sessions
+ * run with the prepared workspace as cwd so relative fixture paths resolve,
+ * while DSH_HOME stays the isolated home. A symlinked leaf is refused before
+ * realpath so an alias cannot masquerade as a workspace, and the formal DSH
+ * data root is never accepted whatever path spelling was used.
+ */
+export async function resolveSessionCwd(sessionCwd) {
+  if (typeof sessionCwd !== 'string' || sessionCwd.trim() === '' || !path.isAbsolute(sessionCwd)) {
+    throw new Error('sessionCwd must be a non-empty absolute directory path');
+  }
+  const spelled = path.resolve(sessionCwd);
+  const info = await fs.lstat(spelled).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  if (info === null || info.isDirectory() !== true || info.isSymbolicLink()) {
+    throw new Error('sessionCwd must be an existing real directory');
+  }
+  const canonical = await fs.realpath(spelled);
+  const real = await fs.stat(canonical).catch(() => null);
+  if (real === null || real.isDirectory() !== true) {
+    throw new Error('sessionCwd must be an existing real directory');
+  }
+  const formal = canonicalizeSync(path.join(os.homedir(), '.dsh'));
+  if (canonical === formal || canonical.startsWith(`${formal}${path.sep}`)) {
+    throw new Error('refusing to use the formal DSH data root as the session cwd');
   }
   return canonical;
 }
@@ -1907,14 +1939,14 @@ function spawnAcp({ cli, home, overlay, env, cwd }) {
   return { child, rpc, updates, stderr: () => stderr };
 }
 
-async function runSession({ cli, home, work, overlay, env, bridge, sessionId, prompt, label, side, expectedTokens, expectedReads = null, expectedAnswers = null, candidateTool }) {
+async function runSession({ cli, home, sessionCwd, work, overlay, env, bridge, sessionId, prompt, label, side, expectedTokens, expectedReads = null, expectedAnswers = null, candidateTool }) {
   const startedAt = Date.now();
-  const acp = spawnAcp({ cli, home, overlay, env, cwd: home });
+  const acp = spawnAcp({ cli, home, overlay, env, cwd: sessionCwd });
   let promptFailure = null;
   const updates = acp.updates;
   try {
     await acp.rpc('initialize', { protocolVersion: 1, clientCapabilities: {} });
-    const session = await acp.rpc('session/new', { cwd: home, mcpServers: [] });
+    const session = await acp.rpc('session/new', { cwd: sessionCwd, mcpServers: [] });
     await acp.rpc('session/prompt', { sessionId: session.sessionId, prompt: [{ type: 'text', text: prompt }] }, DEFAULT_TIMEOUT_MS);
   } catch (error) {
     promptFailure = error;
@@ -1933,7 +1965,7 @@ async function runSession({ cli, home, work, overlay, env, bridge, sessionId, pr
   const row = extractSessionEvidence({
     label, side, turns, updates, assistantText, expectedTokens, expectedReads,
     expectedAnswers, finalAssistantText: finalAssistantMessageText(updates),
-    cwd: home, candidateTool, durationMs,
+    cwd: sessionCwd, candidateTool, durationMs,
   });
   const failedTurns = turns.filter((turn) => turn.ok !== true).length;
   const failureReasons = pilotFailureReasons(turns);
@@ -1966,18 +1998,82 @@ function summarizeSessionUsage(sessions) {
     }
     return { sessions: Array.isArray(rows) ? rows.length : 0, tokens, inputTokens, outputTokens, cacheReadTokens };
   };
-  const baseline = sum(sessions?.baseline);
-  const candidate = sum(sessions?.candidate);
   return {
-    baseline,
-    candidate,
-    total: {
-      sessions: baseline.sessions + candidate.sessions,
-      tokens: baseline.tokens + candidate.tokens,
-      inputTokens: baseline.inputTokens + candidate.inputTokens,
-      outputTokens: baseline.outputTokens + candidate.outputTokens,
-      cacheReadTokens: baseline.cacheReadTokens + candidate.cacheReadTokens,
-    },
+    baseline: sum(sessions?.baseline),
+    candidate: sum(sessions?.candidate),
+  };
+}
+
+function finiteTokenValue(value) {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/** Measured preflight usage across every actual attempt; unknown stays null. */
+function summarizePreflightUsage(preflight) {
+  const attempts = Number.isInteger(preflight?.attempts) && preflight.attempts >= 0 ? preflight.attempts : 0;
+  const usage = preflight?.usage;
+  if (preflight?.usageComplete !== true || !finiteUsage(usage)) {
+    return { attempts, inputTokens: null, outputTokens: null, cacheReadTokens: null, tokens: null, complete: false };
+  }
+  const inputTokens = usage.input;
+  const outputTokens = usage.output;
+  const cacheReadTokens = finiteTokenValue(usage.cache?.read) ? usage.cache.read : 0;
+  return {
+    attempts,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    tokens: inputTokens + outputTokens + cacheReadTokens,
+    complete: true,
+  };
+}
+
+function attemptUsageComplete(entry) {
+  if (!entry || entry.usageComplete !== true) return false;
+  return finiteTokenValue(entry.inputTokens) && finiteTokenValue(entry.outputTokens)
+    && finiteTokenValue(entry.cacheReadTokens) && finiteTokenValue(entry.tokens);
+}
+
+/** Measured usage of every session attempt, including voided retries. */
+function summarizeAttemptUsage(attemptLog) {
+  const entries = Array.isArray(attemptLog) ? attemptLog : [];
+  const attempts = entries.length;
+  if (!entries.every(attemptUsageComplete)) {
+    return { attempts, inputTokens: null, outputTokens: null, cacheReadTokens: null, tokens: null, complete: false };
+  }
+  let inputTokens = 0, outputTokens = 0, cacheReadTokens = 0;
+  for (const entry of entries) {
+    inputTokens += entry.inputTokens;
+    outputTokens += entry.outputTokens;
+    cacheReadTokens += entry.cacheReadTokens;
+  }
+  return {
+    attempts,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    tokens: inputTokens + outputTokens + cacheReadTokens,
+    complete: true,
+  };
+}
+
+/** Actual model-call usage: preflight attempts plus every session attempt. */
+function summarizeTotalUsage({ preflight, attempts, sessions }) {
+  const count = preflight.attempts + attempts.attempts;
+  if (preflight.complete !== true || attempts.complete !== true) {
+    return { attempts: count, sessions, inputTokens: null, outputTokens: null, cacheReadTokens: null, tokens: null, complete: false };
+  }
+  const inputTokens = preflight.inputTokens + attempts.inputTokens;
+  const outputTokens = preflight.outputTokens + attempts.outputTokens;
+  const cacheReadTokens = preflight.cacheReadTokens + attempts.cacheReadTokens;
+  return {
+    attempts: count,
+    sessions,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    tokens: inputTokens + outputTokens + cacheReadTokens,
+    complete: true,
   };
 }
 
@@ -1997,8 +2093,24 @@ export function assertReadBinding(improvement, task) {
  */
 export async function produceTaskBenefit(options = {}) {
   const home = assertIsolatedHome(options.home);
+  const sessionCwd = options.sessionCwd === undefined ? home : await resolveSessionCwd(options.sessionCwd);
   const work = await assertIsolatedTarget(options.work ?? path.join(home, 'task-benefit-work'), home, 'work directory');
   const task = normalizeTask(options.mode === undefined ? options.task : { ...(options.task ?? {}), mode: options.mode });
+  // A workspace path can be spelled through a symlinked ancestor (for example
+  // /var vs /private/var on macOS). Sessions run with the canonical cwd, so a
+  // declared task read is compared by its canonical path when that file exists;
+  // a missing declaration keeps its original spelling.
+  if (options.sessionCwd !== undefined && Array.isArray(task.reads) && task.reads.length > 0) {
+    const reads = [];
+    for (const read of task.reads) {
+      let declared = read?.path;
+      if (typeof declared === 'string' && path.isAbsolute(declared)) {
+        try { declared = await fs.realpath(declared); } catch {}
+      }
+      reads.push(read && typeof read === 'object' ? { ...read, path: declared } : read);
+    }
+    task.reads = reads;
+  }
   const improvement = options.improvement ?? 'context-policy';
   assertReadBinding(improvement, task);
   const taskId = options.taskId;
@@ -2108,7 +2220,7 @@ export async function produceTaskBenefit(options = {}) {
       const overlay = path.join(runWork, `overlay-${label}.yml`);
       await fs.writeFile(overlay, overlayText(bridge.baseURL, side === 'candidate' ? previewUrl : null), { mode: 0o600 });
       return await runSession({
-        cli, home, work: runWork,
+        cli, home, sessionCwd, work: runWork,
         overlay,
         env, bridge, sessionId: label, prompt: task.prompt,
         label, side,
@@ -2196,10 +2308,35 @@ export async function produceTaskBenefit(options = {}) {
   // publish-time check proved: the target may have changed while sessions ran.
   const artifactDirectory = await prepareArtifactDirectory(artifactTarget);
   await writeArtifactFile(path.join(artifactDirectory, path.basename(outFile)), artifact);
+  const sessionUsage = summarizeSessionUsage(sessions);
+  const preflightUsage = summarizePreflightUsage(preflight);
+  const attemptUsage = summarizeAttemptUsage(attemptLog);
+  const totalUsage = summarizeTotalUsage({
+    preflight: preflightUsage,
+    attempts: attemptUsage,
+    sessions: sessionUsage.baseline.sessions + sessionUsage.candidate.sessions,
+  });
+  const usage = {
+    baseline: sessionUsage.baseline,
+    candidate: sessionUsage.candidate,
+    complete: preflightUsage.complete === true && attemptUsage.complete === true,
+    preflight: preflightUsage,
+    attempts: attemptUsage,
+    total: totalUsage,
+  };
+  const modelCalls = {
+    preflight: preflight.attempts,
+    baseline: execution.executedBySide.baseline,
+    candidate: execution.executedBySide.candidate,
+    sessions: execution.executedSessions,
+    attempts: execution.sessionAttempts,
+    total: preflight.attempts + execution.sessionAttempts,
+  };
   const report = {
     kind: 'dsh-evolution-task-benefit-run',
     ok: complete,
     taskId,
+    sessionCwd,
     task: {
       id: task.id,
       promptSha256: sha256(normalizeTaskText(task.prompt)),
@@ -2215,15 +2352,8 @@ export async function produceTaskBenefit(options = {}) {
     concurrency,
     serial,
     preflight,
-    modelCalls: {
-      preflight: 1,
-      baseline: execution.executedBySide.baseline,
-      candidate: execution.executedBySide.candidate,
-      sessions: execution.executedSessions,
-      attempts: execution.sessionAttempts,
-      total: 1 + execution.sessionAttempts,
-    },
-    usage: summarizeSessionUsage(sessions),
+    modelCalls,
+    usage,
     tokenBasis: 'model-bill: input + output + cache.read (opencode reports each decision turn)',
     artifact: {
       complete,

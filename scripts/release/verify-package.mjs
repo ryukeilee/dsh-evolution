@@ -187,7 +187,12 @@ check('package-lock.json matches package.json', () => {
 function verifyEvaluationPackageManifest(root, packageVersion) {
   const evaluationRoot = path.join(root, 'evaluation');
   const manifestFile = path.join(evaluationRoot, 'manifest.json');
-  if (!fs.existsSync(manifestFile)) return null;
+  if (!fs.existsSync(manifestFile)) {
+    if (fs.existsSync(evaluationRoot)) {
+      return { ok: false, problems: ['evaluation directory exists but evaluation/manifest.json is missing'], manifest: null };
+    }
+    return null;
+  }
   const sha256Bytes = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
   const problems = [];
   let evaluationManifest;
@@ -358,9 +363,10 @@ function verifyEvaluationPackageManifest(root, packageVersion) {
   return { ok: problems.length === 0, problems, manifest: evaluationManifest };
 }
 
-if (fs.existsSync(path.join(REPO_ROOT, 'evaluation', 'manifest.json'))) {
+if (fs.existsSync(path.join(REPO_ROOT, 'evaluation'))) {
   check('the evaluation manifest matches package version, file set and per-file sha256 digests', () => {
     const result = verifyEvaluationPackageManifest(REPO_ROOT, manifest.version);
+    if (result === null) throw new Error('evaluation directory exists but evaluation/manifest.json is missing');
     if (!result.ok) throw new Error(result.problems.join('\n        '));
     if (result.manifest.toolVersion !== manifest.version) {
       throw new Error(`evaluation manifest toolVersion ${result.manifest.toolVersion} does not match package.json version ${manifest.version}`);

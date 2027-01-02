@@ -552,8 +552,11 @@ export async function runPilotIsolationPreflight({
   await fs.writeFile(path.join(cwd, 'pilot-isolation-probe.txt'), 'pilot-isolation-probe-value\n', { mode: 0o600 });
   const startedAt = Date.now();
   let reply;
+  const attempts = [];
   // One retry only for a transport failure: a flaky pilot process must not
   // abort the whole run, while a bypass (evidence) is never retried away.
+  // Every actual runner invocation is recorded, including a throw, so the
+  // model-call count and the measured bill describe what really ran.
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       reply = await runner(PILOT_PREFLIGHT_PROMPT, { model, cwd, timeoutMs, env: pilotIsolationEnv(process.env) });
@@ -561,12 +564,19 @@ export async function runPilotIsolationPreflight({
       // A thrown runner is a failed preflight, not a measurement.
       reply = { ok: false, reason: 'model-process-failed' };
     }
+    attempts.push(reply);
     if (reply?.ok === true) break;
     const attemptNames = Array.isArray(reply?.ownToolNames) ? reply.ownToolNames : [];
     if (capabilityOwnToolNames(attemptNames).length > 0) break;
     if (reply?.reason === 'pilot-used-own-tools') break;
   }
   const wallMs = Date.now() - startedAt;
+  const measuredUsageTotal = combinedMeasuredUsage(attempts);
+  const usageComplete = measuredUsageTotal !== null;
+  // A missing bill is reported as unknown, never as a zero-cost attempt. The
+  // producer treats this object as incomplete rather than numeric usage.
+  const usage = measuredUsageTotal ?? { unknown: true };
+  const measured = { attempts: attempts.length, usage, usageComplete };
   const ownToolCalls = Number.isInteger(reply?.ownToolCalls) ? reply.ownToolCalls : 0;
   const ownToolNames = Array.isArray(reply?.ownToolNames) ? reply.ownToolNames : [];
   const capability = capabilityOwnToolNames(ownToolNames);
@@ -584,15 +594,49 @@ export async function runPilotIsolationPreflight({
       wallMs,
       ownToolCalls,
       ...(ownToolNames.length > 0 ? { ownToolNames: ownToolNames.slice(0, 8) } : {}),
+      ...measured,
     };
   }
   if (reply?.ok !== true) {
-    return { ok: false, code: 'E_ACP_PILOT_PREFLIGHT_FAILED', reason: pilotReasonCode(reply?.reason), wallMs };
+    return { ok: false, code: 'E_ACP_PILOT_PREFLIGHT_FAILED', reason: pilotReasonCode(reply?.reason), wallMs, ...measured };
   }
-  return { ok: true, wallMs };
+  return { ok: true, wallMs, ...measured };
 }
 
-/** Sum of the real usage the model reported across turns. */
+/** Sum the real usage the model reported across turns. */
+function measuredUsage(usage) {
+  if (!usage || typeof usage !== 'object') return null;
+  if (typeof usage.input !== 'number' || !Number.isFinite(usage.input)) return null;
+  if (typeof usage.output !== 'number' || !Number.isFinite(usage.output)) return null;
+  let cacheRead = 0;
+  if (usage.cache !== undefined) {
+    if (!usage.cache || typeof usage.cache !== 'object') return null;
+    if (usage.cache.read !== undefined) {
+      if (typeof usage.cache.read !== 'number' || !Number.isFinite(usage.cache.read)) return null;
+      cacheRead = usage.cache.read;
+    }
+  }
+  return { input: usage.input, output: usage.output, cache: { read: cacheRead } };
+}
+
+/**
+ * Sum the measured usage of every preflight attempt. Any attempt without a
+ * finite bill (including a thrown runner) makes the aggregate unknown, never
+ * zero; the caller reports that as `null`.
+ */
+function combinedMeasuredUsage(attempts) {
+  if (!Array.isArray(attempts) || attempts.length === 0) return null;
+  const total = { input: 0, output: 0, cache: { read: 0 } };
+  for (const attempt of attempts) {
+    const measured = measuredUsage(attempt?.usage);
+    if (measured === null) return null;
+    total.input += measured.input;
+    total.output += measured.output;
+    total.cache.read += measured.cache.read;
+  }
+  return total;
+}
+
 /**
  * Sum the usage of every attempt made for one host request. A missing billing
  * field on any attempt makes the whole turn unknown (`null`), so a retry cannot

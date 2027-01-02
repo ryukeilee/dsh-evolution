@@ -243,6 +243,10 @@ async function commandRun(options) {
     throw new CliError('refusing to overwrite an existing complete task evidence artifact; pass --replace to run again');
   }
   const producer = await loadProducer();
+  // The workspace was verified by checkWorkspace; re-check it is still the same
+  // real, canonical directory before the preflight or any model call runs. The
+  // run uses it as the ACP session cwd without writing to it.
+  const sessionCwd = await producer.resolveSessionCwd(verified.workspace);
   // Re-verify the same resolved target/complete guard inside the producer so a
   // re-pointed path during the run cannot bypass it.
   let concurrency;
@@ -253,6 +257,7 @@ async function commandRun(options) {
   const scenario = verified.scenario;
   const result = await producer.produceTaskBenefit({
     home: safety.home,
+    sessionCwd,
     taskId: verified.binding.taskId,
     task: verified.task,
     candidateHost: verified.candidateHost,
@@ -272,6 +277,8 @@ async function commandRun(options) {
   return {
     output: {
       ok: result.ok,
+      workspace: verified.workspace,
+      sessionCwd: result.report.sessionCwd,
       modelCalls: result.report.modelCalls,
       usage: result.report.usage,
       artifactFile: result.artifactFile,
