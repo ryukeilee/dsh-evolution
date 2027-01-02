@@ -307,11 +307,20 @@ test('the discard boundary is found on bytes, so a torn or invalid tail is retai
     fs.appendFileSync(f.config.eventBridgePath, damaged);
     const buffer = logBytes(f.config.eventBridgePath);
     const plan = planLogPrune({ buffer, key: KEY, writer: WRITER, applied: ledger(f).applied, retainRecords: 1 });
-    assert.equal(plan.boundaryRecords, 3);
-    assert.deepEqual(buffer.subarray(plan.prefixBytes), damaged, 'the damaged line is retained byte for byte');
-    assert.equal(plan.prefixBytes, buffer.length - damaged.length);
-    assert.equal(plan.tail.bytes, damaged.length);
-    assert.equal(plan.tail.digest, crypto.createHmac('sha256', KEY).update(damaged).digest('hex'));
+    // The damaged complete line is not a verified record and must not consume
+    // the retained quota: only the two older verified records are discarded, the
+    // newest verified record and the damaged line stay in the retained tail.
+    const damagedStart = buffer.length - damaged.length;
+    const latestRecordStart = buffer.lastIndexOf(0x0a, damagedStart - 2) + 1;
+    const expectedRetained = buffer.subarray(latestRecordStart);
+    assert.equal(plan.boundaryRecords, 2);
+    assert.equal(plan.prefixBytes, latestRecordStart);
+    assert.deepEqual(buffer.subarray(plan.prefixBytes), expectedRetained,
+      'the newest verified record and the damaged line are retained byte for byte');
+    assert.deepEqual(expectedRetained.subarray(expectedRetained.length - damaged.length), damaged,
+      'the damaged line is retained byte for byte');
+    assert.equal(plan.tail.bytes, expectedRetained.length);
+    assert.equal(plan.tail.digest, crypto.createHmac('sha256', KEY).update(expectedRetained).digest('hex'));
     // The damaged bytes are not a record, and replay refuses an unparseable
     // *complete* line rather than skipping bytes (the released behaviour). What
     // matters here is that the truncation kept them byte for byte, so the evidence
