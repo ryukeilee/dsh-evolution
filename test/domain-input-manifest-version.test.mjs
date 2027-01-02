@@ -99,3 +99,63 @@ test("the contract normalization this module is reached through is unchanged", (
   assert.deepEqual(contract.provides, ["tool"]);
   assert.deepEqual(contract.dependencies.map((requirement) => requirement.id), ["other"]);
 });
+
+test("whitespace between an operator and its version is accepted", () => {
+  const cases = [
+    ["1.0.0", ">= 1.0.0", true],
+    ["0.9.9", ">= 1.0.0", false],
+    ["2.0.0", "<= 2.0.0", true],
+    ["2.0.1", "<= 2.0.0", false],
+    ["1.0.1", "> 1.0.0", true],
+    ["1.0.0", "> 1.0.0", false],
+    ["1.9.9", "< 2.0.0", true],
+    ["2.0.0", "< 2.0.0", false],
+    ["1.5.0", "^ 1.0.0", true],
+    ["2.0.0", "^ 1.0.0", false],
+    ["1.0.5", "~ 1.0.0", true],
+    ["1.1.0", "~ 1.0.0", false],
+    ["1.2.3", "= 1.2.3", true],
+    ["1.2.4", "= 1.2.3", false],
+    ["1.5.0", ">= 1.2.3 < 2.0.0", true],
+    ["2.0.0", ">= 1.2.3 < 2.0.0", false],
+    ["1.2.2", ">= 1.2.3 < 2.0.0", false],
+    ["3.0.0", "^ 1.2.3 || ^ 3.0.0", true],
+  ];
+  for (const [version, requirement, expected] of cases) {
+    assert.equal(satisfiesVersionRequirement(version, requirement), expected,
+      `${version} against "${requirement}"`);
+  }
+});
+
+test("spaced operators in dependency ranges and host compatibility do not misreport incompatibility", () => {
+  const consumer = {
+    name: "consumer",
+    version: "1.0.0",
+    requires: [{ id: "tool", versionRange: ">= 1.0.0 < 2.0.0" }],
+  };
+  const withProvider = (version) => checkComponentCompatibility(consumer, {
+    availableComponents: [{ id: "provider", version, provides: "tool" }],
+  });
+  assert.equal(withProvider("1.5.0").compatible, true,
+    "a spaced comparator range must match a provider inside the range");
+  assert.equal(withProvider("2.0.0").compatible, false,
+    "a spaced comparator range must still reject a provider outside the range");
+
+  const hostContract = {
+    name: "consumer",
+    version: "1.0.0",
+    compatibility: { hostVersion: ">= 1.2.3 < 2.0.0" },
+  };
+  assert.equal(checkComponentCompatibility(hostContract, { hostVersion: "1.5.0" }).compatible, true,
+    "a spaced compatibility.hostVersion must accept a supported host");
+  assert.equal(checkComponentCompatibility(hostContract, { hostVersion: "2.0.0" }).compatible, false,
+    "a spaced compatibility.hostVersion must still reject an unsupported host");
+
+  const caretHost = {
+    name: "consumer",
+    version: "1.0.0",
+    compatibility: { hostVersion: "^ 1.2.3" },
+  };
+  assert.equal(checkComponentCompatibility(caretHost, { hostVersion: "1.9.0" }).compatible, true);
+  assert.equal(checkComponentCompatibility(caretHost, { hostVersion: "2.0.0" }).compatible, false);
+});
