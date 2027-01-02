@@ -1,6 +1,6 @@
 {
   "name": "dsh-evolution",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Self-evolution orchestrator, durable experiment memory, and promotion lifecycle for DSH, shipped as an independent bundle",
   "license": "MIT",
   "type": "module",
@@ -17,6 +17,7 @@
   },
   "files": [
     "lib",
+    "evaluation",
     "docs/audit/replay/capability-usage.mjs",
     "scripts/doctor.mjs",
     "scripts/shared-plugins.mjs",
@@ -72,7 +73,8 @@
     "dsh-evolution-doctor": "scripts/doctor.mjs",
     "dsh-evolution-setup": "scripts/setup-experience.mjs",
     "dsh-evolution-shared": "scripts/shared-plugins.mjs",
-    "dsh-evolution-experience-migrate": "scripts/migrate-experience-store.mjs"
+    "dsh-evolution-experience-migrate": "scripts/migrate-experience-store.mjs",
+    "dsh-evolution-evaluate": "evaluation/cli.mjs"
   },
   "overrides": {
     "@deepseek-ai/dsh-mcp-client": {

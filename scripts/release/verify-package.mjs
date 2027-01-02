@@ -57,6 +57,7 @@ import {
   releaseRootFileStatus, treeContentDigest,
 } from './release-lib.mjs';
 import { PIN_RELATION, collectPinRelation, formatRelation } from './pin-relation.mjs';
+import { verifyEvaluationManifest } from '../../evaluation/manifest.mjs';
 
 const args = process.argv.slice(2);
 for (const arg of args) {
@@ -174,6 +175,15 @@ check('package-lock.json matches package.json', () => {
     }
   }
   notes.push(`        lockfileVersion ${lock.lockfileVersion}, version ${lockedRoot.version}`);
+});
+
+check('the evaluation manifest matches package version, file set and per-file sha256 digests', () => {
+  const result = verifyEvaluationManifest({ root: REPO_ROOT });
+  if (!result.ok) throw new Error(result.problems.join('\n        '));
+  if (result.manifest.toolVersion !== manifest.version) {
+    throw new Error(`evaluation manifest toolVersion ${result.manifest.toolVersion} does not match package.json version ${manifest.version}`);
+  }
+  notes.push(`        toolVersion ${result.manifest.toolVersion}, ${result.manifest.fileCount} files, ${result.manifest.scenarios.length} scenarios`);
 });
 
 // ---------------------------------------------------------------------------

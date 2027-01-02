@@ -1114,6 +1114,48 @@ async function main() {
   const installedDoctor = path.join(home, 'profiles', 'web', 'node_modules', 'dsh-evolution', 'scripts', 'doctor.mjs');
   const doctor = (label) => runCommand(process.execPath, [installedDoctor, '--home', home, '--dsh-cli', cliPath(), '--json'], { env: { DSH_HOME: home } });
 
+  // 2b. Run the installed evaluation CLI model-free: scenarios, prepare and
+  //     check must work straight from the installed tarball without a repo
+  //     checkout, opencode or any model call, and must not add a host tool.
+  const installedEvaluationCli = path.join(home, 'profiles', 'web', 'node_modules', 'dsh-evolution', 'evaluation', 'cli.mjs');
+  const evaluationWork = path.join(work, 'evaluation-workspace');
+  fs.mkdirSync(evaluationWork, { recursive: true });
+  const evaluationStep = async (label, args) => {
+    const result = await runCommand(process.execPath, [installedEvaluationCli, ...args], { env: { DSH_HOME: home } });
+    let report = null;
+    try { report = JSON.parse(result.output.trim()); } catch { report = null; }
+    return { label, code: result.code, report, tail: result.output.trim().split('\n').slice(-3) };
+  };
+  const evaluationScenarios = await evaluationStep('scenarios', ['scenarios']);
+  if (evaluationScenarios.code !== 0 || !evaluationScenarios.report || evaluationScenarios.report.modelCalls !== 0
+    || !Array.isArray(evaluationScenarios.report.scenarios)) {
+    throw new Error(`installed evaluation CLI scenarios failed: ${evaluationScenarios.tail.join(' | ')}`);
+  }
+  const evaluationPrepare = await evaluationStep('prepare', [
+    'prepare', '--scenario', 'line', '--work', evaluationWork,
+    '--task-id', 'desktop-task-acceptance', '--runs', '3',
+  ]);
+  if (evaluationPrepare.code !== 0 || !evaluationPrepare.report || evaluationPrepare.report.modelCalls !== 0) {
+    throw new Error(`installed evaluation CLI prepare failed: ${evaluationPrepare.tail.join(' | ')}`);
+  }
+  const evaluationCheck = await evaluationStep('check', ['check', '--workspace', evaluationWork]);
+  if (evaluationCheck.code !== 0 || !evaluationCheck.report || evaluationCheck.report.ok !== true || evaluationCheck.report.modelCalls !== 0) {
+    throw new Error(`installed evaluation CLI check failed: ${evaluationCheck.tail.join(' | ')}`);
+  }
+  const evaluationValidateHelp = await evaluationStep('validate', ['validate', '--help']);
+  if (evaluationValidateHelp.code !== 0) {
+    throw new Error(`installed evaluation CLI validate help failed: ${evaluationValidateHelp.tail.join(' | ')}`);
+  }
+  evidence.evaluation = {
+    modelCalls: 0,
+    cli: 'evaluation/cli.mjs',
+    bin: 'dsh-evolution-evaluate',
+    scenarios: { code: evaluationScenarios.code, count: evaluationScenarios.report.scenarios.length, modelCalls: evaluationScenarios.report.modelCalls },
+    prepare: { code: evaluationPrepare.code, scenarioId: evaluationPrepare.report.scenarioId, modelCalls: evaluationPrepare.report.modelCalls },
+    check: { code: evaluationCheck.code, ok: evaluationCheck.report.ok, modelCalls: evaluationCheck.report.modelCalls },
+    validate: { code: evaluationValidateHelp.code, helpOnly: true },
+  };
+
   // 3. read-only CLI doctor
   const firstDoctor = await doctor();
   let report = null;
@@ -1128,6 +1170,7 @@ async function main() {
     verified: versionCheck?.evidence?.verified,
     degraded: report?.summary?.degraded,
     blocked: report?.summary?.blocked,
+    evaluation: evidence.evaluation,
   });
   if (!report) throw new Error(`the CLI doctor did not produce JSON (exit ${firstDoctor.code})`);
   if (report.status === 'blocked') throw new Error('the CLI doctor reports a blocked install');
