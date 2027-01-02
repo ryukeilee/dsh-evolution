@@ -670,18 +670,22 @@ export function finalAssistantMessageText(updates) {
  * decision metrics exactly like the existing acceptance.
  */
 export function extractSessionEvidence({ label, side, turns, updates, assistantText, expectedTokens, candidateTool = null, durationMs = 0, expectedReads = null, expectedAnswers = null, finalAssistantText = null, cwd = null }) {
-  const decisionTurns = (Array.isArray(turns) ? turns : []).filter((turn) => (turn?.tools?.length ?? 0) > 0);
+  const allTurns = Array.isArray(turns) ? turns : [];
+  const decisionTurns = allTurns.filter((turn) => (turn?.tools?.length ?? 0) > 0);
   // Only a turn that actually chose a tool has a `tool_call` update. Keeping
   // that list (rather than indexing every decision turn) means a stop turn can
   // never shift a later call's arguments onto the wrong id.
   const toolTurns = decisionTurns.filter((turn) => typeof turn?.decision?.tool === 'string' && turn.decision.tool.trim() !== '');
   const toolNames = toolTurns.map((turn) => turn.decision.tool);
-  const usage = usageTotals(decisionTurns);
-  // A decision without a usage record is not a zero-cost turn: the artifact's
-  // token budget would then be understated. The session is incomplete and the
-  // kernel rejects the whole artifact.
-  const usageComplete = decisionTurns.every((turn) => finiteUsage(turn.usage));
-  const failedModelTurns = (Array.isArray(turns) ? turns : []).filter((turn) => turn.ok !== true).length;
+  // Every actual model call spends tokens, including a failed turn that never
+  // received a tool surface. Billing and completeness therefore cover all
+  // turns, while decision metrics keep their tool-surface filter.
+  const usage = usageTotals(allTurns);
+  // A turn without a usage record is not a zero-cost turn: the artifact's
+  // token budget would then be understated. An empty turn list has no bill and
+  // cannot be vacuously complete. Either way the kernel rejects the artifact.
+  const usageComplete = allTurns.length > 0 && allTurns.every((turn) => finiteUsage(turn.usage));
+  const failedModelTurns = allTurns.filter((turn) => turn.ok !== true).length;
   const failedUpdates = failedToolCallIds(updates);
   const missingTerminals = missingTerminalToolCalls(updates);
   const missingTerminalId = terminalNotificationMissingId(updates);
