@@ -28,7 +28,7 @@ format, tool-surface shape or authorization source changes.
 - **无自动运行与成本边界。** 新增部分没有后台定时器、watcher、自动探测 Trial、自动 delegate / confirm 或自动模型循环；只有用户显式运行 CLI `run` 或显式 Desktop 流程才会调用模型，不新增预算预确认、Token 硬上限或额外审批步骤。`run` 不执行仓库验收 loop 的 discovery / negative / consumer 额外模型轮次，默认不缩短 prompt、不缓存模型回复；正式晋升仍需完整真实证据，不能用前筛、复用或抽样冒充。晋升后 canary 与真实使用验证只重放确定性 functionalCheck / tool samples / workload，不调用模型桥，无需模型即可完成。隐私边界保持：隔离 home 必须位于临时目录并拒绝正式 `~/.dsh`，只有最终 artifact 可写入明确指定的 profile channel 根，artifact / 报告不含任务与工具原文，不上传、不跨机、不引入新的外部模型提供者。
 - **宿主验收入口与打包校验（不随包分发）。** `scripts/acceptance/run-host-acceptance.mjs` 在安装步骤后从已安装 tarball 直接运行零模型 evaluation CLI 检查（`scenarios`、`prepare`、`check`、`validate --help`，断言 `modelCalls: 0` 且不新增宿主工具），并保留十四个宿主的 21 / 25 / 27 / 28 步矩阵；`scripts/release/verify-package.mjs` 增加 `evaluation/manifest.json` 与 package 版本、文件集合及逐文件 sha256 摘要校验，并同步更新文档断言。
 - **文档与版本信息。** 版本号升为 `0.8.0`，`package-lock.json` 根版本与 `bin` 同步；`README.md` 更新当前版本、新增“无需克隆仓库的真实工作负载评估”一节与分发边界说明；`COMPATIBILITY.md` 与 `RELEASE.md` 更新 `0.8.0` 的宿主范围、评估 CLI 边界与验收入口说明；新增 `docs/design/release-workload-evaluation.md`，并更新 `docs/design/task-coupled-evidence.md` 与 `docs/desktop-workflow-benefit.md`。
-- **验证与固定状态。** 本条目不预写未执行的验证或发布结论；`0.8.0` 的固定产物、十四宿主真实隔离验收与仓库回归须按 `RELEASE.md` 的发布流程重新构建、重跑并固定，固定点、摘要与逐宿主证据以 `release/manifest.json` 与重写后的 `docs/evidence/dsh-<host>.json` 为准。
+- **验证与固定状态。** `0.8.0` 的固定产物、固定点摘要与十四宿主真实隔离验收记录由 `RELEASE.md` 发布流程生成并记录，仓库回归按该流程执行；固定点、摘要与逐宿主证据以 `release/manifest.json` 与 `docs/evidence/dsh-<host>.json` 为准。
 
 ## 0.7.0 — 稳定版
 

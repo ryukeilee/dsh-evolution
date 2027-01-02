@@ -1,6 +1,6 @@
 # 随包真实工作负载评估与证据适用范围（0.8.0）
 
-状态：设计说明。本文记录 `0.8.0` 已实现的随包评估 CLI、资产清单、共享绑定与 `evidenceScope` 边界；发布固定产物与十四宿主真实隔离验收须按 `RELEASE.md` 执行，本文不预写未执行的验收结果。
+状态：设计说明。本文记录 `0.8.0` 已实现的随包评估 CLI、资产清单、共享绑定与 `evidenceScope` 边界；固定产物、固定点与十四宿主真实隔离验收记录由 `RELEASE.md` 发布流程生成并记录，以 `release/manifest.json` 与 `docs/evidence/dsh-<host>.json` 为准。
 
 ## 1. 目标与位置
 
@@ -59,6 +59,6 @@ scope 只描述声明过的任务、模型、宿主、工具面、轮次、场�
 
 canary 与晋升后的真实使用验证只重放确定性 functionalCheck、工具 samples 或声明 workload，不调用模型桥，无需模型即可完成。评估 CLI 未被宿主运行时加载。
 
-## 7. 未在本文声明的执行结果
+## 7. 固定产物与验收记录
 
-本文只描述实现与边界。`0.8.0` 的固定产物、固定点摘要、十四宿主真实隔离验收（含安装后零模型 evaluation CLI 步骤）、真实模型 `run` 成本观察与发布后三 profile 本机升级须按 `RELEASE.md` 与仓库发布流程执行，未执行项不在此宣称通过。
+本文描述实现与边界。`0.8.0` 的固定产物、固定点摘要与十四宿主真实隔离验收记录（含安装后零模型 evaluation CLI 步骤）由 `RELEASE.md` 发布流程生成并记录，以 `release/manifest.json` 与 `docs/evidence/dsh-<host>.json` 为准；真实模型 `run` 成本观察与发布后三 profile 本机升级以对应验收记录与证据文件为准。
